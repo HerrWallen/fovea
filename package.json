@@ -11,7 +11,8 @@
     "build": "npm --workspace web run build && npm --workspace server run build",
     "start": "node server/dist/index.js",
     "test": "npm --workspace server test",
-    "typecheck": "npm --workspace server run typecheck && npm --workspace web run typecheck"
+    "typecheck": "npm --workspace server run typecheck && npm --workspace web run typecheck",
+    "hash-password": "npm --workspace server run hash-password"
   },
   "devDependencies": {
     "concurrently": "^9.1.2"

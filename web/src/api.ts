@@ -98,3 +98,25 @@ export function saveFile(
     body: JSON.stringify({ path: filePath, content, etag, force }),
   });
 }
+
+export interface AuthMeResponse {
+  authenticated: boolean;
+  username: string;
+}
+
+export function getAuthMe(): Promise<AuthMeResponse> {
+  return requestJson<AuthMeResponse>('/api/auth/me');
+}
+
+export function login(username: string, password: string): Promise<{ ok: boolean; username: string }> {
+  return requestJson<{ ok: boolean; username: string }>('/api/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ username, password }),
+  });
+}
+
+export function logout(): Promise<{ ok: boolean }> {
+  return requestJson<{ ok: boolean }>('/api/auth/logout', {
+    method: 'POST',
+  });
+}

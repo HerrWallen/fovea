@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { type AuthConfig, validateAuthConfig } from './auth.js';
 
 export interface AppConfig {
   dataDir: string;
@@ -8,6 +9,7 @@ export interface AppConfig {
   trustProxy: boolean | string;
   logLevel: string;
   staticDir: string;
+  auth: AuthConfig;
 }
 
 function parseTrustProxy(value: string | undefined): boolean | string {
@@ -19,6 +21,13 @@ function parseTrustProxy(value: string | undefined): boolean | string {
   return trimmed;
 }
 
+function parseCookieSecure(value: string | undefined): boolean {
+  if (!value) return true; // Secure är alltid på som standard i produktion/container
+  const lower = value.trim().toLowerCase();
+  if (lower === 'false' || lower === '0' || lower === 'no') return false;
+  return true;
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const currentDir = path.dirname(fileURLToPath(import.meta.url));
   const defaultStaticDir = path.resolve(currentDir, '../../web/dist');
@@ -28,6 +37,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     throw new Error(`Ogiltig PORT: "${env.PORT}". Ange ett portnummer mellan 0 och 65535.`);
   }
 
+  const auth = validateAuthConfig({
+    username: env.AUTH_USERNAME,
+    passwordHash: env.AUTH_PASSWORD_HASH,
+    sessionSecret: env.SESSION_SECRET,
+    cookieSecure: parseCookieSecure(env.COOKIE_SECURE),
+  });
+
   return {
     dataDir: env.DATA_DIR?.trim() ?? '',
     port,
@@ -35,5 +51,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     trustProxy: parseTrustProxy(env.TRUST_PROXY),
     logLevel: env.LOG_LEVEL?.trim() || 'info',
     staticDir: env.STATIC_DIR?.trim() || defaultStaticDir,
+    auth,
   };
 }

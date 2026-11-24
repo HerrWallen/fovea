@@ -1,15 +1,17 @@
 # simp-md – Docker Compose-mall (fungerar både lokalt och i TrueNAS Scale Custom App)
 #
-# Lokal utveckling / test:
-#   mkdir -p ./dev-data
-#   docker compose up --build
+# Generera lösenordshash (i containern):
+#   docker compose run --rm simp-md node server/dist/hash-password.js
+# Obs: I compose.yaml måste varje "$" i bcrypt-hashen skrivas som "$$" (Docker Compose-escapning).
+#
+# Generera SESSION_SECRET:
+#   openssl rand -hex 32
 #
 # TrueNAS Scale (Custom App YAML):
-#   1. Ersätt `build: .` med en publicerad `image:` (t.ex. ghcr.io/<användare>/simp-md:latest)
-#      eller bygg lokalt på servern.
-#   2. Sätt `user:` till samma UID:GID som äger ditt Markdown-dataset
-#      (t.ex. "568:568" för TrueNAS apps-användaren eller ditt eget UID:GID).
+#   1. Ersätt `build: .` med en publicerad `image:` eller bygg lokalt.
+#   2. Sätt `user:` till samma UID:GID som äger ditt Markdown-dataset (t.ex. "568:568").
 #   3. Peka volymen till ditt riktiga dataset, t.ex. `/mnt/pool/dokument/notes:/data`.
+#   4. Fyll i AUTH_USERNAME, AUTH_PASSWORD_HASH och SESSION_SECRET samt TRUST_PROXY: "true" bakom Nginx Proxy Manager.
 
 services:
   simp-md:
@@ -31,12 +33,14 @@ services:
       DATA_DIR: /data
       PORT: "3000"
       # Sätt till "true" när appen körs bakom Nginx Proxy Manager
-      TRUST_PROXY: "${TRUST_PROXY:-false}"
+      TRUST_PROXY: "${TRUST_PROXY:-true}"
       LOG_LEVEL: "${LOG_LEVEL:-info}"
-      # Förberett för kommande inloggning (atkomst-och-inloggning):
-      # AUTH_USERNAME: ""
-      # AUTH_PASSWORD_HASH: ""
-      # SESSION_SECRET: ""
+      # Obligatorisk inloggningskonfiguration (fail-closed om någon saknas):
+      AUTH_USERNAME: "${AUTH_USERNAME}"
+      AUTH_PASSWORD_HASH: "${AUTH_PASSWORD_HASH}"
+      SESSION_SECRET: "${SESSION_SECRET}"
+      # Alltid "true" i produktion bakom HTTPS; sätt "false" enbart för lokal http://localhost
+      COOKIE_SECURE: "${COOKIE_SECURE:-true}"
 
     volumes:
       # Byt ./dev-data mot sökvägen till ditt Markdown-dataset på värden/TrueNAS:

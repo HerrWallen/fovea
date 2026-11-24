@@ -8,6 +8,7 @@ async function main() {
 
   const app = await buildApp({
     rootRealPath,
+    auth: config.auth,
     trustProxy: config.trustProxy,
     logLevel: config.logLevel,
     staticDir: config.staticDir,

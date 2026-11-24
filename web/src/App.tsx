@@ -3,11 +3,14 @@ import {
   ApiError,
   type TreeEntry,
   createFile,
+  getAuthMe,
   getFileMeta,
   listTree,
+  logout,
   readFile,
   saveFile,
 } from './api';
+import { LoginForm } from './components/LoginForm';
 import { MarkdownEditor } from './components/MarkdownEditor';
 
 const POLL_INTERVAL_MS = 4000;
@@ -27,6 +30,13 @@ function getParentDir(filePath: string): string {
 }
 
 export function App() {
+  // Auth state
+  const [authState, setAuthState] = useState<'checking' | 'authenticated' | 'unauthenticated'>(() =>
+    window.location.pathname === '/login' ? 'unauthenticated' : 'checking',
+  );
+  const [sessionExpired, setSessionExpired] = useState(false);
+  const [showReloginModal, setShowReloginModal] = useState(false);
+
   // File browser state
   const [currentDir, setCurrentDir] = useState('');
   const [entries, setEntries] = useState<TreeEntry[]>([]);
@@ -80,23 +90,60 @@ export function App() {
     }, 3000);
   }, []);
 
-  const loadDirectory = useCallback(async (dirPath: string) => {
-    setTreeLoading(true);
-    setTreeError(null);
-    try {
-      const data = await listTree(dirPath);
-      setCurrentDir(data.path);
-      setEntries(data.entries);
-    } catch (err) {
-      setTreeError(err instanceof Error ? err.message : 'Kunde inte läsa mappen.');
-    } finally {
-      setTreeLoading(false);
+  const handleUnauthorized = useCallback(() => {
+    // If a file is open (especially with unsaved changes), NEVER discard editor content!
+    if (docRef.current) {
+      setSessionExpired(true);
+      return;
     }
+    if (window.location.pathname !== '/login') {
+      window.history.replaceState(null, '', '/login');
+    }
+    setAuthState('unauthenticated');
   }, []);
 
+  const loadDirectory = useCallback(
+    async (dirPath: string) => {
+      setTreeLoading(true);
+      setTreeError(null);
+      try {
+        const data = await listTree(dirPath);
+        setCurrentDir(data.path);
+        setEntries(data.entries);
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          handleUnauthorized();
+          return;
+        }
+        setTreeError(err instanceof Error ? err.message : 'Kunde inte läsa mappen.');
+      } finally {
+        setTreeLoading(false);
+      }
+    },
+    [handleUnauthorized],
+  );
+
+  // Verify session on initial load
   useEffect(() => {
-    void loadDirectory('');
-  }, [loadDirectory]);
+    if (authState !== 'checking') return;
+    let cancelled = false;
+    getAuthMe()
+      .then(() => {
+        if (cancelled) return;
+        setAuthState('authenticated');
+        void loadDirectory('');
+      })
+      .catch(() => {
+        if (cancelled) return;
+        if (window.location.pathname !== '/login') {
+          window.history.replaceState(null, '', '/login');
+        }
+        setAuthState('unauthenticated');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [authState, loadDirectory]);
 
   // Warn before closing tab with unsaved changes
   useEffect(() => {
@@ -137,10 +184,14 @@ export function App() {
         }));
         setMobileView('editor');
       } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          handleUnauthorized();
+          return;
+        }
         setEditorError(err instanceof Error ? err.message : 'Kunde inte öppna filen.');
       }
     },
-    [],
+    [handleUnauthorized],
   );
 
   const reloadFromDisk = useCallback(
@@ -168,7 +219,9 @@ export function App() {
           showToast(silentNotice);
         }
       } catch (err) {
-        if (err instanceof ApiError && err.status === 404) {
+        if (err instanceof ApiError && err.status === 401) {
+          handleUnauthorized();
+        } else if (err instanceof ApiError && err.status === 404) {
           setMissingOnDisk(true);
           setConflictActive(false);
         } else {
@@ -176,18 +229,17 @@ export function App() {
         }
       }
     },
-    [showToast],
+    [showToast, handleUnauthorized],
   );
 
   // Poll for external changes while tab is visible and a file is open
   const checkExternalChanges = useCallback(async () => {
     const current = docRef.current;
-    if (!current || savingRef.current) return;
+    if (!current || savingRef.current || sessionExpired) return;
     if (document.visibilityState !== 'visible') return;
 
     try {
       const meta = await getFileMeta(current.path);
-      // File might have changed while request was in flight
       if (docRef.current?.path !== current.path) return;
 
       if (meta.etag !== current.etag) {
@@ -198,17 +250,19 @@ export function App() {
         }
       }
     } catch (err) {
-      if (err instanceof ApiError && err.status === 404) {
+      if (err instanceof ApiError && err.status === 401) {
+        handleUnauthorized();
+      } else if (err instanceof ApiError && err.status === 404) {
         if (docRef.current?.path === current.path) {
           setMissingOnDisk(true);
           setConflictActive(false);
         }
       }
     }
-  }, [reloadFromDisk]);
+  }, [reloadFromDisk, handleUnauthorized, sessionExpired]);
 
   useEffect(() => {
-    if (!doc) return;
+    if (!doc || authState !== 'authenticated') return;
 
     const timer = window.setInterval(() => {
       void checkExternalChanges();
@@ -228,7 +282,7 @@ export function App() {
       window.removeEventListener('focus', onFocusOrVisible);
       document.removeEventListener('visibilitychange', onFocusOrVisible);
     };
-  }, [doc?.path, checkExternalChanges]);
+  }, [doc?.path, authState, checkExternalChanges]);
 
   const handleSave = useCallback(
     async (force = false) => {
@@ -250,11 +304,14 @@ export function App() {
         );
         setConflictActive(false);
         setMissingOnDisk(false);
+        setSessionExpired(false);
         if (force) {
           showToast('Sparad (skrev över ändringar på disk)');
         }
       } catch (err) {
-        if (err instanceof ApiError && err.status === 409) {
+        if (err instanceof ApiError && err.status === 401) {
+          setSessionExpired(true);
+        } else if (err instanceof ApiError && err.status === 409) {
           setConflictActive(true);
         } else if (err instanceof ApiError && err.status === 404) {
           setMissingOnDisk(true);
@@ -274,14 +331,14 @@ export function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
-        if (docRef.current && !missingOnDisk) {
+        if (docRef.current && !missingOnDisk && !showReloginModal) {
           void handleSave(false);
         }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleSave, missingOnDisk]);
+  }, [handleSave, missingOnDisk, showReloginModal]);
 
   const handleCreateFile = async (e: FormEvent) => {
     e.preventDefault();
@@ -311,6 +368,10 @@ export function App() {
       }));
       setMobileView('editor');
     } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        handleUnauthorized();
+        return;
+      }
       setNewFileError(err instanceof Error ? err.message : 'Kunde inte skapa filen.');
     } finally {
       setCreatingFile(false);
@@ -351,6 +412,10 @@ export function App() {
       showToast(`Sparad som ${created.path}`);
       await loadDirectory(currentDir);
     } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        setSessionExpired(true);
+        return;
+      }
       setSaveAsError(err instanceof Error ? err.message : 'Kunde inte spara som ny fil.');
     } finally {
       setSaving(false);
@@ -366,6 +431,50 @@ export function App() {
     setMobileView('files');
     void loadDirectory(currentDir);
   };
+
+  const handleLogout = async () => {
+    if (
+      isDirtyRef.current &&
+      !window.confirm('Du har osparade ändringar. Vill du verkligen logga ut?')
+    ) {
+      return;
+    }
+    try {
+      await logout();
+    } catch {
+      // Ignore network error on logout; clear local state anyway
+    }
+    setDoc(null);
+    setSessionExpired(false);
+    setShowReloginModal(false);
+    setConflictActive(false);
+    setMissingOnDisk(false);
+    window.history.replaceState(null, '', '/login');
+    setAuthState('unauthenticated');
+  };
+
+  if (authState === 'checking') {
+    return (
+      <div className="login-page">
+        <div className="empty-state">Laddar…</div>
+      </div>
+    );
+  }
+
+  if (authState === 'unauthenticated') {
+    return (
+      <div className="login-page">
+        <LoginForm
+          onSuccess={() => {
+            window.history.replaceState(null, '', '/');
+            setSessionExpired(false);
+            setAuthState('authenticated');
+            void loadDirectory('');
+          }}
+        />
+      </div>
+    );
+  }
 
   const breadcrumbs = currentDir ? currentDir.split('/') : [];
 
@@ -403,7 +512,10 @@ export function App() {
             const targetPath = breadcrumbs.slice(0, index + 1).join('/');
             const isLast = index === breadcrumbs.length - 1;
             return (
-              <span key={targetPath} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+              <span
+                key={targetPath}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+              >
                 <span>/</span>
                 <button
                   type="button"
@@ -469,12 +581,41 @@ export function App() {
             ))}
           </ul>
         )}
+
+        <div className="sidebar-footer">
+          <button
+            type="button"
+            className="logout-btn"
+            onClick={() => void handleLogout()}
+          >
+            Logga ut
+          </button>
+        </div>
       </aside>
 
       {/* Main pane: editor */}
       <main className="editor-pane">
         {doc ? (
           <>
+            {/* Utgången session (401) — behåller all text och erbjuder återinloggning */}
+            {sessionExpired && (
+              <div className="banner banner-auth" role="alert">
+                <span>
+                  <strong>Din session har gått ut.</strong> Dina ändringar finns kvar i editorn —
+                  logga in igen för att spara.
+                </span>
+                <div className="banner-actions">
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => setShowReloginModal(true)}
+                  >
+                    Logga in igen
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* 404-banner MÅSTE visas ovanför verktygsfältet enligt spec */}
             {missingOnDisk && (
               <div className="banner banner-missing" role="alert">
@@ -600,7 +741,7 @@ export function App() {
                 setDoc((prev) => (prev ? { ...prev, content: nextContent } : prev));
               }}
               onSave={() => {
-                if (!missingOnDisk) {
+                if (!missingOnDisk && !showReloginModal) {
                   void handleSave(false);
                 }
               }}
@@ -613,6 +754,21 @@ export function App() {
           </div>
         )}
       </main>
+
+      {showReloginModal && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Logga in igen">
+          <LoginForm
+            title="Logga in igen"
+            subtitle="Dina osparade ändringar ligger kvar i editorn."
+            onSuccess={() => {
+              setSessionExpired(false);
+              setShowReloginModal(false);
+              showToast('Inloggad igen — nu kan du spara');
+            }}
+            onCancel={() => setShowReloginModal(false)}
+          />
+        </div>
+      )}
 
       {toast && (
         <div className="toast" role="status" aria-live="polite">

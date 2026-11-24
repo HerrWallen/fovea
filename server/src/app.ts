@@ -1,14 +1,69 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import Fastify, { type FastifyInstance } from 'fastify';
+import Fastify, { type FastifyInstance, type FastifyReply } from 'fastify';
+import fastifyCookie from '@fastify/cookie';
 import fastifyStatic from '@fastify/static';
+import {
+  type AuthConfig,
+  LoginRateLimiter,
+  SESSION_COOKIE_NAME,
+  SESSION_TTL_SECONDS,
+  createSessionPayload,
+  verifyCredentials,
+  verifySessionPayload,
+} from './auth.js';
 import { FsService, HttpError } from './fs-service.js';
 
 export interface BuildAppOptions {
   rootRealPath: string;
+  auth: AuthConfig;
   trustProxy?: boolean | string;
   logLevel?: string;
   staticDir?: string;
+  rateLimiter?: LoginRateLimiter;
+}
+
+const PUBLIC_EXACT_PATHS = new Set([
+  '/login',
+  '/api/health',
+  '/api/auth/login',
+  '/api/auth/logout',
+  '/manifest.webmanifest',
+  '/icon.svg',
+  '/sw.js',
+  '/favicon.ico',
+]);
+
+function isPublicPath(urlPath: string): boolean {
+  if (PUBLIC_EXACT_PATHS.has(urlPath)) return true;
+  if (urlPath.startsWith('/assets/')) return true;
+  return false;
+}
+
+function getPathname(rawUrl: string): string {
+  const qIndex = rawUrl.indexOf('?');
+  return qIndex === -1 ? rawUrl : rawUrl.slice(0, qIndex);
+}
+
+function setSessionCookie(reply: FastifyReply, auth: AuthConfig): void {
+  const payload = createSessionPayload(auth);
+  reply.setCookie(SESSION_COOKIE_NAME, payload, {
+    path: '/',
+    httpOnly: true,
+    secure: auth.cookieSecure,
+    sameSite: 'lax',
+    maxAge: SESSION_TTL_SECONDS,
+    signed: true,
+  });
+}
+
+function clearSessionCookie(reply: FastifyReply, auth: AuthConfig): void {
+  reply.clearCookie(SESSION_COOKIE_NAME, {
+    path: '/',
+    httpOnly: true,
+    secure: auth.cookieSecure,
+    sameSite: 'lax',
+  });
 }
 
 export async function buildApp(options: BuildAppOptions): Promise<FastifyInstance> {
@@ -23,7 +78,55 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     bodyLimit: 10 * 1024 * 1024, // 10 MiB for large Markdown files
   });
 
+  await app.register(fastifyCookie, {
+    secret: options.auth.sessionSecret,
+  });
+
   const fsService = new FsService(options.rootRealPath);
+  const rateLimiter = options.rateLimiter ?? new LoginRateLimiter();
+
+  // --- Global authentication & sliding session hook ---
+  app.addHook('onRequest', async (request, reply) => {
+    const pathname = getPathname(request.url);
+    const rawCookie = request.cookies[SESSION_COOKIE_NAME];
+    let authenticatedUser: string | null = null;
+
+    if (rawCookie) {
+      const unsigned = request.unsignCookie(rawCookie);
+      if (unsigned.valid && unsigned.value) {
+        const session = verifySessionPayload(unsigned.value, options.auth);
+        if (session) {
+          authenticatedUser = session.username;
+        }
+      }
+    }
+
+    if (authenticatedUser) {
+      // Sliding 30-day session renewal on active authenticated use (skip logout)
+      if (pathname !== '/api/auth/logout') {
+        setSessionCookie(reply, options.auth);
+      }
+
+      // Already logged-in user visiting /login → redirect to app
+      if (pathname === '/login' && request.method === 'GET') {
+        return reply.redirect('/', 302);
+      }
+      return;
+    }
+
+    if (isPublicPath(pathname)) {
+      return;
+    }
+
+    if (pathname.startsWith('/api/')) {
+      return reply.status(401).send({
+        error: 'unauthorized',
+        message: 'Inloggning krävs.',
+      });
+    }
+
+    return reply.redirect('/login', 302);
+  });
 
   app.setErrorHandler((err, _request, reply) => {
     if (err instanceof HttpError) {
@@ -48,11 +151,57 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     });
   });
 
-  // --- API routes (all under /api/*, ready for auth middleware in next spec) ---
+  // --- Health & Auth routes ---
 
   app.get('/api/health', async () => {
     return { status: 'ok' };
   });
+
+  app.get('/api/auth/me', async () => {
+    // Only reachable when authenticated (hook returns 401 otherwise)
+    return { authenticated: true, username: options.auth.username };
+  });
+
+  app.post<{ Body: { username?: string; password?: string } }>(
+    '/api/auth/login',
+    async (request, reply) => {
+      const clientIp = request.ip || 'unknown';
+      const limit = rateLimiter.check(clientIp);
+      if (!limit.allowed) {
+        reply.header('Retry-After', String(limit.retryAfterSeconds));
+        return reply.status(429).send({
+          error: 'too_many_requests',
+          message:
+            'För många misslyckade inloggningsförsök. Vänta en stund innan du försöker igen.',
+          retryAfterSeconds: limit.retryAfterSeconds,
+        });
+      }
+
+      const body = request.body ?? {};
+      const username = typeof body.username === 'string' ? body.username : '';
+      const password = typeof body.password === 'string' ? body.password : '';
+
+      const valid = await verifyCredentials(username, password, options.auth);
+      if (!valid) {
+        rateLimiter.recordFailure(clientIp);
+        return reply.status(401).send({
+          error: 'invalid_credentials',
+          message: 'Felaktigt användarnamn eller lösenord.',
+        });
+      }
+
+      rateLimiter.reset(clientIp);
+      setSessionCookie(reply, options.auth);
+      return { ok: true, username: options.auth.username };
+    },
+  );
+
+  app.post('/api/auth/logout', async (_request, reply) => {
+    clearSessionCookie(reply, options.auth);
+    return { ok: true };
+  });
+
+  // --- Protected File API routes ---
 
   app.get<{ Querystring: { path?: string } }>('/api/tree', async (request) => {
     return fsService.listDirectory(request.query.path ?? '');
