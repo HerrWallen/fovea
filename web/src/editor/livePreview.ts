@@ -622,6 +622,21 @@ function buildLivePreviewDecorations(
       const text = line.text;
       const lineActive = isLineActive(state, line.from, line.to);
 
+      // 2.0 Visual indentation boost for nested list lines (proportional sans-serif spaces are very narrow)
+      const listIndentMatch = text.match(/^([ \t]+)(?:[-*+]|\d+\.)\s/);
+      if (listIndentMatch) {
+        let indentWidth = 0;
+        for (const ch of listIndentMatch[1]) {
+          indentWidth += ch === '\t' ? 4 : 1;
+        }
+        const extraPx = indentWidth * 8;
+        decos.push(
+          Decoration.line({
+            attributes: { style: `padding-left: ${2 + extraPx}px` },
+          }).range(line.from),
+        );
+      }
+
       // 2a. Task list checkboxes: - [ ] or - [x]
       const taskMatch = text.match(/^(\s*)([-*+])\s+(\[([ xX])\])(\s+)/);
       if (taskMatch) {
