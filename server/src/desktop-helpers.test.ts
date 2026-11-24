@@ -116,6 +116,18 @@ describe('Tvillingar, auto-stängning & semi-intelligent Tab', () => {
     const listState = EditorState.create({ doc: '- A\n- B', selection: { anchor: 7 } });
     const indented = applySpec(listState, computeSmartTab(listState));
     expect(indented.doc.toString()).toBe('- A\n  - B');
+
+    // Fler-radigt dokument: slutet av en rad (före \n) ska fortfarande lägga till mellanslag
+    const multiLine = EditorState.create({ doc: '("exempel")\nNästa rad', selection: { anchor: 10 } });
+    const afterMulti = applySpec(multiLine, computeSmartTab(multiLine));
+    expect(afterMulti.doc.toString()).toBe('("exempel") \nNästa rad');
+    expect(afterMulti.selection.main.head).toBe(12);
+
+    // Men om det redan finns ett mellanslag på samma rad -> inget extra mellanslag
+    const alreadySpace = EditorState.create({ doc: '(hej) då', selection: { anchor: 4 } });
+    const afterSpace = applySpec(alreadySpace, computeSmartTab(alreadySpace));
+    expect(afterSpace.doc.toString()).toBe('(hej) då');
+    expect(afterSpace.selection.main.head).toBe(5);
   });
 });
 

@@ -15,7 +15,7 @@ const OPEN_TO_CLOSE: Record<string, string> = {
 };
 
 const CLOSING_CHARS = new Set([')', ']', '}', '"', "'", '`', '*', '_']);
-const NO_SPACE_AFTER_RE = /^[\s)\]}"'`*_.,;:!?]/;
+const NO_SPACE_AFTER_RE = /^[ \t)\]}"'`*_.,;:!?]/;
 const LETTER_RE = /\p{L}/u;
 
 /**
