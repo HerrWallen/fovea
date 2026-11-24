@@ -109,6 +109,12 @@ class GfmTableWidget extends WidgetType {
     const wrapper = document.createElement('div');
     wrapper.className = 'cm-table-wrap';
     wrapper.dataset.tableLine = String(this.table.startLine);
+    wrapper.addEventListener('mousedown', (e) => {
+      e.stopPropagation();
+    });
+    wrapper.addEventListener('click', (e) => {
+      e.stopPropagation();
+    });
 
     const scroll = document.createElement('div');
     scroll.className = 'cm-table-scroll';

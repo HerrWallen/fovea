@@ -132,7 +132,7 @@ const foldDecorationsField = StateField.define<DecorationSet>({
   provide: (f) => EditorView.decorations.from(f),
 });
 
-// --- Drag state (shared per editor view via WeakMap) ---
+// --- Drag state (pointer/mouse-based for 100% reliability inside contenteditable) ---
 
 interface DragState {
   sourceLineIndex: number;
@@ -140,7 +140,6 @@ interface DragState {
   placeAfter: boolean;
 }
 
-const dragStates = new WeakMap<EditorView, DragState>();
 const dragOverlayEffect = StateEffect.define<DragState | null>();
 
 const dragOverlayField = StateField.define<DecorationSet>({
@@ -191,29 +190,83 @@ class ListGutterControlsWidget extends WidgetType {
     wrap.className = `cm-list-gutter-controls${this.isFolded ? ' is-folded' : ''}`;
     wrap.contentEditable = 'false';
 
-    // Drag handle (⋮⋮)
+    // Drag handle (⋮⋮) using mousedown/mousemove/mouseup
     const handle = document.createElement('span');
     handle.className = 'cm-list-drag-handle';
     handle.textContent = '⋮⋮';
     handle.title = 'Dra för att flytta punkt (inkl. underpunkter)';
-    handle.draggable = true;
 
-    handle.addEventListener('dragstart', (e) => {
+    handle.addEventListener('mousedown', (downEvent) => {
+      if (downEvent.button !== 0) return;
+      downEvent.preventDefault();
+      downEvent.stopPropagation();
+
       const sourceLineIndex = this.lineNumber - 1;
-      dragStates.set(view, {
+      const st: DragState = {
         sourceLineIndex,
         targetLineIndex: null,
         placeAfter: false,
-      });
-      if (e.dataTransfer) {
-        e.dataTransfer.effectAllowed = 'move';
-        e.dataTransfer.setData('text/plain', `simp-md-list:${sourceLineIndex}`);
-      }
-    });
+      };
 
-    handle.addEventListener('dragend', () => {
-      dragStates.delete(view);
-      view.dispatch({ effects: dragOverlayEffect.of(null) });
+      const prevCursor = document.body.style.cursor;
+      const prevUserSelect = document.body.style.userSelect;
+      document.body.style.cursor = 'grabbing';
+      document.body.style.userSelect = 'none';
+
+      const computeTarget = (clientY: number) => {
+        const contentRect = view.contentDOM.getBoundingClientRect();
+        const sampleX = contentRect.left + Math.min(40, Math.max(8, contentRect.width / 4));
+        const pos = view.posAtCoords({ x: sampleX, y: clientY });
+        if (pos === null) return;
+
+        const line = view.state.doc.lineAt(pos);
+        const coords = view.coordsAtPos(line.from);
+        const placeAfter = coords ? clientY > (coords.top + coords.bottom) / 2 : false;
+        const targetLineIndex = line.number - 1;
+
+        if (st.targetLineIndex !== targetLineIndex || st.placeAfter !== placeAfter) {
+          st.targetLineIndex = targetLineIndex;
+          st.placeAfter = placeAfter;
+          view.dispatch({ effects: dragOverlayEffect.of({ ...st }) });
+        }
+      };
+
+      const onMouseMove = (moveEvent: MouseEvent) => {
+        moveEvent.preventDefault();
+        computeTarget(moveEvent.clientY);
+      };
+
+      const onMouseUp = () => {
+        window.removeEventListener('mousemove', onMouseMove);
+        window.removeEventListener('mouseup', onMouseUp);
+        document.body.style.cursor = prevCursor;
+        document.body.style.userSelect = prevUserSelect;
+        view.dispatch({ effects: dragOverlayEffect.of(null) });
+
+        if (st.targetLineIndex === null) return;
+        const lines = view.state.doc.toString().split('\n');
+        const moved = moveListItemToLine(lines, st.sourceLineIndex, st.targetLineIndex, st.placeAfter);
+        if (!moved) return;
+
+        const nextText = moved.lines.join('\n');
+        if (nextText === view.state.doc.toString()) return;
+
+        let newLineFrom = 0;
+        for (let i = 0; i < moved.newLineIndex; i++) {
+          newLineFrom += moved.lines[i].length + 1;
+        }
+
+        view.dispatch({
+          changes: { from: 0, to: view.state.doc.length, insert: nextText },
+          selection: { anchor: newLineFrom },
+          annotations: isolateHistory.of('full'),
+          scrollIntoView: true,
+        });
+        view.focus();
+      };
+
+      window.addEventListener('mousemove', onMouseMove);
+      window.addEventListener('mouseup', onMouseUp);
     });
 
     wrap.appendChild(handle);
@@ -359,62 +412,6 @@ export function createListHelpersExtension(enabled: boolean): Extension {
     },
   );
 
-  const dragDomHandlers = EditorView.domEventHandlers({
-    dragover(event, view) {
-      const st = dragStates.get(view);
-      if (!st) return false;
-      event.preventDefault();
-      if (event.dataTransfer) {
-        event.dataTransfer.dropEffect = 'move';
-      }
-
-      const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
-      if (pos === null) return true;
-      const line = view.state.doc.lineAt(pos);
-      const coords = view.coordsAtPos(line.from);
-      const placeAfter = coords ? event.clientY > (coords.top + coords.bottom) / 2 : false;
-      const targetLineIndex = line.number - 1;
-
-      if (st.targetLineIndex !== targetLineIndex || st.placeAfter !== placeAfter) {
-        st.targetLineIndex = targetLineIndex;
-        st.placeAfter = placeAfter;
-        view.dispatch({ effects: dragOverlayEffect.of({ ...st }) });
-      }
-      return true;
-    },
-
-    drop(event, view) {
-      const st = dragStates.get(view);
-      if (!st) return false;
-      event.preventDefault();
-
-      const { sourceLineIndex, targetLineIndex, placeAfter } = st;
-      dragStates.delete(view);
-      view.dispatch({ effects: dragOverlayEffect.of(null) });
-
-      if (targetLineIndex === null) return true;
-
-      const lines = view.state.doc.toString().split('\n');
-      const moved = moveListItemToLine(lines, sourceLineIndex, targetLineIndex, placeAfter);
-      if (!moved) return true;
-
-      const nextText = moved.lines.join('\n');
-      if (nextText === view.state.doc.toString()) return true;
-
-      let newLineFrom = 0;
-      for (let i = 0; i < moved.newLineIndex; i++) {
-        newLineFrom += moved.lines[i].length + 1;
-      }
-
-      view.dispatch({
-        changes: { from: 0, to: view.state.doc.length, insert: nextText },
-        selection: { anchor: newLineFrom },
-        scrollIntoView: true,
-      });
-      return true;
-    },
-  });
-
   const keys = Prec.high(
     keymap.of([
       {
@@ -449,5 +446,5 @@ export function createListHelpersExtension(enabled: boolean): Extension {
     ]),
   );
 
-  return [foldedLinesField, foldDecorationsField, dragOverlayField, controlsPlugin, dragDomHandlers, keys];
+  return [foldedLinesField, foldDecorationsField, dragOverlayField, controlsPlugin, keys];
 }

@@ -249,8 +249,14 @@ export function MarkdownEditor({
     <div
       ref={containerRef}
       className={`editor-cm-host cm-width-${lineWidth}${typewriterMode ? ' cm-typewriter' : ''}`}
-      onClick={() => {
-        if (viewRef.current && !viewRef.current.hasFocus) {
+      onClick={(e) => {
+        const target = e.target as HTMLElement | null;
+        if (
+          target &&
+          (target === containerRef.current || target.classList.contains('cm-scroller')) &&
+          viewRef.current &&
+          !viewRef.current.hasFocus
+        ) {
           viewRef.current.focus();
         }
       }}
