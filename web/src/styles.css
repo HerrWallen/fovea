@@ -1224,6 +1224,235 @@ input {
   }
 }
 
+/* --- Word occurrence highlight (desktop) --- */
+.cm-word-match {
+  background: rgba(74, 111, 165, 0.16);
+  border-radius: 3px;
+}
+
+[data-theme='dark'] .cm-word-match {
+  background: rgba(125, 162, 216, 0.24);
+}
+
+/* --- Advanced list hover controls, folding & drag-drop (desktop) --- */
+.cm-list-line {
+  position: relative;
+}
+
+.cm-list-gutter-controls {
+  position: absolute;
+  left: -34px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  opacity: 0;
+  transition: opacity 140ms ease;
+  user-select: none;
+}
+
+.cm-list-line:hover .cm-list-gutter-controls,
+.cm-list-gutter-controls:hover,
+.cm-list-gutter-controls.is-folded {
+  opacity: 1;
+}
+
+.cm-list-drag-handle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 20px;
+  font-size: 11px;
+  letter-spacing: -1px;
+  color: var(--sm-muted);
+  cursor: grab;
+  border-radius: 4px;
+}
+
+.cm-list-drag-handle:hover {
+  background: var(--sm-code-bg);
+  color: var(--sm-text);
+}
+
+.cm-list-drag-handle:active {
+  cursor: grabbing;
+}
+
+.cm-list-fold-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 20px;
+  border: none;
+  padding: 0;
+  background: transparent;
+  color: var(--sm-muted);
+  font-size: 11px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.cm-list-fold-btn:hover {
+  background: var(--sm-code-bg);
+  color: var(--sm-text);
+}
+
+.cm-list-folded-badge {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 0 6px;
+  height: 19px;
+  border: 1px solid var(--sm-border);
+  border-radius: 999px;
+  background: var(--sm-code-bg);
+  color: var(--sm-muted);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+  vertical-align: middle;
+}
+
+.cm-list-folded-badge:hover {
+  color: var(--sm-accent);
+  border-color: var(--sm-accent);
+}
+
+.cm-list-drop-before {
+  box-shadow: inset 0 2px 0 0 var(--sm-accent);
+}
+
+.cm-list-drop-after {
+  box-shadow: inset 0 -2px 0 0 var(--sm-accent);
+}
+
+/* --- Interactive GFM Table widget --- */
+.cm-table-wrap {
+  margin: 12px 0;
+  position: relative;
+}
+
+.cm-table-scroll {
+  overflow-x: auto;
+  border-radius: 9px;
+  border: 1px solid var(--sm-border);
+}
+
+.cm-gfm-table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 14.5px;
+  line-height: 1.5;
+  background: var(--sm-paper);
+}
+
+.cm-gfm-table th,
+.cm-gfm-table td {
+  border-bottom: 1px solid var(--sm-border);
+  border-right: 1px solid var(--sm-border);
+  padding: 0;
+  vertical-align: top;
+}
+
+.cm-gfm-table tr:last-child td {
+  border-bottom: none;
+}
+
+.cm-gfm-table th:last-child,
+.cm-gfm-table td:last-child {
+  border-right: none;
+}
+
+.cm-gfm-table th {
+  background: var(--sm-code-bg);
+  font-weight: 600;
+}
+
+.cm-table-cell {
+  min-width: 72px;
+  min-height: 34px;
+  padding: 7px 11px;
+  outline: none;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.cm-table-cell:focus {
+  background: var(--sm-accent-soft);
+  box-shadow: inset 0 0 0 1.5px var(--sm-accent);
+}
+
+.cm-table-action-col {
+  width: 28px;
+  min-width: 28px;
+  padding: 2px !important;
+  text-align: center;
+  vertical-align: middle !important;
+  background: transparent !important;
+  border-left: none !important;
+}
+
+.cm-table-controls {
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+
+.cm-table-wrap:hover .cm-table-controls,
+.cm-table-wrap:focus-within .cm-table-controls {
+  opacity: 1;
+}
+
+.cm-table-mini-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--sm-muted);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.cm-table-mini-btn:hover {
+  background: var(--sm-red-soft);
+  color: var(--sm-red);
+}
+
+.cm-table-footer-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.cm-table-ctrl-btn {
+  border: 1px solid var(--sm-border);
+  background: var(--sm-paper);
+  color: var(--sm-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 3px 9px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.cm-table-ctrl-btn:hover:not(:disabled) {
+  background: var(--sm-hover);
+  color: var(--sm-text);
+}
+
+.cm-table-ctrl-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
 .editor-placeholder {
   flex: 1;
   display: flex;

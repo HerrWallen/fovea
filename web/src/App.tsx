@@ -58,6 +58,11 @@ function getViewportMode(): ViewportMode {
   return 'desktop';
 }
 
+function hasFinePointer(): boolean {
+  if (typeof window === 'undefined' || !window.matchMedia) return true;
+  return window.matchMedia('(any-pointer: fine)').matches;
+}
+
 interface OpenDocument {
   path: string;
   name: string;
@@ -80,6 +85,8 @@ export function App() {
 
   // Viewport & layout state
   const [viewport, setViewport] = useState<ViewportMode>(getViewportMode);
+  const [finePointer, setFinePointer] = useState<boolean>(hasFinePointer);
+  const desktopHelpers = viewport !== 'mobile' && finePointer;
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(loadSidebarOpen);
   const [tabletDrawerOpen, setTabletDrawerOpen] = useState(false);
   const [mobileScreen, setMobileScreen] = useState<'start' | 'browser' | 'editor'>(() =>
@@ -192,9 +199,12 @@ export function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, [focusMode, viewport]);
 
-  // Listen to window resize for responsive breakpoints
+  // Listen to window resize for responsive breakpoints & pointer changes
   useEffect(() => {
-    const onResize = () => setViewport(getViewportMode());
+    const onResize = () => {
+      setViewport(getViewportMode());
+      setFinePointer(hasFinePointer());
+    };
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
@@ -1304,6 +1314,7 @@ export function App() {
                 lineWidth={lineWidth}
                 focusMode={focusMode}
                 typewriterMode={typewriterMode}
+                desktopHelpers={desktopHelpers}
                 onChange={handleEditorChange}
                 onSave={() => {
                   if (!missingOnDisk && !showReloginModal) {

@@ -3,7 +3,11 @@ import { Compartment, EditorState } from '@codemirror/state';
 import { EditorView, keymap, placeholder } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
+import { createAutoPairsExtension } from '../editor/autoPairs';
+import { createListHelpersExtension } from '../editor/listHelpers';
 import { createLivePreviewExtension } from '../editor/livePreview';
+import { createTableWidgetExtension } from '../editor/tableWidget';
+import { createWordHighlightExtension } from '../editor/wordHighlight';
 import {
   createFocusParagraphExtension,
   createTypewriterExtension,
@@ -27,6 +31,8 @@ interface MarkdownEditorProps {
   lineWidth: LineWidthMode;
   focusMode: boolean;
   typewriterMode: boolean;
+  /** True on desktop / fine-pointer devices; false on mobile/touch-only to avoid interfering with soft keyboards. */
+  desktopHelpers: boolean;
   onChange: (nextContent: string) => void;
   onSave: () => void;
   onStatsChange?: (stats: DocumentStats) => void;
@@ -46,7 +52,7 @@ const editorTheme = EditorView.theme({
       '-apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, Helvetica, Arial, sans-serif',
     lineHeight: '1.65',
     overflow: 'auto',
-    padding: '36px 28px 96px',
+    padding: '36px 46px 96px',
   },
   '.cm-content': {
     minHeight: '100%',
@@ -80,6 +86,7 @@ export function MarkdownEditor({
   lineWidth,
   focusMode,
   typewriterMode,
+  desktopHelpers,
   onChange,
   onSave,
   onStatsChange,
@@ -90,6 +97,7 @@ export function MarkdownEditor({
   const viewRef = useRef<EditorView | null>(null);
   const focusCompartmentRef = useRef<Compartment>(new Compartment());
   const typewriterCompartmentRef = useRef<Compartment>(new Compartment());
+  const desktopHelpersCompartmentRef = useRef<Compartment>(new Compartment());
 
   const filePathRef = useRef(filePath);
   const onChangeRef = useRef(onChange);
@@ -109,6 +117,7 @@ export function MarkdownEditor({
 
     const focusComp = focusCompartmentRef.current;
     const typewriterComp = typewriterCompartmentRef.current;
+    const desktopComp = desktopHelpersCompartmentRef.current;
 
     const saveKeymap = keymap.of([
       {
@@ -148,6 +157,12 @@ export function MarkdownEditor({
           getFilePath: () => filePathRef.current,
           onOpenWikiLink: (target) => onOpenWikiLinkRef.current?.(target),
         }),
+        desktopComp.of([
+          createAutoPairsExtension(desktopHelpers),
+          createWordHighlightExtension(desktopHelpers),
+          createListHelpersExtension(desktopHelpers),
+          createTableWidgetExtension(desktopHelpers),
+        ]),
         focusComp.of(createFocusParagraphExtension(focusMode)),
         typewriterComp.of(createTypewriterExtension(typewriterMode)),
         EditorView.updateListener.of((update) => {
@@ -215,6 +230,20 @@ export function MarkdownEditor({
       ),
     });
   }, [typewriterMode]);
+
+  // Dynamically reconfigure desktop writing helpers & table mode when pointer/viewport changes
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    view.dispatch({
+      effects: desktopHelpersCompartmentRef.current.reconfigure([
+        createAutoPairsExtension(desktopHelpers),
+        createWordHighlightExtension(desktopHelpers),
+        createListHelpersExtension(desktopHelpers),
+        createTableWidgetExtension(desktopHelpers),
+      ]),
+    });
+  }, [desktopHelpers]);
 
   return (
     <div
