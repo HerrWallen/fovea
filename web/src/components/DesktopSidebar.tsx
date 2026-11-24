@@ -1,4 +1,5 @@
 import { FormEvent, KeyboardEvent, RefObject, useEffect, useMemo, useState } from 'react';
+import { ExternalLink, FilePlus, Folder, FolderPlus } from 'lucide-react';
 import {
   type TreeNode,
   buildFileUrl,
@@ -6,6 +7,7 @@ import {
   getParentDir,
   matchesSearch,
 } from '../lib/storage';
+import { SimpLogo } from './SimpLogo';
 
 interface DesktopSidebarProps {
   tree: TreeNode[];
@@ -21,7 +23,6 @@ interface DesktopSidebarProps {
   onOpenFile: (filePath: string) => void;
   onCreateFile: (dir: string, name: string) => Promise<void>;
   onCreateFolder: (dir: string, name: string) => Promise<void>;
-  onLogout: () => void;
 }
 
 interface SearchResult {
@@ -45,7 +46,6 @@ export function DesktopSidebar({
   onOpenFile,
   onCreateFile,
   onCreateFolder,
-  onLogout,
 }: DesktopSidebarProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedSearchIdx, setSelectedSearchIdx] = useState(0);
@@ -166,7 +166,7 @@ export function DesktopSidebar({
                   aria-label={`Ny fil i ${node.name}`}
                   onClick={() => openCreateForm('file', node.path)}
                 >
-                  +
+                  <FilePlus size={14} strokeWidth={1.85} />
                 </button>
                 <button
                   type="button"
@@ -175,7 +175,7 @@ export function DesktopSidebar({
                   aria-label={`Ny mapp i ${node.name}`}
                   onClick={() => openCreateForm('folder', node.path)}
                 >
-                  📁
+                  <FolderPlus size={14} strokeWidth={1.85} />
                 </button>
               </div>
             </div>
@@ -218,7 +218,7 @@ export function DesktopSidebar({
                 title="Öppna i ny flik"
                 aria-label={`Öppna ${node.name} i ny flik`}
               >
-                ↗
+                <ExternalLink size={13} strokeWidth={1.85} />
               </a>
             </div>
           </div>
@@ -230,25 +230,25 @@ export function DesktopSidebar({
   return (
     <aside className="sidebar" aria-label="Filer och mappar">
       <div className="sidebar-header">
-        <span className="brand">simp-md</span>
+        <SimpLogo />
         <div className="sidebar-header-actions">
           <button
             type="button"
-            className="icon-btn"
+            className="icon-btn sidebar-icon-btn"
             title="Ny fil i rotmappen"
             aria-label="Ny fil i rotmappen"
             onClick={() => openCreateForm('file', '')}
           >
-            + Fil
+            <FilePlus size={16} strokeWidth={1.85} />
           </button>
           <button
             type="button"
-            className="icon-btn"
+            className="icon-btn sidebar-icon-btn"
             title="Ny mapp i rotmappen"
             aria-label="Ny mapp i rotmappen"
             onClick={() => openCreateForm('folder', '')}
           >
-            + Mapp
+            <FolderPlus size={16} strokeWidth={1.85} />
           </button>
         </div>
       </div>
@@ -322,9 +322,9 @@ export function DesktopSidebar({
                         }
                       }}
                     >
-                      <span className="entry-name">
-                        {item.type === 'dir' ? '📁 ' : ''}
-                        {item.name}
+                      <span className="entry-name search-entry-name">
+                        {item.type === 'dir' && <Folder size={13} strokeWidth={1.85} aria-hidden="true" />}
+                        <span>{item.name}</span>
                       </span>
                       {item.parent && <span className="search-path">{item.parent}</span>}
                     </button>
@@ -338,7 +338,7 @@ export function DesktopSidebar({
                           title="Öppna i ny flik"
                           aria-label={`Öppna ${item.name} i ny flik`}
                         >
-                          ↗
+                          <ExternalLink size={13} strokeWidth={1.85} />
                         </a>
                       </div>
                     )}
@@ -348,16 +348,10 @@ export function DesktopSidebar({
             </ul>
           )
         ) : tree.length === 0 ? (
-          <div className="empty-state">Tom mapp. Klicka ”+ Fil” för att börja skriva.</div>
+          <div className="empty-state">Tom mapp. Skapa en ny fil för att börja skriva.</div>
         ) : (
           <ul className="tree-list">{renderTreeNodes(tree, 0)}</ul>
         )}
-      </div>
-
-      <div className="sidebar-footer">
-        <button type="button" className="logout-btn" onClick={onLogout}>
-          Logga ut
-        </button>
       </div>
     </aside>
   );

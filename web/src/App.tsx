@@ -149,6 +149,7 @@ export function App() {
   const editorHandleRef = useRef<MarkdownEditorHandle | null>(null);
   const autosaveRef = useRef<AutosaveController | null>(null);
   const creatingDraftRef = useRef(false);
+  const bootstrappedAuthRef = useRef(false);
 
   const isDirty = doc !== null && !doc.isDraft && doc.content !== doc.savedContent;
 
@@ -511,20 +512,14 @@ export function App() {
     setMobileScreen('editor');
   }, [ensureCurrentSaved]);
 
-  // Verify session on initial load & open ?file=... if present
+  // Verify session on initial load
   useEffect(() => {
     if (authState !== 'checking') return;
     let cancelled = false;
     getAuthMe()
-      .then(async () => {
+      .then(() => {
         if (cancelled) return;
         setAuthState('authenticated');
-        await refreshIndex();
-        const urlFile = getFileFromUrl();
-        const fileToRestore = urlFile ?? loadLastOpenFile();
-        if (fileToRestore && !cancelled) {
-          await openFile(fileToRestore, { updateHistory: !urlFile });
-        }
       })
       .catch(() => {
         if (cancelled) return;
@@ -533,6 +528,31 @@ export function App() {
         }
         setAuthState('unauthenticated');
       });
+    return () => {
+      cancelled = true;
+    };
+  }, [authState]);
+
+  // Bootstrap file index and open ?file=... (or last open file) once authenticated
+  useEffect(() => {
+    if (authState !== 'authenticated') {
+      bootstrappedAuthRef.current = false;
+      return;
+    }
+    if (bootstrappedAuthRef.current) return;
+    bootstrappedAuthRef.current = true;
+
+    let cancelled = false;
+    void (async () => {
+      await refreshIndex();
+      if (cancelled) return;
+      const urlFile = getFileFromUrl();
+      const fileToRestore = urlFile ?? loadLastOpenFile();
+      if (fileToRestore && !cancelled) {
+        await openFile(fileToRestore, { updateHistory: !urlFile });
+      }
+    })();
+
     return () => {
       cancelled = true;
     };
@@ -1076,15 +1096,12 @@ export function App() {
     return (
       <div className="login-page">
         <LoginForm
-          onSuccess={async () => {
-            window.history.replaceState(null, '', '/');
+          onSuccess={() => {
+            if (window.location.pathname === '/login') {
+              window.history.replaceState(null, '', '/');
+            }
             setSessionExpired(false);
             setAuthState('authenticated');
-            await refreshIndex();
-            const urlFile = getFileFromUrl();
-            if (urlFile) {
-              await openFile(urlFile, { updateHistory: false });
-            }
           }}
         />
       </div>
@@ -1106,7 +1123,6 @@ export function App() {
       onOpenFile={(p) => void openFile(p)}
       onCreateFile={handleCreateFile}
       onCreateFolder={handleCreateFolder}
-      onLogout={() => void handleLogout()}
     />
   );
 
@@ -1155,13 +1171,13 @@ export function App() {
     );
   }
 
+  const showDesktopSidebar = viewport === 'desktop' && sidebarOpen && !focusMode;
+
   return (
     <div
-      className={`app-shell ${
-        viewport === 'desktop' && sidebarOpen && !focusMode
-          ? 'sidebar-visible'
-          : 'sidebar-collapsed'
-      }${focusMode ? ' focus-active' : ''}`}
+      className={`app-shell ${showDesktopSidebar ? 'sidebar-visible' : 'sidebar-collapsed'}${
+        focusMode ? ' focus-active' : ''
+      }`}
     >
       {/* Ensam diskret fokusknapp i övre högra hörnet (visas bara i fokusläge) */}
       {focusMode && (
@@ -1175,9 +1191,6 @@ export function App() {
           <Minimize2 size={15} strokeWidth={1.9} />
         </button>
       )}
-
-      {/* Desktop collapsible sidebar */}
-      {viewport === 'desktop' && sidebarOpen && !focusMode && sidebarElement}
 
       {/* Portrait tablet overlay drawer */}
       {viewport === 'tablet' && tabletDrawerOpen && (
@@ -1323,72 +1336,77 @@ export function App() {
           />
         )}
 
-        {doc ? (
-          <div className="paper-stage">
-            <div className="paper-card">
-              {conflictActive && !missingOnDisk && (
-                <div className="banner banner-conflict" role="alert">
-                  <span>
-                    <strong>Filen har ändrats på disk.</strong> Dina lokala ändringar har inte
-                    skrivits över.
-                  </span>
-                  <div className="banner-actions">
+        <div className="paper-stage">
+          <div className="paper-card">
+            {showDesktopSidebar && sidebarElement}
+            <div className="paper-card-main">
+              {doc ? (
+                <>
+                  {conflictActive && !missingOnDisk && (
+                    <div className="banner banner-conflict" role="alert">
+                      <span>
+                        <strong>Filen har ändrats på disk.</strong> Dina lokala ändringar har inte
+                        skrivits över.
+                      </span>
+                      <div className="banner-actions">
+                        <button
+                          type="button"
+                          className="btn"
+                          onClick={() => void reloadFromDisk('Omladdad från disk')}
+                        >
+                          Ladda om från disk
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-danger"
+                          onClick={() => void handleSave(true)}
+                        >
+                          Skriv över ändå
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {editorError && <div className="error-inline">{editorError}</div>}
+
+                  <MarkdownEditor
+                    filePath={doc.isDraft ? '__draft__' : doc.path}
+                    docVersion={doc.docVersion}
+                    initialContent={doc.content}
+                    lineWidth={lineWidth}
+                    focusMode={focusMode}
+                    typewriterMode={typewriterMode}
+                    desktopHelpers={desktopHelpers}
+                    onChange={handleEditorChange}
+                    onSave={() => {
+                      if (!missingOnDisk && !showReloginModal) {
+                        void handleSave(false);
+                      }
+                    }}
+                    onStatsChange={setDocStats}
+                    onOpenWikiLink={handleOpenWikiLink}
+                    onFocusChange={setEditorFocused}
+                    editorHandleRef={editorHandleRef}
+                  />
+                </>
+              ) : (
+                <div className="editor-placeholder">
+                  <strong>Ingen fil öppen</strong>
+                  <span>Välj en Markdown-fil i panelen eller skapa en ny anteckning.</span>
+                  <div style={{ marginTop: 8, display: 'flex', gap: 8 }}>
                     <button
                       type="button"
-                      className="btn"
-                      onClick={() => void reloadFromDisk('Omladdad från disk')}
+                      className="btn btn-primary"
+                      onClick={() => void startQuickInbox()}
                     >
-                      Ladda om från disk
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-danger"
-                      onClick={() => void handleSave(true)}
-                    >
-                      Skriv över ändå
+                      + Skapa ny
                     </button>
                   </div>
                 </div>
               )}
-
-              {editorError && <div className="error-inline">{editorError}</div>}
-
-              <MarkdownEditor
-                filePath={doc.isDraft ? '__draft__' : doc.path}
-                docVersion={doc.docVersion}
-                initialContent={doc.content}
-                lineWidth={lineWidth}
-                focusMode={focusMode}
-                typewriterMode={typewriterMode}
-                desktopHelpers={desktopHelpers}
-                onChange={handleEditorChange}
-                onSave={() => {
-                  if (!missingOnDisk && !showReloginModal) {
-                    void handleSave(false);
-                  }
-                }}
-                onStatsChange={setDocStats}
-                onOpenWikiLink={handleOpenWikiLink}
-                onFocusChange={setEditorFocused}
-                editorHandleRef={editorHandleRef}
-              />
             </div>
           </div>
-        ) : (
-          <div className="editor-placeholder">
-            <strong>Ingen fil öppen</strong>
-            <span>Välj en Markdown-fil i panelen eller skapa en ny anteckning.</span>
-            <div style={{ marginTop: 8, display: 'flex', gap: 8 }}>
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => void startQuickInbox()}
-              >
-                + Skapa ny
-              </button>
-            </div>
-          </div>
-        )}
+        </div>
 
         {doc && viewport === 'desktop' && !focusMode && (
           <StatusBar

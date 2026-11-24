@@ -156,6 +156,8 @@ export function MarkdownEditor({
         EditorView.lineWrapping,
         EditorView.contentAttributes.of({
           spellcheck: 'true',
+          autocorrect: 'on',
+          autocapitalize: 'sentences',
           lang: 'sv',
           'aria-label': 'Markdown-editor',
         }),
