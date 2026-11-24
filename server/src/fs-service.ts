@@ -39,6 +39,13 @@ export interface FileMeta {
   path: string;
   etag: string;
   mtime: string;
+  birthtime?: string;
+}
+
+export interface ImageAssetResponse {
+  data: Buffer;
+  contentType: string;
+  isSvg: boolean;
 }
 
 export interface FileResponse extends FileMeta {
@@ -104,6 +111,27 @@ function formatEtag(stat: { mtimeNs: bigint; size: bigint; ino: bigint }): strin
 
 function formatMtime(stat: { mtimeMs: bigint }): string {
   return new Date(Number(stat.mtimeMs)).toISOString();
+}
+
+function formatBirthtime(stat: { birthtimeMs?: bigint }): string | undefined {
+  if (typeof stat.birthtimeMs !== 'bigint' || stat.birthtimeMs <= 0n) {
+    return undefined;
+  }
+  return new Date(Number(stat.birthtimeMs)).toISOString();
+}
+
+const IMAGE_MIME_TYPES: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.svg': 'image/svg+xml',
+};
+
+function getAllowedImageMime(fileName: string): string | null {
+  const ext = path.extname(fileName).toLowerCase();
+  return IMAGE_MIME_TYPES[ext] ?? null;
 }
 
 function isMarkdownFile(name: string): boolean {
@@ -348,6 +376,7 @@ export class FsService {
       content,
       etag: formatEtag(stat),
       mtime: formatMtime(stat),
+      birthtime: formatBirthtime(stat),
     };
   }
 
@@ -368,6 +397,7 @@ export class FsService {
       path: segments.join('/'),
       etag: formatEtag(stat),
       mtime: formatMtime(stat),
+      birthtime: formatBirthtime(stat),
     };
   }
 
@@ -418,6 +448,7 @@ export class FsService {
       content,
       etag: formatEtag(stat),
       mtime: formatMtime(stat),
+      birthtime: formatBirthtime(stat),
     };
   }
 
@@ -480,6 +511,7 @@ export class FsService {
       path: segments.join('/'),
       etag: formatEtag(newStat),
       mtime: formatMtime(newStat),
+      birthtime: formatBirthtime(newStat),
     };
   }
 
@@ -619,6 +651,7 @@ export class FsService {
         name: newName,
         etag: formatEtag(sourceStat),
         mtime: formatMtime(sourceStat),
+        birthtime: formatBirthtime(sourceStat),
       };
     }
 
@@ -644,6 +677,7 @@ export class FsService {
       name: newName,
       etag: formatEtag(updatedStat),
       mtime: formatMtime(updatedStat),
+      birthtime: formatBirthtime(updatedStat),
     };
   }
 
@@ -678,6 +712,7 @@ export class FsService {
         name: fileName,
         etag: formatEtag(sourceStat),
         mtime: formatMtime(sourceStat),
+        birthtime: formatBirthtime(sourceStat),
       };
     }
 
@@ -702,6 +737,7 @@ export class FsService {
       name: fileName,
       etag: formatEtag(updatedStat),
       mtime: formatMtime(updatedStat),
+      birthtime: formatBirthtime(updatedStat),
     };
   }
 
@@ -765,6 +801,111 @@ export class FsService {
       content,
       etag: formatEtag(stat),
       mtime: formatMtime(stat),
+      birthtime: formatBirthtime(stat),
     };
+  }
+
+  /**
+   * Read-only image asset lookup within rootRealPath.
+   * Applies the same traversal, hidden-segment, and symlink-containment checks as the file API,
+   * and restricts responses strictly to whitelisted image extensions.
+   */
+  async readImageAsset(rawPath: string, rawFromDir = ''): Promise<ImageAssetResponse> {
+    const segments = this.parseRelativePath(rawPath, false);
+    const fileName = segments[segments.length - 1];
+    const contentType = getAllowedImageMime(fileName);
+    if (!contentType) {
+      throw new HttpError(
+        403,
+        'unsupported_asset_type',
+        'Endast tillåtna bildformat (png, jpg, jpeg, gif, webp, svg) kan visas.',
+      );
+    }
+
+    const fromSegments = rawFromDir ? this.parseRelativePath(rawFromDir, true) : [];
+
+    // Try: 1) relative to fromDir (if provided), 2) relative to root, 3) recursive basename search for wikilinks (single segment)
+    const candidates: string[][] = [];
+    if (fromSegments.length > 0) {
+      candidates.push([...fromSegments, ...segments]);
+    }
+    candidates.push(segments);
+
+    let resolvedRealPath: string | null = null;
+    for (const candidate of candidates) {
+      try {
+        const { realPath } = await this.resolveExistingPath(candidate);
+        const stat = await fs.stat(realPath);
+        if (stat.isFile()) {
+          resolvedRealPath = realPath;
+          break;
+        }
+      } catch (err) {
+        if (err instanceof HttpError && err.statusCode === 404) {
+          continue;
+        }
+        throw err;
+      }
+    }
+
+    if (!resolvedRealPath && segments.length === 1) {
+      resolvedRealPath = await this.findImageByName(fileName);
+    }
+
+    if (!resolvedRealPath) {
+      throw new HttpError(404, 'not_found', 'Bilden hittades inte.');
+    }
+
+    const data = await fs.readFile(resolvedRealPath);
+    return {
+      data,
+      contentType,
+      isSvg: contentType === 'image/svg+xml',
+    };
+  }
+
+  private async findImageByName(targetName: string): Promise<string | null> {
+    const lowerTarget = targetName.toLowerCase();
+    const visitedDirs = new Set<string>([this.rootRealPath]);
+
+    const walk = async (dirReal: string): Promise<string | null> => {
+      let entries;
+      try {
+        entries = await fs.readdir(dirReal, { withFileTypes: true });
+      } catch {
+        return null;
+      }
+
+      for (const entry of entries) {
+        if (entry.name.startsWith('.')) continue;
+        const abs = path.join(dirReal, entry.name);
+        let real: string;
+        try {
+          real = await fs.realpath(abs);
+        } catch {
+          continue;
+        }
+        if (!isWithinRoot(this.rootRealPath, real)) continue;
+
+        let stat;
+        try {
+          stat = await fs.stat(real);
+        } catch {
+          continue;
+        }
+
+        if (stat.isFile() && entry.name.toLowerCase() === lowerTarget) {
+          return real;
+        }
+        if (stat.isDirectory() && !visitedDirs.has(real)) {
+          visitedDirs.add(real);
+          const found = await walk(real);
+          if (found) return found;
+        }
+      }
+      return null;
+    };
+
+    return walk(this.rootRealPath);
   }
 }

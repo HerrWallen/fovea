@@ -1,0 +1,426 @@
+import {
+  AlignVerticalJustifyCenter,
+  Check,
+  Code,
+  Focus,
+  List,
+  ListOrdered,
+  ListTodo,
+  LogOut,
+  Monitor,
+  Moon,
+  MoreHorizontal,
+  PanelLeft,
+  Quote,
+  Sun,
+} from 'lucide-react';
+import type { RefObject } from 'react';
+import type { FormatCommand } from '../lib/markdown-format';
+import { getBaseName, getParentDir, LineWidthMode, ThemeMode } from '../lib/storage';
+
+interface EditorToolbarProps {
+  viewport: 'mobile' | 'tablet' | 'desktop';
+  sidebarOpen: boolean;
+  tabletDrawerOpen: boolean;
+  hasDoc: boolean;
+  docPath: string;
+  docName: string;
+  isDraft: boolean;
+  missingOnDisk: boolean;
+  isDirty: boolean;
+  saving: boolean;
+  hasErrorState: boolean;
+  lineWidth: LineWidthMode;
+  typewriterMode: boolean;
+  focusMode: boolean;
+  themeMode: ThemeMode;
+  menuOpen: boolean;
+  menuRef: RefObject<HTMLDivElement | null>;
+  onToggleSidebar: () => void;
+  onMobileBack: () => void;
+  onFormat: (cmd: FormatCommand) => void;
+  onChangeLineWidth: (mode: LineWidthMode) => void;
+  onToggleTypewriter: () => void;
+  onToggleFocus: () => void;
+  onSaveClick: () => void;
+  onToggleMenu: () => void;
+  onOpenRename: () => void;
+  onOpenMove: () => void;
+  onChangeTheme: (mode: ThemeMode) => void;
+  onLogout: () => void;
+}
+
+export function EditorToolbar({
+  viewport,
+  sidebarOpen,
+  tabletDrawerOpen,
+  hasDoc,
+  docPath,
+  docName,
+  isDraft,
+  missingOnDisk,
+  isDirty,
+  saving,
+  hasErrorState,
+  lineWidth,
+  typewriterMode,
+  focusMode,
+  themeMode,
+  menuOpen,
+  menuRef,
+  onToggleSidebar,
+  onMobileBack,
+  onFormat,
+  onChangeLineWidth,
+  onToggleTypewriter,
+  onToggleFocus,
+  onSaveClick,
+  onToggleMenu,
+  onOpenRename,
+  onOpenMove,
+  onChangeTheme,
+  onLogout,
+}: EditorToolbarProps) {
+  const parentDir = docPath ? getParentDir(docPath) : '';
+  const baseName = docPath ? getBaseName(docPath) : docName;
+
+  const isUnsavedVisual = isDirty || hasErrorState;
+  const saveButtonState = saving
+    ? 'saving'
+    : isUnsavedVisual
+      ? 'unsaved'
+      : 'saved';
+
+  const saveTitle = saving
+    ? 'Sparar…'
+    : isUnsavedVisual
+      ? 'Osparade ändringar — klicka för att spara nu (⌘S)'
+      : 'Allt är sparat';
+
+  const preventBlur = (e: React.MouseEvent) => {
+    e.preventDefault();
+  };
+
+  return (
+    <header className="editor-toolbar sm-chrome">
+      {/* Vänster: Panel-toggle + diskret brödsmula */}
+      <div className="toolbar-left">
+        {viewport === 'mobile' ? (
+          <button type="button" className="btn" onClick={onMobileBack}>
+            ← Filer
+          </button>
+        ) : (
+          <button
+            type="button"
+            className={`sm-icon-btn ${
+              (viewport === 'desktop' ? sidebarOpen : tabletDrawerOpen) ? 'active' : ''
+            }`}
+            onClick={onToggleSidebar}
+            title="Visa/dölj filpanel (⌘B)"
+            aria-label="Visa eller dölj filpanel"
+            aria-pressed={viewport === 'desktop' ? sidebarOpen : tabletDrawerOpen}
+          >
+            <PanelLeft size={16} strokeWidth={1.8} />
+          </button>
+        )}
+
+        <div className="file-breadcrumb" title={hasDoc ? docPath || docName : 'simp-md'}>
+          {!hasDoc ? (
+            <span className="file-breadcrumb-name">simp-md</span>
+          ) : isDraft ? (
+            <span className="file-breadcrumb-name">Ny anteckning</span>
+          ) : (
+            <>
+              {parentDir && (
+                <span className="file-breadcrumb-dir">
+                  {parentDir.split('/').join(' / ')} /
+                </span>
+              )}
+              <span className="file-breadcrumb-name">{baseName}</span>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Mitten: Visuella grundformat (dator & bredare skärmar) */}
+      {hasDoc && viewport !== 'mobile' && (
+        <div className="toolbar-center" role="toolbar" aria-label="Textformatering">
+          <button
+            type="button"
+            className="sm-icon-btn fmt-text-btn fmt-bold"
+            title="Fetstil (**text**)"
+            aria-label="Fetstil"
+            onMouseDown={preventBlur}
+            onClick={() => onFormat('bold')}
+          >
+            B
+          </button>
+          <button
+            type="button"
+            className="sm-icon-btn fmt-text-btn fmt-italic"
+            title="Kursiv (*text*)"
+            aria-label="Kursiv"
+            onMouseDown={preventBlur}
+            onClick={() => onFormat('italic')}
+          >
+            I
+          </button>
+          <button
+            type="button"
+            className="sm-icon-btn fmt-text-btn fmt-underline"
+            title="Understruken (<u>text</u>)"
+            aria-label="Understruken"
+            onMouseDown={preventBlur}
+            onClick={() => onFormat('underline')}
+          >
+            U
+          </button>
+          <button
+            type="button"
+            className="sm-icon-btn fmt-text-btn fmt-strike"
+            title="Genomstruken (~~text~~)"
+            aria-label="Genomstruken"
+            onMouseDown={preventBlur}
+            onClick={() => onFormat('strikethrough')}
+          >
+            S
+          </button>
+
+          <span className="toolbar-divider" aria-hidden="true" />
+
+          <button
+            type="button"
+            className="sm-icon-btn fmt-heading-btn"
+            title="Rubrik 1"
+            aria-label="Rubrik 1"
+            onMouseDown={preventBlur}
+            onClick={() => onFormat('h1')}
+          >
+            H1
+          </button>
+          <button
+            type="button"
+            className="sm-icon-btn fmt-heading-btn"
+            title="Rubrik 2"
+            aria-label="Rubrik 2"
+            onMouseDown={preventBlur}
+            onClick={() => onFormat('h2')}
+          >
+            H2
+          </button>
+          <button
+            type="button"
+            className="sm-icon-btn fmt-heading-btn"
+            title="Rubrik 3"
+            aria-label="Rubrik 3"
+            onMouseDown={preventBlur}
+            onClick={() => onFormat('h3')}
+          >
+            H3
+          </button>
+
+          <span className="toolbar-divider" aria-hidden="true" />
+
+          <button
+            type="button"
+            className="sm-icon-btn"
+            title="Punktlista"
+            aria-label="Punktlista"
+            onMouseDown={preventBlur}
+            onClick={() => onFormat('bullet')}
+          >
+            <List size={15} strokeWidth={1.8} />
+          </button>
+          <button
+            type="button"
+            className="sm-icon-btn"
+            title="Numrerad lista"
+            aria-label="Numrerad lista"
+            onMouseDown={preventBlur}
+            onClick={() => onFormat('ordered')}
+          >
+            <ListOrdered size={15} strokeWidth={1.8} />
+          </button>
+          <button
+            type="button"
+            className="sm-icon-btn"
+            title="Bockruta"
+            aria-label="Bockruta"
+            onMouseDown={preventBlur}
+            onClick={() => onFormat('checkbox')}
+          >
+            <ListTodo size={15} strokeWidth={1.8} />
+          </button>
+          <button
+            type="button"
+            className="sm-icon-btn"
+            title="Citat"
+            aria-label="Citat"
+            onMouseDown={preventBlur}
+            onClick={() => onFormat('quote')}
+          >
+            <Quote size={14} strokeWidth={1.8} />
+          </button>
+          <button
+            type="button"
+            className="sm-icon-btn"
+            title="Kod"
+            aria-label="Kod"
+            onMouseDown={preventBlur}
+            onClick={() => onFormat('code')}
+          >
+            <Code size={15} strokeWidth={1.8} />
+          </button>
+        </div>
+      )}
+
+      {/* Höger: Radbredd, Skrivmaskin, Fokusläge, Sparstatus-knapp, ⋯-meny */}
+      <div className="toolbar-right">
+        {hasDoc && viewport === 'desktop' && (
+          <>
+            <div
+              className="width-segmented"
+              role="group"
+              aria-label="Radbredd"
+              title="Radbredd: Smalt / Normalt / Brett (80 %)"
+            >
+              {(
+                [
+                  ['narrow', 'Smalt'],
+                  ['normal', 'Normalt'],
+                  ['wide', 'Brett'],
+                ] as const
+              ).map(([mode, label]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  className={`width-seg-btn ${lineWidth === mode ? 'active' : ''}`}
+                  aria-pressed={lineWidth === mode}
+                  onMouseDown={preventBlur}
+                  onClick={() => onChangeLineWidth(mode)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              className={`sm-icon-btn ${typewriterMode ? 'active' : ''}`}
+              title="Skrivmaskinsrullning"
+              aria-label="Skrivmaskinsrullning"
+              aria-pressed={typewriterMode}
+              onMouseDown={preventBlur}
+              onClick={onToggleTypewriter}
+            >
+              <AlignVerticalJustifyCenter size={15} strokeWidth={1.8} />
+            </button>
+
+            <button
+              type="button"
+              className={`sm-icon-btn ${focusMode ? 'active' : ''}`}
+              title="Fokusläge (Esc för att avsluta)"
+              aria-label="Fokusläge"
+              aria-pressed={focusMode}
+              onMouseDown={preventBlur}
+              onClick={onToggleFocus}
+            >
+              <Focus size={15} strokeWidth={1.8} />
+            </button>
+          </>
+        )}
+
+        {hasDoc && (
+          <button
+            type="button"
+            className={`save-dot-btn save-dot-${saveButtonState}`}
+            title={saveTitle}
+            aria-label={saveTitle}
+            disabled={saving || missingOnDisk}
+            onClick={onSaveClick}
+          >
+            <Check size={14} strokeWidth={2.5} />
+          </button>
+        )}
+
+        <div className="menu-wrapper" ref={menuRef}>
+          <button
+            type="button"
+            className="sm-icon-btn"
+            title="Fler val (Döp om, Flytta, Tema, Logga ut)"
+            aria-label="Fler val"
+            aria-expanded={menuOpen}
+            onClick={onToggleMenu}
+          >
+            <MoreHorizontal size={16} strokeWidth={1.9} />
+          </button>
+
+          {menuOpen && (
+            <div className="dropdown-menu" role="menu">
+              {hasDoc && !isDraft && !missingOnDisk && (
+                <>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="dropdown-item"
+                    onClick={onOpenRename}
+                  >
+                    Döp om…
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="dropdown-item"
+                    onClick={onOpenMove}
+                  >
+                    Flytta till mapp…
+                  </button>
+                  <div className="dropdown-separator" />
+                </>
+              )}
+
+              <div className="dropdown-section-label">Tema</div>
+              {(
+                [
+                  ['system', 'System', Monitor],
+                  ['light', 'Ljust', Sun],
+                  ['dark', 'Mörkt', Moon],
+                ] as const
+              ).map(([mode, label, Icon]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={themeMode === mode}
+                  className={`dropdown-item dropdown-item-row ${
+                    themeMode === mode ? 'active' : ''
+                  }`}
+                  onClick={() => onChangeTheme(mode)}
+                >
+                  <span className="dropdown-item-left">
+                    <Icon size={14} strokeWidth={1.8} />
+                    <span>{label}</span>
+                  </span>
+                  {themeMode === mode && <Check size={13} strokeWidth={2.2} />}
+                </button>
+              ))}
+
+              <div className="dropdown-separator" />
+              <button
+                type="button"
+                role="menuitem"
+                className="dropdown-item dropdown-item-row"
+                onClick={onLogout}
+              >
+                <span className="dropdown-item-left">
+                  <LogOut size={14} strokeWidth={1.8} />
+                  <span>Logga ut</span>
+                </span>
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    </header>
+  );
+}

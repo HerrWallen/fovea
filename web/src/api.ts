@@ -15,6 +15,7 @@ export interface FileMeta {
   path: string;
   etag: string;
   mtime: string;
+  birthtime?: string;
 }
 
 export interface FileResponse extends FileMeta {
@@ -167,4 +168,13 @@ export function logout(): Promise<{ ok: boolean }> {
   return requestJson<{ ok: boolean }>('/api/auth/logout', {
     method: 'POST',
   });
+}
+
+export function buildAssetUrl(assetPath: string, fromDir = ''): string {
+  const params = new URLSearchParams();
+  params.set('path', assetPath);
+  if (fromDir) {
+    params.set('from', fromDir);
+  }
+  return `/api/asset?${params.toString()}`;
 }

@@ -1,4 +1,5 @@
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Minimize2 } from 'lucide-react';
 import {
   ApiError,
   createFile,
@@ -14,27 +15,39 @@ import {
   saveFile,
 } from './api';
 import { DesktopSidebar } from './components/DesktopSidebar';
+import { EditorToolbar } from './components/EditorToolbar';
 import { FolderPickerModal } from './components/FolderPickerModal';
 import { LoginForm } from './components/LoginForm';
-import { MarkdownEditor } from './components/MarkdownEditor';
+import { MarkdownEditor, MarkdownEditorHandle } from './components/MarkdownEditor';
 import { MobileFileBrowser, MobileStartScreen } from './components/MobileViews';
 import { RenameModal } from './components/RenameModal';
+import { StatusBar } from './components/StatusBar';
+import { AutosaveController } from './lib/autosave';
+import { DocumentStats } from './lib/editor-stats';
 import {
   buildFileTree,
+  getBaseName,
   getFileFromUrl,
   getParentDir,
+  LineWidthMode,
   loadExpandedDirs,
+  loadLineWidth,
   loadRecentFiles,
   loadSidebarOpen,
+  loadThemeMode,
   pruneRecentFiles,
   pushRecentFile,
   replaceRecentFile,
   saveExpandedDirs,
+  saveLineWidth,
   saveSidebarOpen,
+  saveThemeMode,
+  ThemeMode,
   updateFileUrl,
 } from './lib/storage';
 
 const POLL_INTERVAL_MS = 4000;
+const AUTOSAVE_DELAY_MS = 1700;
 
 type ViewportMode = 'mobile' | 'tablet' | 'desktop';
 
@@ -49,6 +62,8 @@ interface OpenDocument {
   path: string;
   name: string;
   etag: string;
+  mtime?: string;
+  birthtime?: string;
   savedContent: string;
   content: string;
   docVersion: number;
@@ -99,11 +114,26 @@ export function App() {
   const [modalBusy, setModalBusy] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
 
+  // Theme, writing modes & status bar state
+  const [themeMode, setThemeMode] = useState<ThemeMode>(loadThemeMode);
+  const [lineWidth, setLineWidth] = useState<LineWidthMode>(loadLineWidth);
+  const [focusMode, setFocusMode] = useState(false);
+  const [typewriterMode, setTypewriterMode] = useState(false);
+  const [docStats, setDocStats] = useState<DocumentStats>({
+    line: 1,
+    column: 1,
+    selectedChars: 0,
+    words: 0,
+    chars: 0,
+  });
+
   // Subtle notice
   const [toast, setToast] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const editorHandleRef = useRef<MarkdownEditorHandle | null>(null);
+  const autosaveRef = useRef<AutosaveController | null>(null);
   const creatingDraftRef = useRef(false);
 
   const isDirty = doc !== null && !doc.isDraft && doc.content !== doc.savedContent;
@@ -111,11 +141,56 @@ export function App() {
   const docRef = useRef<OpenDocument | null>(doc);
   const isDirtyRef = useRef<boolean>(isDirty);
   const savingRef = useRef<boolean>(saving);
+  const filesRef = useRef<string[]>(files);
   docRef.current = doc;
   isDirtyRef.current = isDirty;
   savingRef.current = saving;
+  filesRef.current = files;
 
   const tree = useMemo(() => buildFileTree(dirs, files), [dirs, files]);
+
+  // Apply light/dark theme to <html data-theme="..."> and react to system changes
+  useEffect(() => {
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const apply = () => {
+      const resolved =
+        themeMode === 'system' ? (mq.matches ? 'dark' : 'light') : themeMode;
+      document.documentElement.setAttribute('data-theme', resolved);
+      document.documentElement.style.colorScheme = resolved;
+    };
+    apply();
+    if (themeMode === 'system') {
+      mq.addEventListener('change', apply);
+      return () => mq.removeEventListener('change', apply);
+    }
+  }, [themeMode]);
+
+  const handleChangeTheme = useCallback((mode: ThemeMode) => {
+    setThemeMode(mode);
+    saveThemeMode(mode);
+  }, []);
+
+  const handleChangeLineWidth = useCallback((mode: LineWidthMode) => {
+    setLineWidth(mode);
+    saveLineWidth(mode);
+  }, []);
+
+  // Exit focus mode on Escape or if viewport shrinks below desktop
+  useEffect(() => {
+    if (!focusMode) return;
+    if (viewport !== 'desktop') {
+      setFocusMode(false);
+      return;
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setFocusMode(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [focusMode, viewport]);
 
   // Listen to window resize for responsive breakpoints
   useEffect(() => {
@@ -271,6 +346,7 @@ export function App() {
 
       setSaving(true);
       setEditorError(null);
+      autosaveRef.current?.cancel();
       try {
         const contentToSave = current.content;
         const result = await saveFile(current.path, contentToSave, current.etag, force);
@@ -279,6 +355,8 @@ export function App() {
             ? {
                 ...prev,
                 etag: result.etag,
+                mtime: result.mtime,
+                birthtime: result.birthtime ?? prev.birthtime,
                 savedContent: contentToSave,
               }
             : prev,
@@ -286,6 +364,7 @@ export function App() {
         setConflictActive(false);
         setMissingOnDisk(false);
         setSessionExpired(false);
+        autosaveRef.current?.resume();
         if (force) {
           showToast('Sparad (skrev över ändringar på disk)');
         }
@@ -293,11 +372,14 @@ export function App() {
       } catch (err) {
         if (err instanceof ApiError && err.status === 401) {
           setSessionExpired(true);
+          autosaveRef.current?.pause();
         } else if (err instanceof ApiError && err.status === 409) {
           setConflictActive(true);
+          autosaveRef.current?.pause();
         } else if (err instanceof ApiError && err.status === 404) {
           setMissingOnDisk(true);
           setConflictActive(false);
+          autosaveRef.current?.pause();
         } else {
           setEditorError(err instanceof Error ? err.message : 'Kunde inte spara filen.');
         }
@@ -340,10 +422,14 @@ export function App() {
 
       try {
         const file = await readFile(filePath);
+        autosaveRef.current?.cancel();
+        autosaveRef.current?.resume();
         setDoc((prev) => ({
           path: file.path,
           name: file.name,
           etag: file.etag,
+          mtime: file.mtime,
+          birthtime: file.birthtime,
           savedContent: file.content,
           content: file.content,
           docVersion: (prev?.docVersion ?? 0) + 1,
@@ -480,12 +566,15 @@ export function App() {
             ? {
                 ...prev,
                 etag: file.etag,
+                mtime: file.mtime,
+                birthtime: file.birthtime ?? prev.birthtime,
                 savedContent: file.content,
                 content: file.content,
                 docVersion: prev.docVersion + 1,
               }
             : prev,
         );
+        autosaveRef.current?.resume();
         setConflictActive(false);
         setMissingOnDisk(false);
         setShowSaveAs(false);
@@ -594,6 +683,70 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [authState, handleSave, missingOnDisk, showReloginModal, viewport, toggleSidebar, refreshIndex]);
 
+  // Debounced autosave controller + flush on tab switch / window blur
+  useEffect(() => {
+    const controller = new AutosaveController({
+      delayMs: AUTOSAVE_DELAY_MS,
+      onSave: async () => {
+        const current = docRef.current;
+        if (!current || current.isDraft || savingRef.current) return 'noop';
+        if (current.content === current.savedContent) return 'noop';
+        const ok = await handleSave(false);
+        return ok ? 'saved' : 'pause';
+      },
+    });
+    autosaveRef.current = controller;
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden' && isDirtyRef.current) {
+        void controller.flush();
+      }
+    };
+    const onBlur = () => {
+      if (isDirtyRef.current) {
+        void controller.flush();
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('blur', onBlur);
+      controller.cancel();
+      autosaveRef.current = null;
+    };
+  }, [handleSave]);
+
+  const handleOpenWikiLink = useCallback(
+    (target: string) => {
+      const cleaned = target.split('#')[0].trim();
+      if (!cleaned) return;
+      const lower = cleaned.toLowerCase();
+      const lowerWithMd = lower.endsWith('.md') ? lower : `${lower}.md`;
+
+      const currentFiles = filesRef.current;
+      // 1. Exact path match
+      let match = currentFiles.find(
+        (f) => f.toLowerCase() === lower || f.toLowerCase() === lowerWithMd,
+      );
+      // 2. Match by filename (Obsidian shortest-path wikilink)
+      if (!match) {
+        match = currentFiles.find((f) => {
+          const base = getBaseName(f).toLowerCase();
+          return base === lowerWithMd || base.slice(0, -3) === lower;
+        });
+      }
+
+      if (match) {
+        void openFile(match);
+      } else {
+        showToast(`Hittade ingen fil som matchar "[[${target}]]"`);
+      }
+    },
+    [openFile, showToast],
+  );
+
   const handleEditorChange = useCallback(
     (nextContent: string) => {
       setDoc((prev) => (prev ? { ...prev, content: nextContent } : prev));
@@ -612,6 +765,8 @@ export function App() {
                     path: created.path,
                     name: created.name,
                     etag: created.etag,
+                    mtime: created.mtime,
+                    birthtime: created.birthtime,
                     savedContent: nextContent,
                     isDraft: false,
                   }
@@ -620,10 +775,15 @@ export function App() {
             updateFileUrl(created.path, true);
             setRecentFiles((prev) => pushRecentFile(prev, created.path));
             void refreshIndex();
+            // If user already typed more characters while inbox file was being created, schedule autosave
+            if (docRef.current && docRef.current.content !== nextContent) {
+              autosaveRef.current?.schedule();
+            }
           })
           .catch((err) => {
             if (err instanceof ApiError && err.status === 401) {
               setSessionExpired(true);
+              autosaveRef.current?.pause();
             } else {
               setEditorError(err instanceof Error ? err.message : 'Kunde inte skapa snabbfil.');
             }
@@ -632,6 +792,11 @@ export function App() {
             creatingDraftRef.current = false;
             setSaving(false);
           });
+        return;
+      }
+
+      if (current && !current.isDraft) {
+        autosaveRef.current?.schedule();
       }
     },
     [refreshIndex],
@@ -654,11 +819,14 @@ export function App() {
         path: created.path,
         name: created.name,
         etag: created.etag,
+        mtime: created.mtime,
+        birthtime: created.birthtime,
         savedContent: created.content,
         content: created.content,
         docVersion: (prev?.docVersion ?? 0) + 1,
         isDraft: false,
       }));
+      autosaveRef.current?.resume();
       setRecentFiles((prev) => pushRecentFile(prev, created.path));
       updateFileUrl(created.path, false);
       setTabletDrawerOpen(false);
@@ -771,11 +939,14 @@ export function App() {
         path: created.path,
         name: created.name,
         etag: created.etag,
+        mtime: created.mtime,
+        birthtime: created.birthtime,
         savedContent: created.content,
         content: created.content,
         docVersion: (prev?.docVersion ?? 0) + 1,
         isDraft: false,
       }));
+      autosaveRef.current?.resume();
       setRecentFiles((prev) => pushRecentFile(prev, created.path));
       updateFileUrl(created.path, true);
       setMissingOnDisk(false);
@@ -931,11 +1102,26 @@ export function App() {
   return (
     <div
       className={`app-shell ${
-        viewport === 'desktop' && sidebarOpen ? 'sidebar-visible' : 'sidebar-collapsed'
-      }`}
+        viewport === 'desktop' && sidebarOpen && !focusMode
+          ? 'sidebar-visible'
+          : 'sidebar-collapsed'
+      }${focusMode ? ' focus-active' : ''}`}
     >
+      {/* Ensam diskret fokusknapp i övre högra hörnet (visas bara i fokusläge) */}
+      {focusMode && (
+        <button
+          type="button"
+          className="focus-exit-btn"
+          title="Avsluta fokusläge (Esc)"
+          aria-label="Avsluta fokusläge"
+          onClick={() => setFocusMode(false)}
+        >
+          <Minimize2 size={15} strokeWidth={1.9} />
+        </button>
+      )}
+
       {/* Desktop collapsible sidebar */}
-      {viewport === 'desktop' && sidebarOpen && sidebarElement}
+      {viewport === 'desktop' && sidebarOpen && !focusMode && sidebarElement}
 
       {/* Portrait tablet overlay drawer */}
       {viewport === 'tablet' && tabletDrawerOpen && (
@@ -949,7 +1135,7 @@ export function App() {
         </div>
       )}
 
-      {/* Main pane: editor */}
+      {/* Main pane: toolbar + floating paper card + status bar */}
       <main className="editor-pane">
         {/* Utgången session (401) — behåller all text och erbjuder återinloggning */}
         {sessionExpired && doc && (
@@ -1028,148 +1214,108 @@ export function App() {
           </form>
         )}
 
-        <header className="editor-toolbar">
-          <div className="toolbar-left">
-            {viewport === 'mobile' ? (
-              <button
-                type="button"
-                className="btn"
-                onClick={() => void handleMobileBackToFiles()}
-              >
-                ← Filer
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="icon-btn sidebar-toggle-btn"
-                onClick={toggleSidebar}
-                title="Visa/dölj filpanel (⌘B)"
-                aria-label="Visa eller dölj filpanel"
-                aria-pressed={viewport === 'desktop' ? sidebarOpen : tabletDrawerOpen}
-              >
-                ☰
-              </button>
-            )}
-            <span className="file-title" title={doc ? doc.path || doc.name : 'simp-md'}>
-              {doc ? (doc.isDraft ? 'Ny anteckning (utkast)' : doc.path) : 'simp-md'}
-            </span>
-          </div>
-
-          {doc && (
-            <div className="toolbar-right">
-              <span
-                className={`save-status ${
-                  saving ? '' : doc.isDraft ? '' : isDirty ? 'dirty' : 'saved'
-                }`}
-              >
-                {saving
-                  ? 'Sparar…'
-                  : doc.isDraft
-                    ? 'Börja skriv för att spara'
-                    : isDirty
-                      ? 'Osparade ändringar'
-                      : 'Sparad'}
-              </span>
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={
-                  saving ||
-                  missingOnDisk ||
-                  (doc.isDraft ? !doc.content : !isDirty && !conflictActive)
-                }
-                onClick={() => void handleSave(false)}
-              >
-                Spara
-              </button>
-
-              {!doc.isDraft && !missingOnDisk && (
-                <div className="menu-wrapper" ref={menuRef}>
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    aria-label="Filmeny"
-                    aria-expanded={menuOpen}
-                    onClick={() => setMenuOpen((o) => !o)}
-                  >
-                    ⋯
-                  </button>
-                  {menuOpen && (
-                    <div className="dropdown-menu" role="menu">
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className="dropdown-item"
-                        onClick={() => {
-                          setMenuOpen(false);
-                          setModalError(null);
-                          setShowRenameModal(true);
-                        }}
-                      >
-                        Döp om…
-                      </button>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className="dropdown-item"
-                        onClick={() => {
-                          setMenuOpen(false);
-                          setModalError(null);
-                          void refreshIndex();
-                          setShowMoveModal(true);
-                        }}
-                      >
-                        Flytta till mapp…
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-        </header>
+        {!focusMode && (
+          <EditorToolbar
+            viewport={viewport}
+            sidebarOpen={sidebarOpen}
+            tabletDrawerOpen={tabletDrawerOpen}
+            hasDoc={Boolean(doc)}
+            docPath={doc?.path ?? ''}
+            docName={doc?.name ?? ''}
+            isDraft={Boolean(doc?.isDraft)}
+            missingOnDisk={missingOnDisk}
+            isDirty={isDirty}
+            saving={saving}
+            hasErrorState={conflictActive || sessionExpired || missingOnDisk}
+            lineWidth={lineWidth}
+            typewriterMode={typewriterMode}
+            focusMode={focusMode}
+            themeMode={themeMode}
+            menuOpen={menuOpen}
+            menuRef={menuRef}
+            onToggleSidebar={toggleSidebar}
+            onMobileBack={() => void handleMobileBackToFiles()}
+            onFormat={(cmd) => editorHandleRef.current?.runFormat(cmd)}
+            onChangeLineWidth={handleChangeLineWidth}
+            onToggleTypewriter={() => setTypewriterMode((v) => !v)}
+            onToggleFocus={() => setFocusMode((v) => !v)}
+            onSaveClick={() => {
+              if (!missingOnDisk && !showReloginModal) {
+                void handleSave(false);
+              }
+            }}
+            onToggleMenu={() => setMenuOpen((o) => !o)}
+            onOpenRename={() => {
+              setMenuOpen(false);
+              setModalError(null);
+              setShowRenameModal(true);
+            }}
+            onOpenMove={() => {
+              setMenuOpen(false);
+              setModalError(null);
+              void refreshIndex();
+              setShowMoveModal(true);
+            }}
+            onChangeTheme={(mode) => {
+              handleChangeTheme(mode);
+              setMenuOpen(false);
+            }}
+            onLogout={() => {
+              setMenuOpen(false);
+              void handleLogout();
+            }}
+          />
+        )}
 
         {doc ? (
-          <>
-            {conflictActive && !missingOnDisk && (
-              <div className="banner banner-conflict" role="alert">
-                <span>
-                  <strong>Filen har ändrats på disk.</strong> Dina lokala ändringar har inte
-                  skrivits över.
-                </span>
-                <div className="banner-actions">
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => void reloadFromDisk('Omladdad från disk')}
-                  >
-                    Ladda om från disk
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-danger"
-                    onClick={() => void handleSave(true)}
-                  >
-                    Skriv över ändå
-                  </button>
+          <div className="paper-stage">
+            <div className="paper-card">
+              {conflictActive && !missingOnDisk && (
+                <div className="banner banner-conflict" role="alert">
+                  <span>
+                    <strong>Filen har ändrats på disk.</strong> Dina lokala ändringar har inte
+                    skrivits över.
+                  </span>
+                  <div className="banner-actions">
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => void reloadFromDisk('Omladdad från disk')}
+                    >
+                      Ladda om från disk
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-danger"
+                      onClick={() => void handleSave(true)}
+                    >
+                      Skriv över ändå
+                    </button>
+                  </div>
                 </div>
-              </div>
-            )}
+              )}
 
-            {editorError && <div className="error-inline">{editorError}</div>}
+              {editorError && <div className="error-inline">{editorError}</div>}
 
-            <MarkdownEditor
-              filePath={doc.isDraft ? '__draft__' : doc.path}
-              docVersion={doc.docVersion}
-              initialContent={doc.content}
-              onChange={handleEditorChange}
-              onSave={() => {
-                if (!missingOnDisk && !showReloginModal) {
-                  void handleSave(false);
-                }
-              }}
-            />
-          </>
+              <MarkdownEditor
+                filePath={doc.isDraft ? '__draft__' : doc.path}
+                docVersion={doc.docVersion}
+                initialContent={doc.content}
+                lineWidth={lineWidth}
+                focusMode={focusMode}
+                typewriterMode={typewriterMode}
+                onChange={handleEditorChange}
+                onSave={() => {
+                  if (!missingOnDisk && !showReloginModal) {
+                    void handleSave(false);
+                  }
+                }}
+                onStatsChange={setDocStats}
+                onOpenWikiLink={handleOpenWikiLink}
+                editorHandleRef={editorHandleRef}
+              />
+            </div>
+          </div>
         ) : (
           <div className="editor-placeholder">
             <strong>Ingen fil öppen</strong>
@@ -1184,6 +1330,14 @@ export function App() {
               </button>
             </div>
           </div>
+        )}
+
+        {doc && viewport === 'desktop' && !focusMode && (
+          <StatusBar
+            stats={docStats}
+            mtime={doc.mtime}
+            birthtime={doc.birthtime}
+          />
         )}
       </main>
 
@@ -1217,6 +1371,7 @@ export function App() {
             onSuccess={() => {
               setSessionExpired(false);
               setShowReloginModal(false);
+              autosaveRef.current?.resume();
               showToast('Inloggad igen — nu kan du spara');
             }}
             onCancel={() => setShowReloginModal(false)}

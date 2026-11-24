@@ -246,6 +246,26 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     return fsService.getFileMeta(request.query.path ?? '');
   });
 
+  app.get<{ Querystring: { path?: string; from?: string } }>(
+    '/api/asset',
+    async (request, reply) => {
+      const asset = await fsService.readImageAsset(
+        request.query.path ?? '',
+        request.query.from ?? '',
+      );
+      reply.header('Content-Type', asset.contentType);
+      reply.header('X-Content-Type-Options', 'nosniff');
+      reply.header('Cache-Control', 'private, max-age=60');
+      if (asset.isSvg) {
+        reply.header(
+          'Content-Security-Policy',
+          "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+        );
+      }
+      return reply.send(asset.data);
+    },
+  );
+
   app.post<{
     Body: { dir?: string; name?: string; content?: string };
   }>('/api/file', async (request, reply) => {

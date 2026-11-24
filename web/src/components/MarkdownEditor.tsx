@@ -1,39 +1,58 @@
 import { useEffect, useRef } from 'react';
-import { EditorState } from '@codemirror/state';
+import { Compartment, EditorState } from '@codemirror/state';
 import { EditorView, keymap, placeholder } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import { markdown } from '@codemirror/lang-markdown';
+import { createLivePreviewExtension } from '../editor/livePreview';
+import {
+  createFocusParagraphExtension,
+  createTypewriterExtension,
+} from '../editor/writingModes';
+import { computeDocumentStats, DocumentStats } from '../lib/editor-stats';
+import { applyFormatCommand, FormatCommand } from '../lib/markdown-format';
+import type { LineWidthMode } from '../lib/storage';
+
+export interface MarkdownEditorHandle {
+  runFormat: (command: FormatCommand) => void;
+  focus: () => void;
+}
 
 interface MarkdownEditorProps {
-  /** Path of the currently open file (used to recreate clean editor state on file switch). */
+  /** Path of the currently open file (used to resolve relative image assets). */
   filePath: string;
-  /** Incremented whenever the document is reloaded externally from disk. */
+  /** Incremented whenever a new file is opened or reloaded externally from disk. */
   docVersion: number;
-  /** Content to load when filePath or docVersion changes. */
+  /** Content to load when docVersion changes. */
   initialContent: string;
+  lineWidth: LineWidthMode;
+  focusMode: boolean;
+  typewriterMode: boolean;
   onChange: (nextContent: string) => void;
   onSave: () => void;
+  onStatsChange?: (stats: DocumentStats) => void;
+  onOpenWikiLink?: (target: string) => void;
+  editorHandleRef?: React.MutableRefObject<MarkdownEditorHandle | null>;
 }
 
 const editorTheme = EditorView.theme({
   '&': {
     height: '100%',
-    backgroundColor: 'var(--sm-paper)',
+    backgroundColor: 'transparent',
     color: 'var(--sm-text)',
-    fontSize: '16px',
+    fontSize: '16.5px',
   },
   '.cm-scroller': {
     fontFamily:
-      'ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif',
-    lineHeight: '1.7',
+      '-apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, Helvetica, Arial, sans-serif',
+    lineHeight: '1.65',
     overflow: 'auto',
-    padding: '24px 20px 64px',
+    padding: '36px 28px 96px',
   },
   '.cm-content': {
-    maxWidth: '720px',
     minHeight: '100%',
     margin: '0 auto',
     caretColor: 'var(--sm-accent)',
+    transition: 'max-width 220ms cubic-bezier(0.22, 1, 0.36, 1)',
   },
   '.cm-placeholder': {
     color: 'var(--sm-muted)',
@@ -46,7 +65,11 @@ const editorTheme = EditorView.theme({
     backgroundColor: 'var(--sm-accent-soft)',
   },
   '.cm-line': {
-    padding: '0 2px',
+    padding: '1px 2px',
+  },
+  '.cm-cursor, .cm-dropCursor': {
+    borderLeftColor: 'var(--sm-accent)',
+    borderLeftWidth: '2px',
   },
 });
 
@@ -54,20 +77,38 @@ export function MarkdownEditor({
   filePath,
   docVersion,
   initialContent,
+  lineWidth,
+  focusMode,
+  typewriterMode,
   onChange,
   onSave,
+  onStatsChange,
+  onOpenWikiLink,
+  editorHandleRef,
 }: MarkdownEditorProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
+  const focusCompartmentRef = useRef<Compartment>(new Compartment());
+  const typewriterCompartmentRef = useRef<Compartment>(new Compartment());
+
+  const filePathRef = useRef(filePath);
   const onChangeRef = useRef(onChange);
   const onSaveRef = useRef(onSave);
+  const onStatsChangeRef = useRef(onStatsChange);
+  const onOpenWikiLinkRef = useRef(onOpenWikiLink);
 
+  filePathRef.current = filePath;
   onChangeRef.current = onChange;
   onSaveRef.current = onSave;
+  onStatsChangeRef.current = onStatsChange;
+  onOpenWikiLinkRef.current = onOpenWikiLink;
 
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
+
+    const focusComp = focusCompartmentRef.current;
+    const typewriterComp = typewriterCompartmentRef.current;
 
     const saveKeymap = keymap.of([
       {
@@ -79,6 +120,14 @@ export function MarkdownEditor({
         },
       },
     ]);
+
+    const emitStats = (state: EditorState) => {
+      if (!onStatsChangeRef.current) return;
+      const sel = state.selection.main;
+      onStatsChangeRef.current(
+        computeDocumentStats(state.doc.toString(), sel.from, sel.to, sel.head),
+      );
+    };
 
     const state = EditorState.create({
       doc: initialContent,
@@ -95,9 +144,18 @@ export function MarkdownEditor({
           'aria-label': 'Markdown-editor',
         }),
         editorTheme,
+        createLivePreviewExtension({
+          getFilePath: () => filePathRef.current,
+          onOpenWikiLink: (target) => onOpenWikiLinkRef.current?.(target),
+        }),
+        focusComp.of(createFocusParagraphExtension(focusMode)),
+        typewriterComp.of(createTypewriterExtension(typewriterMode)),
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {
             onChangeRef.current(update.state.doc.toString());
+          }
+          if (update.docChanged || update.selectionSet) {
+            emitStats(update.state);
           }
         }),
       ],
@@ -108,21 +166,60 @@ export function MarkdownEditor({
       parent: container,
     });
     viewRef.current = view;
+    emitStats(view.state);
     view.focus();
 
+    if (editorHandleRef) {
+      editorHandleRef.current = {
+        runFormat: (cmd) => {
+          if (viewRef.current) {
+            applyFormatCommand(viewRef.current, cmd);
+          }
+        },
+        focus: () => {
+          viewRef.current?.focus();
+        },
+      };
+    }
+
     return () => {
+      if (editorHandleRef) {
+        editorHandleRef.current = null;
+      }
       view.destroy();
       viewRef.current = null;
     };
     // Recreate state only when docVersion increments (new file opened or reloaded from disk),
-    // NOT when a quick-inbox draft gets its real path or the open file is renamed/moved!
+    // NOT when a quick-inbox draft gets its real path, file is renamed/moved, or writing modes toggle!
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [docVersion]);
+
+  // Dynamically reconfigure focus mode without recreating EditorView or losing undo history
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    view.dispatch({
+      effects: focusCompartmentRef.current.reconfigure(
+        createFocusParagraphExtension(focusMode),
+      ),
+    });
+  }, [focusMode]);
+
+  // Dynamically reconfigure typewriter scrolling without recreating EditorView
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    view.dispatch({
+      effects: typewriterCompartmentRef.current.reconfigure(
+        createTypewriterExtension(typewriterMode),
+      ),
+    });
+  }, [typewriterMode]);
 
   return (
     <div
       ref={containerRef}
-      className="editor-cm-host"
+      className={`editor-cm-host cm-width-${lineWidth}${typewriterMode ? ' cm-typewriter' : ''}`}
       onClick={() => {
         if (viewRef.current && !viewRef.current.hasFocus) {
           viewRef.current.focus();

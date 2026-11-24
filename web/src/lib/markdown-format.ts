@@ -1,0 +1,267 @@
+import type { EditorView } from '@codemirror/view';
+
+export type FormatCommand =
+  | 'bold'
+  | 'italic'
+  | 'underline'
+  | 'strikethrough'
+  | 'h1'
+  | 'h2'
+  | 'h3'
+  | 'bullet'
+  | 'ordered'
+  | 'checkbox'
+  | 'quote'
+  | 'code';
+
+export interface FormatEditResult {
+  /** New full document string. */
+  doc: string;
+  /** Change span in the original document. */
+  from: number;
+  to: number;
+  insert: string;
+  /** New selection anchor/head after the edit. */
+  selectionFrom: number;
+  selectionTo: number;
+}
+
+function getSelectedLineBounds(doc: string, from: number, to: number): { start: number; end: number } {
+  const start = doc.lastIndexOf('\n', Math.max(0, from - 1)) + 1;
+  // If selection ends right at the start of a new line (and isn't empty), don't include that trailing line
+  const effectiveTo = to > from && doc[to - 1] === '\n' ? to - 1 : to;
+  const nextNl = doc.indexOf('\n', effectiveTo);
+  const end = nextNl === -1 ? doc.length : nextNl;
+  return { start, end };
+}
+
+export function toggleInlineWrap(
+  doc: string,
+  from: number,
+  to: number,
+  prefix: string,
+  suffix = prefix,
+): FormatEditResult {
+  const pLen = prefix.length;
+  const sLen = suffix.length;
+  const selected = doc.slice(from, to);
+
+  // Case 1: markers are immediately outside the selection
+  if (
+    from >= pLen &&
+    to + sLen <= doc.length &&
+    doc.slice(from - pLen, from) === prefix &&
+    doc.slice(to, to + sLen) === suffix
+  ) {
+    const editFrom = from - pLen;
+    const editTo = to + sLen;
+    const nextDoc = doc.slice(0, editFrom) + selected + doc.slice(editTo);
+    return {
+      doc: nextDoc,
+      from: editFrom,
+      to: editTo,
+      insert: selected,
+      selectionFrom: editFrom,
+      selectionTo: editFrom + selected.length,
+    };
+  }
+
+  // Case 2: markers are at the edges inside the selection
+  if (
+    selected.length >= pLen + sLen &&
+    selected.startsWith(prefix) &&
+    selected.endsWith(suffix)
+  ) {
+    const inner = selected.slice(pLen, selected.length - sLen);
+    const nextDoc = doc.slice(0, from) + inner + doc.slice(to);
+    return {
+      doc: nextDoc,
+      from,
+      to,
+      insert: inner,
+      selectionFrom: from,
+      selectionTo: from + inner.length,
+    };
+  }
+
+  // Case 3: wrap selection (or insert empty pair with cursor inside)
+  const insert = `${prefix}${selected}${suffix}`;
+  const nextDoc = doc.slice(0, from) + insert + doc.slice(to);
+  return {
+    doc: nextDoc,
+    from,
+    to,
+    insert,
+    selectionFrom: from + pLen,
+    selectionTo: from + pLen + selected.length,
+  };
+}
+
+export function toggleHeading(
+  doc: string,
+  from: number,
+  to: number,
+  level: 1 | 2 | 3,
+): FormatEditResult {
+  const { start, end } = getSelectedLineBounds(doc, from, to);
+  const block = doc.slice(start, end);
+  const lines = block.split('\n');
+  const targetPrefix = `${'#'.repeat(level)} `;
+
+  const allAlreadyTarget = lines.every((line) => line.startsWith(targetPrefix));
+
+  const nextLines = lines.map((line) => {
+    const stripped = line.replace(/^#{1,6}\s+/, '');
+    if (allAlreadyTarget) {
+      return stripped;
+    }
+    return `${targetPrefix}${stripped}`;
+  });
+
+  const insert = nextLines.join('\n');
+  const nextDoc = doc.slice(0, start) + insert + doc.slice(end);
+  const delta = insert.length - block.length;
+  const newTo = Math.max(start, to + delta);
+  const newFrom = from === to ? newTo : start;
+
+  return {
+    doc: nextDoc,
+    from: start,
+    to: end,
+    insert,
+    selectionFrom: newFrom,
+    selectionTo: newTo,
+  };
+}
+
+export function toggleLinePrefix(
+  doc: string,
+  from: number,
+  to: number,
+  kind: 'bullet' | 'ordered' | 'checkbox' | 'quote',
+): FormatEditResult {
+  const { start, end } = getSelectedLineBounds(doc, from, to);
+  const block = doc.slice(start, end);
+  const lines = block.split('\n');
+
+  const isTarget = (line: string): boolean => {
+    switch (kind) {
+      case 'bullet':
+        return /^[-*+]\s+(?!\[[ xX]\])/.test(line);
+      case 'ordered':
+        return /^\d+\.\s+/.test(line);
+      case 'checkbox':
+        return /^[-*+]\s+\[[ xX]\]\s+/.test(line);
+      case 'quote':
+        return /^>\s?/.test(line);
+    }
+  };
+
+  const nonEmptyLines = lines.filter((l) => l.trim().length > 0);
+  const allTarget = nonEmptyLines.length > 0 && nonEmptyLines.every(isTarget);
+
+  const nextLines = lines.map((line, idx) => {
+    if (allTarget) {
+      switch (kind) {
+        case 'bullet':
+          return line.replace(/^[-*+]\s+/, '');
+        case 'ordered':
+          return line.replace(/^\d+\.\s+/, '');
+        case 'checkbox':
+          return line.replace(/^[-*+]\s+\[[ xX]\]\s+/, '');
+        case 'quote':
+          return line.replace(/^>\s?/, '');
+      }
+    }
+
+    if (kind === 'quote') {
+      return isTarget(line) ? line : `> ${line}`;
+    }
+
+    // For list kinds, replace any existing list marker cleanly
+    const cleaned = line
+      .replace(/^[-*+]\s+\[[ xX]\]\s+/, '')
+      .replace(/^[-*+]\s+/, '')
+      .replace(/^\d+\.\s+/, '');
+
+    if (kind === 'bullet') return `- ${cleaned}`;
+    if (kind === 'ordered') return `${idx + 1}. ${cleaned}`;
+    return `- [ ] ${cleaned}`;
+  });
+
+  const insert = nextLines.join('\n');
+  const nextDoc = doc.slice(0, start) + insert + doc.slice(end);
+  const delta = insert.length - block.length;
+  const newTo = Math.max(start, to + delta);
+  const newFrom = from === to ? newTo : start;
+
+  return {
+    doc: nextDoc,
+    from: start,
+    to: end,
+    insert,
+    selectionFrom: newFrom,
+    selectionTo: newTo,
+  };
+}
+
+export function toggleCode(doc: string, from: number, to: number): FormatEditResult {
+  const selected = doc.slice(from, to);
+  if (selected.includes('\n')) {
+    return toggleInlineWrap(doc, from, to, '```\n', '\n```');
+  }
+  return toggleInlineWrap(doc, from, to, '`', '`');
+}
+
+export function computeFormatEdit(
+  doc: string,
+  from: number,
+  to: number,
+  command: FormatCommand,
+): FormatEditResult {
+  switch (command) {
+    case 'bold':
+      return toggleInlineWrap(doc, from, to, '**');
+    case 'italic':
+      return toggleInlineWrap(doc, from, to, '*');
+    case 'underline':
+      return toggleInlineWrap(doc, from, to, '<u>', '</u>');
+    case 'strikethrough':
+      return toggleInlineWrap(doc, from, to, '~~');
+    case 'h1':
+      return toggleHeading(doc, from, to, 1);
+    case 'h2':
+      return toggleHeading(doc, from, to, 2);
+    case 'h3':
+      return toggleHeading(doc, from, to, 3);
+    case 'bullet':
+      return toggleLinePrefix(doc, from, to, 'bullet');
+    case 'ordered':
+      return toggleLinePrefix(doc, from, to, 'ordered');
+    case 'checkbox':
+      return toggleLinePrefix(doc, from, to, 'checkbox');
+    case 'quote':
+      return toggleLinePrefix(doc, from, to, 'quote');
+    case 'code':
+      return toggleCode(doc, from, to);
+  }
+}
+
+export function applyFormatCommand(view: EditorView, command: FormatCommand): void {
+  const { state } = view;
+  const sel = state.selection.main;
+  const result = computeFormatEdit(state.doc.toString(), sel.from, sel.to, command);
+  view.dispatch({
+    changes: {
+      from: result.from,
+      to: result.to,
+      insert: result.insert,
+    },
+    selection: {
+      anchor: result.selectionFrom,
+      head: result.selectionTo,
+    },
+    scrollIntoView: true,
+  });
+  view.focus();
+}

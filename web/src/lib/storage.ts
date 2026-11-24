@@ -1,7 +1,48 @@
 const RECENT_FILES_KEY = 'simp-md:recent-files';
 const SIDEBAR_OPEN_KEY = 'simp-md:sidebar-open';
 const EXPANDED_DIRS_KEY = 'simp-md:expanded-dirs';
+const THEME_MODE_KEY = 'simp-md:theme-mode';
+const LINE_WIDTH_KEY = 'simp-md:line-width';
 const MAX_RECENT_FILES = 8;
+
+export type ThemeMode = 'system' | 'light' | 'dark';
+export type LineWidthMode = 'narrow' | 'normal' | 'wide';
+
+export function loadThemeMode(): ThemeMode {
+  try {
+    const raw = localStorage.getItem(THEME_MODE_KEY);
+    if (raw === 'light' || raw === 'dark' || raw === 'system') return raw;
+    return 'system';
+  } catch {
+    return 'system';
+  }
+}
+
+export function saveThemeMode(mode: ThemeMode): void {
+  try {
+    localStorage.setItem(THEME_MODE_KEY, mode);
+  } catch {
+    // Ignore
+  }
+}
+
+export function loadLineWidth(): LineWidthMode {
+  try {
+    const raw = localStorage.getItem(LINE_WIDTH_KEY);
+    if (raw === 'narrow' || raw === 'normal' || raw === 'wide') return raw;
+    return 'normal';
+  } catch {
+    return 'normal';
+  }
+}
+
+export function saveLineWidth(mode: LineWidthMode): void {
+  try {
+    localStorage.setItem(LINE_WIDTH_KEY, mode);
+  } catch {
+    // Ignore
+  }
+}
 
 export function loadRecentFiles(): string[] {
   try {
