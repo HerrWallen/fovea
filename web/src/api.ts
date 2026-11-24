@@ -148,6 +148,24 @@ export function saveFile(
   });
 }
 
+/**
+ * Fire-and-forget background save using `keepalive: true` for app-switch / pagehide on mobile PWA.
+ * Always sends the current `etag` (force: false) so external changes (409) or deleted files (404)
+ * are never silently overwritten or recreated.
+ */
+export function saveFileKeepalive(
+  filePath: string,
+  content: string,
+  etag: string,
+): Promise<Response> {
+  return fetch('/api/file', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path: filePath, content, etag, force: false }),
+    keepalive: true,
+  });
+}
+
 export interface AuthMeResponse {
   authenticated: boolean;
   username: string;

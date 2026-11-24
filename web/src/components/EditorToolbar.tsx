@@ -131,7 +131,7 @@ export function EditorToolbar({
             <span className="file-breadcrumb-name">Ny anteckning</span>
           ) : (
             <>
-              {parentDir && (
+              {parentDir && viewport !== 'mobile' && (
                 <span className="file-breadcrumb-dir">
                   {parentDir.split('/').join(' / ')} /
                 </span>
@@ -142,8 +142,8 @@ export function EditorToolbar({
         </div>
       </div>
 
-      {/* Mitten: Visuella grundformat (dator & bredare skärmar) */}
-      {hasDoc && viewport !== 'mobile' && (
+      {/* Mitten: Visuella grundformat (dator & liggande surfplatta; stående tablet & mobil använder formatraden ovanför tangentbordet) */}
+      {hasDoc && viewport === 'desktop' && (
         <div className="toolbar-center" role="toolbar" aria-label="Textformatering">
           <button
             type="button"

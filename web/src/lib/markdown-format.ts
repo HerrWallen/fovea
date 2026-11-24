@@ -8,6 +8,7 @@ export type FormatCommand =
   | 'h1'
   | 'h2'
   | 'h3'
+  | 'headingCycle'
   | 'bullet'
   | 'ordered'
   | 'checkbox'
@@ -213,6 +214,19 @@ export function toggleCode(doc: string, from: number, to: number): FormatEditRes
   return toggleInlineWrap(doc, from, to, '`', '`');
 }
 
+export function cycleHeading(doc: string, from: number, to: number): FormatEditResult {
+  const { start, end } = getSelectedLineBounds(doc, from, to);
+  const block = doc.slice(start, end);
+  const firstLine = block.split('\n')[0] ?? '';
+  const match = firstLine.match(/^(#{1,6})\s+/);
+  const currentLevel = match ? match[1].length : 0;
+
+  if (currentLevel === 0) return toggleHeading(doc, from, to, 1);
+  if (currentLevel === 1) return toggleHeading(doc, from, to, 2);
+  if (currentLevel === 2) return toggleHeading(doc, from, to, 3);
+  return toggleHeading(doc, from, to, 3); // toggles off level 3 -> plain text
+}
+
 export function computeFormatEdit(
   doc: string,
   from: number,
@@ -234,6 +248,8 @@ export function computeFormatEdit(
       return toggleHeading(doc, from, to, 2);
     case 'h3':
       return toggleHeading(doc, from, to, 3);
+    case 'headingCycle':
+      return cycleHeading(doc, from, to);
     case 'bullet':
       return toggleLinePrefix(doc, from, to, 'bullet');
     case 'ordered':

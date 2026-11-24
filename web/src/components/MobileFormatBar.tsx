@@ -1,0 +1,180 @@
+import { useEffect, useState } from 'react';
+import {
+  IndentDecrease,
+  IndentIncrease,
+  KeyboardOff,
+  List,
+  ListTodo,
+  Undo2,
+} from 'lucide-react';
+import type { FormatCommand } from '../lib/markdown-format';
+
+interface MobileFormatBarProps {
+  visible: boolean;
+  onFormat: (cmd: FormatCommand) => void;
+  onIndent: (direction: 'indent' | 'outdent') => void;
+  onUndo: () => void;
+  onDismissKeyboard: () => void;
+}
+
+/**
+ * Compact, horizontally scrollable single-row formatting bar anchored directly above the
+ * touch soft keyboard via `window.visualViewport` (with safe-area bottom fallback).
+ * Uses `onPointerDown` + `preventDefault` so tapping format buttons never dismisses the keyboard.
+ */
+export function MobileFormatBar({
+  visible,
+  onFormat,
+  onIndent,
+  onUndo,
+  onDismissKeyboard,
+}: MobileFormatBarProps) {
+  const [bottomOffset, setBottomOffset] = useState(0);
+
+  useEffect(() => {
+    if (!visible) {
+      setBottomOffset(0);
+      return;
+    }
+
+    const vv = window.visualViewport;
+    if (!vv) return;
+
+    const updatePosition = () => {
+      // Distance between layout viewport bottom and visual viewport bottom = soft keyboard height
+      const keyboardHeight = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
+      setBottomOffset(Math.round(keyboardHeight));
+    };
+
+    updatePosition();
+    vv.addEventListener('resize', updatePosition);
+    vv.addEventListener('scroll', updatePosition);
+    window.addEventListener('resize', updatePosition);
+
+    return () => {
+      vv.removeEventListener('resize', updatePosition);
+      vv.removeEventListener('scroll', updatePosition);
+      window.removeEventListener('resize', updatePosition);
+    };
+  }, [visible]);
+
+  if (!visible) return null;
+
+  const keepFocus = (e: React.PointerEvent) => {
+    e.preventDefault();
+  };
+
+  return (
+    <div
+      className="mobile-format-bar"
+      role="toolbar"
+      aria-label="Mobilformatering"
+      style={{
+        bottom: `${bottomOffset}px`,
+        paddingBottom: bottomOffset > 0 ? '4px' : 'max(4px, env(safe-area-inset-bottom))',
+      }}
+    >
+      <div className="mobile-format-scroll no-scrollbar">
+        <button
+          type="button"
+          className="mobile-fmt-btn mobile-fmt-text"
+          aria-label="Rubrik"
+          title="Växla rubriknivå"
+          onPointerDown={keepFocus}
+          onClick={() => onFormat('headingCycle')}
+        >
+          H
+        </button>
+        <button
+          type="button"
+          className="mobile-fmt-btn mobile-fmt-text fmt-bold"
+          aria-label="Fetstil"
+          onPointerDown={keepFocus}
+          onClick={() => onFormat('bold')}
+        >
+          B
+        </button>
+        <button
+          type="button"
+          className="mobile-fmt-btn mobile-fmt-text fmt-italic"
+          aria-label="Kursiv"
+          onPointerDown={keepFocus}
+          onClick={() => onFormat('italic')}
+        >
+          I
+        </button>
+        <button
+          type="button"
+          className="mobile-fmt-btn mobile-fmt-text fmt-underline"
+          aria-label="Understruken"
+          onPointerDown={keepFocus}
+          onClick={() => onFormat('underline')}
+        >
+          U
+        </button>
+
+        <span className="mobile-fmt-sep" aria-hidden="true" />
+
+        <button
+          type="button"
+          className="mobile-fmt-btn"
+          aria-label="Punktlista"
+          onPointerDown={keepFocus}
+          onClick={() => onFormat('bullet')}
+        >
+          <List size={18} strokeWidth={1.9} />
+        </button>
+        <button
+          type="button"
+          className="mobile-fmt-btn"
+          aria-label="Bockruta"
+          onPointerDown={keepFocus}
+          onClick={() => onFormat('checkbox')}
+        >
+          <ListTodo size={18} strokeWidth={1.9} />
+        </button>
+        <button
+          type="button"
+          className="mobile-fmt-btn"
+          aria-label="Dra in listpunkt"
+          onPointerDown={keepFocus}
+          onClick={() => onIndent('indent')}
+        >
+          <IndentIncrease size={18} strokeWidth={1.9} />
+        </button>
+        <button
+          type="button"
+          className="mobile-fmt-btn"
+          aria-label="Dra ut listpunkt"
+          onPointerDown={keepFocus}
+          onClick={() => onIndent('outdent')}
+        >
+          <IndentDecrease size={18} strokeWidth={1.9} />
+        </button>
+
+        <span className="mobile-fmt-sep" aria-hidden="true" />
+
+        <button
+          type="button"
+          className="mobile-fmt-btn"
+          aria-label="Ångra"
+          onPointerDown={keepFocus}
+          onClick={onUndo}
+        >
+          <Undo2 size={17} strokeWidth={1.9} />
+        </button>
+      </div>
+
+      <button
+        type="button"
+        className="mobile-fmt-btn mobile-fmt-dismiss"
+        aria-label="Dölj tangentbord"
+        title="Dölj tangentbord"
+        onPointerDown={keepFocus}
+        onClick={onDismissKeyboard}
+      >
+        <KeyboardOff size={18} strokeWidth={1.9} />
+      </button>
+    </div>
+  );
+}

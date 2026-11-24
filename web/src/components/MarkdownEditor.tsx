@@ -1,9 +1,9 @@
 import { useEffect, useRef } from 'react';
 import { Compartment, EditorState } from '@codemirror/state';
 import { EditorView, keymap, placeholder } from '@codemirror/view';
-import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
+import { defaultKeymap, history, historyKeymap, undo } from '@codemirror/commands';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
-import { createAutoPairsExtension } from '../editor/autoPairs';
+import { computeListIndentTransaction, createAutoPairsExtension } from '../editor/autoPairs';
 import { createListHelpersExtension } from '../editor/listHelpers';
 import { createLivePreviewExtension } from '../editor/livePreview';
 import { createTableWidgetExtension } from '../editor/tableWidget';
@@ -18,7 +18,10 @@ import type { LineWidthMode } from '../lib/storage';
 
 export interface MarkdownEditorHandle {
   runFormat: (command: FormatCommand) => void;
+  indentList: (direction: 'indent' | 'outdent') => void;
+  undo: () => void;
   focus: () => void;
+  blur: () => void;
 }
 
 interface MarkdownEditorProps {
@@ -37,6 +40,7 @@ interface MarkdownEditorProps {
   onSave: () => void;
   onStatsChange?: (stats: DocumentStats) => void;
   onOpenWikiLink?: (target: string) => void;
+  onFocusChange?: (focused: boolean) => void;
   editorHandleRef?: React.MutableRefObject<MarkdownEditorHandle | null>;
 }
 
@@ -91,6 +95,7 @@ export function MarkdownEditor({
   onSave,
   onStatsChange,
   onOpenWikiLink,
+  onFocusChange,
   editorHandleRef,
 }: MarkdownEditorProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -104,12 +109,14 @@ export function MarkdownEditor({
   const onSaveRef = useRef(onSave);
   const onStatsChangeRef = useRef(onStatsChange);
   const onOpenWikiLinkRef = useRef(onOpenWikiLink);
+  const onFocusChangeRef = useRef(onFocusChange);
 
   filePathRef.current = filePath;
   onChangeRef.current = onChange;
   onSaveRef.current = onSave;
   onStatsChangeRef.current = onStatsChange;
   onOpenWikiLinkRef.current = onOpenWikiLink;
+  onFocusChangeRef.current = onFocusChange;
 
   useEffect(() => {
     const container = containerRef.current;
@@ -172,6 +179,9 @@ export function MarkdownEditor({
           if (update.docChanged || update.selectionSet) {
             emitStats(update.state);
           }
+          if (update.focusChanged) {
+            onFocusChangeRef.current?.(update.view.hasFocus);
+          }
         }),
       ],
     });
@@ -182,7 +192,10 @@ export function MarkdownEditor({
     });
     viewRef.current = view;
     emitStats(view.state);
-    view.focus();
+    // Avoid force-popping the soft keyboard on mobile when opening an existing file to read
+    if (desktopHelpers) {
+      view.focus();
+    }
 
     if (editorHandleRef) {
       editorHandleRef.current = {
@@ -191,8 +204,27 @@ export function MarkdownEditor({
             applyFormatCommand(viewRef.current, cmd);
           }
         },
+        indentList: (direction) => {
+          const v = viewRef.current;
+          if (!v) return;
+          const tr = computeListIndentTransaction(v.state, direction);
+          if (tr) {
+            v.dispatch(tr);
+          }
+          v.focus();
+        },
+        undo: () => {
+          const v = viewRef.current;
+          if (!v) return;
+          undo(v);
+          v.focus();
+        },
         focus: () => {
           viewRef.current?.focus();
+        },
+        blur: () => {
+          viewRef.current?.contentDOM.blur();
+          onFocusChangeRef.current?.(false);
         },
       };
     }

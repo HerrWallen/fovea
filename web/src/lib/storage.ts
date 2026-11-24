@@ -3,7 +3,36 @@ const SIDEBAR_OPEN_KEY = 'simp-md:sidebar-open';
 const EXPANDED_DIRS_KEY = 'simp-md:expanded-dirs';
 const THEME_MODE_KEY = 'simp-md:theme-mode';
 const LINE_WIDTH_KEY = 'simp-md:line-width';
+const LAST_OPEN_FILE_KEY = 'simp-md:last-open-file';
 const MAX_RECENT_FILES = 8;
+
+export function loadLastOpenFile(storage: Pick<Storage, 'getItem'> = localStorage): string | null {
+  try {
+    const raw = storage.getItem(LAST_OPEN_FILE_KEY);
+    return raw && raw.trim() ? raw.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveLastOpenFile(
+  filePath: string,
+  storage: Pick<Storage, 'setItem'> = localStorage,
+): void {
+  try {
+    storage.setItem(LAST_OPEN_FILE_KEY, filePath);
+  } catch {
+    // Ignore
+  }
+}
+
+export function clearLastOpenFile(storage: Pick<Storage, 'removeItem'> = localStorage): void {
+  try {
+    storage.removeItem(LAST_OPEN_FILE_KEY);
+  } catch {
+    // Ignore
+  }
+}
 
 export type ThemeMode = 'system' | 'light' | 'dark';
 export type LineWidthMode = 'narrow' | 'normal' | 'wide';

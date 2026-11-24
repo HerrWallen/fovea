@@ -13,24 +13,29 @@ import {
   readFile,
   renameFile,
   saveFile,
+  saveFileKeepalive,
 } from './api';
 import { DesktopSidebar } from './components/DesktopSidebar';
 import { EditorToolbar } from './components/EditorToolbar';
 import { FolderPickerModal } from './components/FolderPickerModal';
 import { LoginForm } from './components/LoginForm';
 import { MarkdownEditor, MarkdownEditorHandle } from './components/MarkdownEditor';
+import { MobileFormatBar } from './components/MobileFormatBar';
 import { MobileFileBrowser, MobileStartScreen } from './components/MobileViews';
 import { RenameModal } from './components/RenameModal';
 import { StatusBar } from './components/StatusBar';
 import { AutosaveController } from './lib/autosave';
+import { triggerBackgroundSave } from './lib/background-save';
 import { DocumentStats } from './lib/editor-stats';
 import {
   buildFileTree,
+  clearLastOpenFile,
   getBaseName,
   getFileFromUrl,
   getParentDir,
   LineWidthMode,
   loadExpandedDirs,
+  loadLastOpenFile,
   loadLineWidth,
   loadRecentFiles,
   loadSidebarOpen,
@@ -39,6 +44,7 @@ import {
   pushRecentFile,
   replaceRecentFile,
   saveExpandedDirs,
+  saveLastOpenFile,
   saveLineWidth,
   saveSidebarOpen,
   saveThemeMode,
@@ -126,6 +132,7 @@ export function App() {
   const [lineWidth, setLineWidth] = useState<LineWidthMode>(loadLineWidth);
   const [focusMode, setFocusMode] = useState(false);
   const [typewriterMode, setTypewriterMode] = useState(false);
+  const [editorFocused, setEditorFocused] = useState(false);
   const [docStats, setDocStats] = useState<DocumentStats>({
     line: 1,
     column: 1,
@@ -156,7 +163,7 @@ export function App() {
 
   const tree = useMemo(() => buildFileTree(dirs, files), [dirs, files]);
 
-  // Apply light/dark theme to <html data-theme="..."> and react to system changes
+  // Apply light/dark theme to <html data-theme="..."> + <meta name="theme-color"> for PWA
   useEffect(() => {
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
     const apply = () => {
@@ -164,6 +171,10 @@ export function App() {
         themeMode === 'system' ? (mq.matches ? 'dark' : 'light') : themeMode;
       document.documentElement.setAttribute('data-theme', resolved);
       document.documentElement.style.colorScheme = resolved;
+      const themeMeta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+      if (themeMeta) {
+        themeMeta.content = resolved === 'dark' ? '#18181A' : '#FAF9F6';
+      }
     };
     apply();
     if (themeMode === 'system') {
@@ -446,6 +457,7 @@ export function App() {
           isDraft: false,
         }));
         setRecentFiles((prev) => pushRecentFile(prev, file.path));
+        saveLastOpenFile(file.path);
         const parent = getParentDir(file.path);
         if (parent) expandDir(parent);
         if (updateHistory) {
@@ -463,6 +475,9 @@ export function App() {
             const next = prev.filter((p) => p !== filePath);
             return next;
           });
+          if (loadLastOpenFile() === filePath) {
+            clearLastOpenFile();
+          }
           void refreshIndex();
           showToast('Filen hittades inte längre på disk.');
           return;
@@ -506,8 +521,9 @@ export function App() {
         setAuthState('authenticated');
         await refreshIndex();
         const urlFile = getFileFromUrl();
-        if (urlFile && !cancelled) {
-          await openFile(urlFile, { updateHistory: false });
+        const fileToRestore = urlFile ?? loadLastOpenFile();
+        if (fileToRestore && !cancelled) {
+          await openFile(fileToRestore, { updateHistory: !urlFile });
         }
       })
       .catch(() => {
@@ -707,9 +723,31 @@ export function App() {
     });
     autosaveRef.current = controller;
 
+    const sendBackgroundKeepalive = () => {
+      const current = docRef.current;
+      if (!current) return;
+      triggerBackgroundSave(
+        {
+          path: current.path,
+          content: current.content,
+          savedContent: current.savedContent,
+          etag: current.etag,
+          isDraft: current.isDraft,
+          blocked: controller.isPaused,
+        },
+        saveFileKeepalive,
+      );
+    };
+
     const onVisibilityChange = () => {
       if (document.visibilityState === 'hidden' && isDirtyRef.current) {
+        sendBackgroundKeepalive();
         void controller.flush();
+      }
+    };
+    const onPageHide = () => {
+      if (isDirtyRef.current) {
+        sendBackgroundKeepalive();
       }
     };
     const onBlur = () => {
@@ -719,9 +757,11 @@ export function App() {
     };
 
     document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pagehide', onPageHide);
     window.addEventListener('blur', onBlur);
     return () => {
       document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('pagehide', onPageHide);
       window.removeEventListener('blur', onBlur);
       controller.cancel();
       autosaveRef.current = null;
@@ -784,6 +824,7 @@ export function App() {
             );
             updateFileUrl(created.path, true);
             setRecentFiles((prev) => pushRecentFile(prev, created.path));
+            saveLastOpenFile(created.path);
             void refreshIndex();
             // If user already typed more characters while inbox file was being created, schedule autosave
             if (docRef.current && docRef.current.content !== nextContent) {
@@ -958,6 +999,7 @@ export function App() {
       }));
       autosaveRef.current?.resume();
       setRecentFiles((prev) => pushRecentFile(prev, created.path));
+      saveLastOpenFile(created.path);
       updateFileUrl(created.path, true);
       setMissingOnDisk(false);
       setConflictActive(false);
@@ -981,6 +1023,7 @@ export function App() {
     setConflictActive(false);
     setShowSaveAs(false);
     setEditorError(null);
+    clearLastOpenFile();
     updateFileUrl(null, true);
     setMobileScreen('browser');
     void refreshIndex();
@@ -992,6 +1035,8 @@ export function App() {
     if (docRef.current?.isDraft && !docRef.current.content) {
       setDoc(null);
     }
+    clearLastOpenFile();
+    setEditorFocused(false);
     updateFileUrl(null, false);
     setMobileScreen('browser');
     void refreshIndex();
@@ -1014,6 +1059,7 @@ export function App() {
     setShowReloginModal(false);
     setConflictActive(false);
     setMissingOnDisk(false);
+    clearLastOpenFile();
     window.history.replaceState(null, '', '/login');
     setAuthState('unauthenticated');
   };
@@ -1323,6 +1369,7 @@ export function App() {
                 }}
                 onStatsChange={setDocStats}
                 onOpenWikiLink={handleOpenWikiLink}
+                onFocusChange={setEditorFocused}
                 editorHandleRef={editorHandleRef}
               />
             </div>
@@ -1348,6 +1395,16 @@ export function App() {
             stats={docStats}
             mtime={doc.mtime}
             birthtime={doc.birthtime}
+          />
+        )}
+
+        {doc && (viewport === 'mobile' || viewport === 'tablet') && (
+          <MobileFormatBar
+            visible={editorFocused}
+            onFormat={(cmd) => editorHandleRef.current?.runFormat(cmd)}
+            onIndent={(dir) => editorHandleRef.current?.indentList(dir)}
+            onUndo={() => editorHandleRef.current?.undo()}
+            onDismissKeyboard={() => editorHandleRef.current?.blur()}
           />
         )}
       </main>
