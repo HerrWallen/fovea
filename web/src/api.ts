@@ -1,0 +1,100 @@
+export interface TreeEntry {
+  name: string;
+  path: string;
+  type: 'dir' | 'file';
+  mtime?: string;
+  size?: number;
+}
+
+export interface TreeResponse {
+  path: string;
+  entries: TreeEntry[];
+}
+
+export interface FileMeta {
+  path: string;
+  etag: string;
+  mtime: string;
+}
+
+export interface FileResponse extends FileMeta {
+  name: string;
+  content: string;
+}
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly currentEtag?: string;
+
+  constructor(status: number, code: string, message: string, currentEtag?: string) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+    this.currentEtag = currentEtag;
+  }
+}
+
+async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    ...init,
+    headers: {
+      ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+      ...(init?.headers ?? {}),
+    },
+  });
+
+  const text = await res.text();
+  let data: Record<string, unknown> = {};
+  if (text) {
+    try {
+      data = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      // Non-JSON response fallback
+    }
+  }
+
+  if (!res.ok) {
+    throw new ApiError(
+      res.status,
+      typeof data.error === 'string' ? data.error : 'request_failed',
+      typeof data.message === 'string' ? data.message : `Fel ${res.status}`,
+      typeof data.currentEtag === 'string' ? data.currentEtag : undefined,
+    );
+  }
+
+  return data as T;
+}
+
+export function listTree(dirPath = ''): Promise<TreeResponse> {
+  const query = dirPath ? `?path=${encodeURIComponent(dirPath)}` : '';
+  return requestJson<TreeResponse>(`/api/tree${query}`);
+}
+
+export function readFile(filePath: string): Promise<FileResponse> {
+  return requestJson<FileResponse>(`/api/file?path=${encodeURIComponent(filePath)}`);
+}
+
+export function getFileMeta(filePath: string): Promise<FileMeta> {
+  return requestJson<FileMeta>(`/api/file/meta?path=${encodeURIComponent(filePath)}`);
+}
+
+export function createFile(dir: string, name: string, content = ''): Promise<FileResponse> {
+  return requestJson<FileResponse>('/api/file', {
+    method: 'POST',
+    body: JSON.stringify({ dir, name, content }),
+  });
+}
+
+export function saveFile(
+  filePath: string,
+  content: string,
+  etag: string,
+  force = false,
+): Promise<FileMeta> {
+  return requestJson<FileMeta>('/api/file', {
+    method: 'PUT',
+    body: JSON.stringify({ path: filePath, content, etag, force }),
+  });
+}

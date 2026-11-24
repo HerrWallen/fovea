@@ -1,0 +1,43 @@
+# simp-md – Docker Compose-mall (fungerar både lokalt och i TrueNAS Scale Custom App)
+#
+# Lokal utveckling / test:
+#   mkdir -p ./dev-data
+#   docker compose up --build
+#
+# TrueNAS Scale (Custom App YAML):
+#   1. Ersätt `build: .` med en publicerad `image:` (t.ex. ghcr.io/<användare>/simp-md:latest)
+#      eller bygg lokalt på servern.
+#   2. Sätt `user:` till samma UID:GID som äger ditt Markdown-dataset
+#      (t.ex. "568:568" för TrueNAS apps-användaren eller ditt eget UID:GID).
+#   3. Peka volymen till ditt riktiga dataset, t.ex. `/mnt/pool/dokument/notes:/data`.
+
+services:
+  simp-md:
+    # För lokal körning/bygge:
+    build: .
+    # För färdig image (t.ex. i TrueNAS Scale): kommentera ut `build: .` och avkommentera nedan:
+    # image: ghcr.io/<ditt-github-namn>/simp-md:latest
+
+    container_name: simp-md
+    restart: unless-stopped
+
+    # Kör aldrig som root — matcha ägaren av din Markdown-mapp (t.ex. "568:568" på TrueNAS)
+    user: "${SIMP_MD_USER:-1000:1000}"
+
+    ports:
+      - "${PORT:-3000}:3000"
+
+    environment:
+      DATA_DIR: /data
+      PORT: "3000"
+      # Sätt till "true" när appen körs bakom Nginx Proxy Manager
+      TRUST_PROXY: "${TRUST_PROXY:-false}"
+      LOG_LEVEL: "${LOG_LEVEL:-info}"
+      # Förberett för kommande inloggning (atkomst-och-inloggning):
+      # AUTH_USERNAME: ""
+      # AUTH_PASSWORD_HASH: ""
+      # SESSION_SECRET: ""
+
+    volumes:
+      # Byt ./dev-data mot sökvägen till ditt Markdown-dataset på värden/TrueNAS:
+      - "${HOST_DATA_DIR:-./dev-data}:/data"

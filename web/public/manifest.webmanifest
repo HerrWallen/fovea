@@ -1,0 +1,18 @@
+{
+  "name": "simp-md",
+  "short_name": "simp-md",
+  "description": "Enkel och snabb Markdown-editor",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#FAF9F6",
+  "theme_color": "#FAF9F6",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
