@@ -596,7 +596,9 @@ function buildLivePreviewDecorations(
                 const labelEnd = labelStart + label.length;
                 addReplace(node.from, labelStart, Decoration.replace({}));
                 addReplace(labelEnd, node.to, Decoration.replace({}));
-                decos.push(Decoration.mark({ class: 'cm-md-link' }).range(labelStart, labelEnd));
+                if (labelEnd > labelStart) {
+                  decos.push(Decoration.mark({ class: 'cm-md-link' }).range(labelStart, labelEnd));
+                }
               }
             } else {
               decos.push(Decoration.mark({ class: 'cm-md-link-raw' }).range(node.from, node.to));
@@ -718,9 +720,10 @@ function buildLivePreviewDecorations(
       }
 
       // 2f. Obsidian wikilinks: [[target]] or [[target|alias]] (not preceded by !)
-      const wikiLinkRe = /(?<!!)\[\[([^\]]+)\]\]/g;
+      const wikiLinkRe = /\[\[([^\]]+)\]\]/g;
       let wLink: RegExpExecArray | null;
       while ((wLink = wikiLinkRe.exec(text)) !== null) {
+        if (wLink.index > 0 && text[wLink.index - 1] === '!') continue;
         const mFrom = line.from + wLink.index;
         const mTo = mFrom + wLink[0].length;
         if (isInsideCode(mFrom, mTo)) continue;
@@ -757,7 +760,12 @@ export function createLivePreviewExtension(options: LivePreviewOptions): Extensi
       }
 
       update(update: ViewUpdate) {
-        if (update.docChanged || update.selectionSet || update.viewportChanged) {
+        if (
+          update.docChanged ||
+          update.selectionSet ||
+          update.viewportChanged ||
+          syntaxTree(update.startState) !== syntaxTree(update.state)
+        ) {
           this.decorations = buildLivePreviewDecorations(update.view, options);
         }
       }

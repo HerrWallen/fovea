@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react';
 import { Compartment, EditorState } from '@codemirror/state';
 import { EditorView, keymap, placeholder } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
-import { markdown } from '@codemirror/lang-markdown';
+import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { createLivePreviewExtension } from '../editor/livePreview';
 import {
   createFocusParagraphExtension,
@@ -135,7 +135,7 @@ export function MarkdownEditor({
         history(),
         saveKeymap,
         keymap.of([...defaultKeymap, ...historyKeymap]),
-        markdown(),
+        markdown({ base: markdownLanguage }),
         placeholder('Börja skriv…'),
         EditorView.lineWrapping,
         EditorView.contentAttributes.of({
