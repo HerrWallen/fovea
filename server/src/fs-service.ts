@@ -46,6 +46,58 @@ export interface FileResponse extends FileMeta {
   content: string;
 }
 
+export interface IndexResponse {
+  dirs: string[];
+  files: string[];
+  inboxDir: string;
+}
+
+export interface FolderResponse {
+  name: string;
+  path: string;
+}
+
+export interface MoveRenameResponse extends FileMeta {
+  oldPath: string;
+  name: string;
+}
+
+/**
+ * Validates a relative POSIX directory path (may be empty for root).
+ * Rejects absolute paths, traversal (".."), backslashes, null bytes, and hidden segments (".").
+ */
+export function validateRelativeDirPath(raw: string | undefined, label = 'Sökväg'): string[] {
+  const input = (raw ?? '').trim().replace(/^\/+/, (m) => m); // keep leading slash so we reject it!
+  if (input === '') return [];
+
+  if (input.includes('\0') || input.includes('\\')) {
+    throw new HttpError(400, 'invalid_path', `${label} innehåller ogiltiga tecken.`);
+  }
+  if (input.startsWith('/') || /^[a-zA-Z]:/.test(input)) {
+    throw new HttpError(403, 'forbidden_path', `${label} får inte vara en absolut sökväg.`);
+  }
+
+  // Strip optional trailing slash for convenience (e.g. INBOX_DIR="Inbox/")
+  const cleaned = input.replace(/\/+$/, '');
+  if (cleaned === '') return [];
+
+  const segments = cleaned.split('/');
+  for (const seg of segments) {
+    if (seg === '' || seg === '.' || seg === '..') {
+      throw new HttpError(403, 'forbidden_path', `${label} innehåller ogiltig sökväg eller path traversal.`);
+    }
+    if (seg.startsWith('.')) {
+      throw new HttpError(403, 'hidden_path', `${label} får inte innehålla dolda mappar.`);
+    }
+  }
+  return segments;
+}
+
+function formatInboxTimestamp(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}`;
+}
+
 function formatEtag(stat: { mtimeNs: bigint; size: bigint; ino: bigint }): string {
   return `${stat.mtimeNs.toString(36)}-${stat.size.toString(36)}-${stat.ino.toString(36)}`;
 }
@@ -428,6 +480,291 @@ export class FsService {
       path: segments.join('/'),
       etag: formatEtag(newStat),
       mtime: formatMtime(newStat),
+    };
+  }
+
+  /**
+   * Recursively lists all visible subdirectories and .md files under rootRealPath.
+   * Skips hidden entries ("."), non-.md files, broken symlinks, symlinks escaping root, and symlink cycles.
+   */
+  async listIndex(inboxDir = ''): Promise<IndexResponse> {
+    const dirs: string[] = [];
+    const files: string[] = [];
+    const visitedRealDirs = new Set<string>([this.rootRealPath]);
+
+    const walk = async (currentRealDir: string, relSegments: string[]): Promise<void> => {
+      let dirEntries;
+      try {
+        dirEntries = await fs.readdir(currentRealDir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+
+      for (const entry of dirEntries) {
+        if (entry.name.startsWith('.')) continue;
+
+        const entryAbsPath = path.join(currentRealDir, entry.name);
+        let entryRealPath: string;
+        try {
+          entryRealPath = await fs.realpath(entryAbsPath);
+        } catch {
+          continue;
+        }
+
+        if (!isWithinRoot(this.rootRealPath, entryRealPath)) {
+          continue;
+        }
+
+        let entryStat;
+        try {
+          entryStat = await fs.stat(entryRealPath);
+        } catch {
+          continue;
+        }
+
+        const nextSegments = [...relSegments, entry.name];
+        const relPath = nextSegments.join('/');
+
+        if (entryStat.isDirectory()) {
+          if (visitedRealDirs.has(entryRealPath)) continue;
+          visitedRealDirs.add(entryRealPath);
+          dirs.push(relPath);
+          await walk(entryRealPath, nextSegments);
+        } else if (entryStat.isFile() && isMarkdownFile(entry.name)) {
+          files.push(relPath);
+        }
+      }
+    };
+
+    await walk(this.rootRealPath, []);
+
+    const cmp = (a: string, b: string) =>
+      a.localeCompare(b, 'sv', { numeric: true, sensitivity: 'base' });
+    dirs.sort(cmp);
+    files.sort(cmp);
+
+    return { dirs, files, inboxDir };
+  }
+
+  async createFolder(rawParentDir = '', rawName = ''): Promise<FolderResponse> {
+    const parentSegments = this.parseRelativePath(rawParentDir, true);
+    const trimmed = rawName.trim();
+    if (!trimmed) {
+      throw new HttpError(400, 'invalid_folder_name', 'Mappnamn får inte vara tomt.');
+    }
+    if (
+      trimmed.includes('/') ||
+      trimmed.includes('\\') ||
+      trimmed.includes('\0') ||
+      trimmed.includes('..')
+    ) {
+      throw new HttpError(400, 'invalid_folder_name', 'Mappnamnet innehåller ogiltiga tecken.');
+    }
+    if (trimmed.startsWith('.')) {
+      throw new HttpError(400, 'invalid_folder_name', 'Mappnamnet får inte börja med punkt.');
+    }
+
+    const { realPath: parentRealPath } = await this.resolveExistingPath(parentSegments);
+    const parentStat = await fs.stat(parentRealPath);
+    if (!parentStat.isDirectory()) {
+      throw new HttpError(400, 'not_a_directory', 'Överordnad sökväg är inte en mapp.');
+    }
+
+    const targetPath = path.join(parentRealPath, trimmed);
+    try {
+      await fs.lstat(targetPath);
+      throw new HttpError(409, 'already_exists', `Mappen "${trimmed}" finns redan.`);
+    } catch (err) {
+      if (err instanceof HttpError) throw err;
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    }
+
+    try {
+      await fs.mkdir(targetPath);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
+        throw new HttpError(409, 'already_exists', `Mappen "${trimmed}" finns redan.`);
+      }
+      throw err;
+    }
+
+    return {
+      name: trimmed,
+      path: [...parentSegments, trimmed].join('/'),
+    };
+  }
+
+  async renameFile(rawPath: string, rawNewName: string): Promise<MoveRenameResponse> {
+    const segments = this.parseRelativePath(rawPath, false);
+    const oldName = segments[segments.length - 1];
+    if (!isMarkdownFile(oldName)) {
+      throw new HttpError(400, 'unsupported_file_type', 'Endast .md-filer kan döpas om.');
+    }
+
+    const newName = this.normalizeNewFileName(rawNewName);
+    const { realPath: sourceRealPath } = await this.resolveExistingPath(segments);
+    const sourceStat = await fs.stat(sourceRealPath, { bigint: true });
+    if (!sourceStat.isFile()) {
+      throw new HttpError(400, 'not_a_file', 'Angiven sökväg är inte en fil.');
+    }
+
+    const parentSegments = segments.slice(0, -1);
+    const oldPath = segments.join('/');
+    const newPath = [...parentSegments, newName].join('/');
+
+    if (newName === oldName) {
+      return {
+        oldPath,
+        path: newPath,
+        name: newName,
+        etag: formatEtag(sourceStat),
+        mtime: formatMtime(sourceStat),
+      };
+    }
+
+    const targetPath = path.join(path.dirname(sourceRealPath), newName);
+    const isCaseOnlyRename = oldName.toLowerCase() === newName.toLowerCase();
+
+    if (!isCaseOnlyRename) {
+      try {
+        await fs.lstat(targetPath);
+        throw new HttpError(409, 'already_exists', `Det finns redan en fil som heter "${newName}".`);
+      } catch (err) {
+        if (err instanceof HttpError) throw err;
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+      }
+    }
+
+    await fs.rename(sourceRealPath, targetPath);
+    const updatedStat = await fs.stat(targetPath, { bigint: true });
+
+    return {
+      oldPath,
+      path: newPath,
+      name: newName,
+      etag: formatEtag(updatedStat),
+      mtime: formatMtime(updatedStat),
+    };
+  }
+
+  async moveFile(rawPath: string, rawTargetDir = ''): Promise<MoveRenameResponse> {
+    const segments = this.parseRelativePath(rawPath, false);
+    const fileName = segments[segments.length - 1];
+    if (!isMarkdownFile(fileName)) {
+      throw new HttpError(400, 'unsupported_file_type', 'Endast .md-filer kan flyttas.');
+    }
+
+    const targetDirSegments = this.parseRelativePath(rawTargetDir, true);
+    const { realPath: sourceRealPath } = await this.resolveExistingPath(segments);
+    const sourceStat = await fs.stat(sourceRealPath, { bigint: true });
+    if (!sourceStat.isFile()) {
+      throw new HttpError(400, 'not_a_file', 'Angiven sökväg är inte en fil.');
+    }
+
+    const { realPath: targetDirRealPath } = await this.resolveExistingPath(targetDirSegments);
+    const targetDirStat = await fs.stat(targetDirRealPath);
+    if (!targetDirStat.isDirectory()) {
+      throw new HttpError(400, 'not_a_directory', 'Målsökvägen är inte en mapp.');
+    }
+
+    const oldPath = segments.join('/');
+    const newPath = [...targetDirSegments, fileName].join('/');
+    const targetPath = path.join(targetDirRealPath, fileName);
+
+    if (path.dirname(sourceRealPath) === targetDirRealPath) {
+      return {
+        oldPath,
+        path: newPath,
+        name: fileName,
+        etag: formatEtag(sourceStat),
+        mtime: formatMtime(sourceStat),
+      };
+    }
+
+    try {
+      await fs.lstat(targetPath);
+      throw new HttpError(
+        409,
+        'already_exists',
+        `Filen "${fileName}" finns redan i målmappen.`,
+      );
+    } catch (err) {
+      if (err instanceof HttpError) throw err;
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    }
+
+    await fs.rename(sourceRealPath, targetPath);
+    const updatedStat = await fs.stat(targetPath, { bigint: true });
+
+    return {
+      oldPath,
+      path: newPath,
+      name: fileName,
+      etag: formatEtag(updatedStat),
+      mtime: formatMtime(updatedStat),
+    };
+  }
+
+  async createInboxFile(
+    inboxDir: string,
+    content: string,
+    now = new Date(),
+  ): Promise<FileResponse> {
+    if (!content || content.length === 0) {
+      throw new HttpError(400, 'empty_content', 'Skriv minst ett tecken innan snabb-inboxfilen skapas.');
+    }
+
+    const dirSegments = validateRelativeDirPath(inboxDir, 'INBOX_DIR');
+    const targetDirAbs =
+      dirSegments.length === 0
+        ? this.rootRealPath
+        : path.join(this.rootRealPath, ...dirSegments);
+
+    // Ensure INBOX_DIR exists (create recursively if missing) and verify realpath stays inside root
+    if (dirSegments.length > 0) {
+      await fs.mkdir(targetDirAbs, { recursive: true });
+    }
+    const targetDirReal = await fs.realpath(targetDirAbs);
+    if (!isWithinRoot(this.rootRealPath, targetDirReal)) {
+      throw new HttpError(403, 'forbidden_path', 'INBOX_DIR pekar utanför rotmappen.');
+    }
+
+    const baseName = formatInboxTimestamp(now);
+    let fileName = `${baseName}.md`;
+    let targetPath = path.join(targetDirReal, fileName);
+    let suffix = 1;
+
+    // Exclusive create with -2, -3... on collision
+    while (true) {
+      let handle;
+      try {
+        handle = await fs.open(targetPath, 'wx');
+        await handle.writeFile(content, 'utf8');
+        await handle.close();
+        break;
+      } catch (err) {
+        await handle?.close().catch(() => {});
+        if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
+          suffix += 1;
+          fileName = `${baseName}-${suffix}.md`;
+          targetPath = path.join(targetDirReal, fileName);
+          if (suffix > 999) {
+            throw new HttpError(500, 'inbox_collision', 'Kunde inte hitta ledigt filnamn i inboxen.');
+          }
+          continue;
+        }
+        throw err;
+      }
+    }
+
+    const stat = await fs.stat(targetPath, { bigint: true });
+    const relPath = [...dirSegments, fileName].join('/');
+    return {
+      path: relPath,
+      name: fileName,
+      content,
+      etag: formatEtag(stat),
+      mtime: formatMtime(stat),
     };
   }
 }

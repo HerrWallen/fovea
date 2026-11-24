@@ -31,6 +31,8 @@ services:
 
     environment:
       DATA_DIR: /data
+      # Valfri relativ mapp inom /data för snabb-inbox ("Skapa ny", t.ex. "Inbox"):
+      # INBOX_DIR: Inbox
       PORT: "3000"
       # Sätt till "true" när appen körs bakom Nginx Proxy Manager
       TRUST_PROXY: "${TRUST_PROXY:-true}"

@@ -114,9 +114,10 @@ export function MarkdownEditor({
       view.destroy();
       viewRef.current = null;
     };
-    // Recreate state cleanly when switching file or reloading from disk
+    // Recreate state only when docVersion increments (new file opened or reloaded from disk),
+    // NOT when a quick-inbox draft gets its real path or the open file is renamed/moved!
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filePath, docVersion]);
+  }, [docVersion]);
 
   return (
     <div

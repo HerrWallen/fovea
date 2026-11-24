@@ -12,10 +12,11 @@ import {
   verifyCredentials,
   verifySessionPayload,
 } from './auth.js';
-import { FsService, HttpError } from './fs-service.js';
+import { FsService, HttpError, validateRelativeDirPath } from './fs-service.js';
 
 export interface BuildAppOptions {
   rootRealPath: string;
+  inboxDir?: string;
   auth: AuthConfig;
   trustProxy?: boolean | string;
   logLevel?: string;
@@ -83,6 +84,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   });
 
   const fsService = new FsService(options.rootRealPath);
+  const normalizedInboxDir = validateRelativeDirPath(options.inboxDir ?? '', 'INBOX_DIR').join('/');
   const rateLimiter = options.rateLimiter ?? new LoginRateLimiter();
 
   // --- Global authentication & sliding session hook ---
@@ -203,8 +205,37 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
 
   // --- Protected File API routes ---
 
+  app.get('/api/index', async () => {
+    return fsService.listIndex(normalizedInboxDir);
+  });
+
   app.get<{ Querystring: { path?: string } }>('/api/tree', async (request) => {
     return fsService.listDirectory(request.query.path ?? '');
+  });
+
+  app.post<{ Body: { dir?: string; name?: string } }>('/api/folder', async (request, reply) => {
+    const body = request.body ?? {};
+    const created = await fsService.createFolder(body.dir ?? '', body.name ?? '');
+    return reply.status(201).send(created);
+  });
+
+  app.post<{ Body: { path?: string; newName?: string } }>('/api/file/rename', async (request) => {
+    const body = request.body ?? {};
+    return fsService.renameFile(body.path ?? '', body.newName ?? '');
+  });
+
+  app.post<{ Body: { path?: string; targetDir?: string } }>('/api/file/move', async (request) => {
+    const body = request.body ?? {};
+    return fsService.moveFile(body.path ?? '', body.targetDir ?? '');
+  });
+
+  app.post<{ Body: { content?: string } }>('/api/inbox', async (request, reply) => {
+    const body = request.body ?? {};
+    if (typeof body.content !== 'string') {
+      throw new HttpError(400, 'invalid_body', 'Fältet content krävs och måste vara en textsträng.');
+    }
+    const created = await fsService.createInboxFile(normalizedInboxDir, body.content);
+    return reply.status(201).send(created);
   });
 
   app.get<{ Querystring: { path?: string } }>('/api/file', async (request) => {

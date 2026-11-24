@@ -1,0 +1,198 @@
+const RECENT_FILES_KEY = 'simp-md:recent-files';
+const SIDEBAR_OPEN_KEY = 'simp-md:sidebar-open';
+const EXPANDED_DIRS_KEY = 'simp-md:expanded-dirs';
+const MAX_RECENT_FILES = 8;
+
+export function loadRecentFiles(): string[] {
+  try {
+    const raw = localStorage.getItem(RECENT_FILES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveRecentFiles(paths: string[]): string[] {
+  const trimmed = paths.slice(0, MAX_RECENT_FILES);
+  try {
+    localStorage.setItem(RECENT_FILES_KEY, JSON.stringify(trimmed));
+  } catch {
+    // Ignore quota errors
+  }
+  return trimmed;
+}
+
+export function pushRecentFile(current: string[], filePath: string): string[] {
+  const next = [filePath, ...current.filter((p) => p !== filePath)];
+  return saveRecentFiles(next);
+}
+
+export function replaceRecentFile(
+  current: string[],
+  oldPath: string,
+  newPath: string,
+): string[] {
+  const next = current.map((p) => (p === oldPath ? newPath : p));
+  // Deduplicate keeping first occurrence
+  const deduped = Array.from(new Set(next));
+  return saveRecentFiles(deduped);
+}
+
+export function pruneRecentFiles(current: string[], existingFiles: Set<string>): string[] {
+  const filtered = current.filter((p) => existingFiles.has(p));
+  if (filtered.length !== current.length) {
+    return saveRecentFiles(filtered);
+  }
+  return current;
+}
+
+export function loadSidebarOpen(): boolean {
+  try {
+    const raw = localStorage.getItem(SIDEBAR_OPEN_KEY);
+    if (raw === null) return true;
+    return raw === 'true';
+  } catch {
+    return true;
+  }
+}
+
+export function saveSidebarOpen(open: boolean): void {
+  try {
+    localStorage.setItem(SIDEBAR_OPEN_KEY, open ? 'true' : 'false');
+  } catch {
+    // Ignore
+  }
+}
+
+export function loadExpandedDirs(): Set<string> {
+  try {
+    const raw = localStorage.getItem(EXPANDED_DIRS_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return new Set(parsed.filter((x): x is string => typeof x === 'string'));
+    }
+    return new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+export function saveExpandedDirs(dirs: Set<string>): void {
+  try {
+    localStorage.setItem(EXPANDED_DIRS_KEY, JSON.stringify(Array.from(dirs)));
+  } catch {
+    // Ignore
+  }
+}
+
+// --- URL helpers (/?file=...) ---
+
+export function getFileFromUrl(): string | null {
+  const params = new URLSearchParams(window.location.search);
+  const file = params.get('file');
+  return file && file.trim() ? file : null;
+}
+
+export function buildFileUrl(filePath: string): string {
+  return `/?file=${encodeURIComponent(filePath)}`;
+}
+
+export function updateFileUrl(filePath: string | null, replace = false): void {
+  const nextUrl = filePath ? buildFileUrl(filePath) : '/';
+  const currentUrl = window.location.pathname + window.location.search;
+  if (currentUrl === nextUrl) return;
+  if (replace) {
+    window.history.replaceState(null, '', nextUrl);
+  } else {
+    window.history.pushState(null, '', nextUrl);
+  }
+}
+
+// --- Multi-term recursive search ---
+
+export function matchesSearch(target: string, rawQuery: string): boolean {
+  const terms = rawQuery
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (terms.length === 0) return true;
+  const hay = target.toLowerCase();
+  return terms.every((term) => hay.includes(term));
+}
+
+// --- Tree builder ---
+
+export interface TreeNode {
+  name: string;
+  path: string;
+  type: 'dir' | 'file';
+  children?: TreeNode[];
+}
+
+export function buildFileTree(dirs: string[], files: string[]): TreeNode[] {
+  const root: TreeNode[] = [];
+  const dirMap = new Map<string, TreeNode>();
+
+  const ensureDir = (dirPath: string): TreeNode => {
+    const existing = dirMap.get(dirPath);
+    if (existing) return existing;
+
+    const parts = dirPath.split('/');
+    const name = parts[parts.length - 1];
+    const node: TreeNode = { name, path: dirPath, type: 'dir', children: [] };
+    dirMap.set(dirPath, node);
+
+    if (parts.length === 1) {
+      root.push(node);
+    } else {
+      const parentPath = parts.slice(0, -1).join('/');
+      const parent = ensureDir(parentPath);
+      parent.children!.push(node);
+    }
+    return node;
+  };
+
+  for (const d of dirs) {
+    ensureDir(d);
+  }
+
+  for (const f of files) {
+    const parts = f.split('/');
+    const name = parts[parts.length - 1];
+    const fileNode: TreeNode = { name, path: f, type: 'file' };
+    if (parts.length === 1) {
+      root.push(fileNode);
+    } else {
+      const parentPath = parts.slice(0, -1).join('/');
+      const parent = ensureDir(parentPath);
+      parent.children!.push(fileNode);
+    }
+  }
+
+  const sortNodes = (nodes: TreeNode[]) => {
+    nodes.sort((a, b) => {
+      if (a.type !== b.type) return a.type === 'dir' ? -1 : 1;
+      return a.name.localeCompare(b.name, 'sv', { numeric: true, sensitivity: 'base' });
+    });
+    for (const n of nodes) {
+      if (n.children) sortNodes(n.children);
+    }
+  };
+
+  sortNodes(root);
+  return root;
+}
+
+export function getBaseName(filePath: string): string {
+  const idx = filePath.lastIndexOf('/');
+  return idx === -1 ? filePath : filePath.slice(idx + 1);
+}
+
+export function getParentDir(filePath: string): string {
+  const idx = filePath.lastIndexOf('/');
+  return idx === -1 ? '' : filePath.slice(0, idx);
+}

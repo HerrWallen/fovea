@@ -22,6 +22,22 @@ export interface FileResponse extends FileMeta {
   content: string;
 }
 
+export interface IndexResponse {
+  dirs: string[];
+  files: string[];
+  inboxDir: string;
+}
+
+export interface FolderResponse {
+  name: string;
+  path: string;
+}
+
+export interface MoveRenameResponse extends FileMeta {
+  oldPath: string;
+  name: string;
+}
+
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
@@ -70,6 +86,38 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
 export function listTree(dirPath = ''): Promise<TreeResponse> {
   const query = dirPath ? `?path=${encodeURIComponent(dirPath)}` : '';
   return requestJson<TreeResponse>(`/api/tree${query}`);
+}
+
+export function getIndex(): Promise<IndexResponse> {
+  return requestJson<IndexResponse>('/api/index');
+}
+
+export function createFolder(dir: string, name: string): Promise<FolderResponse> {
+  return requestJson<FolderResponse>('/api/folder', {
+    method: 'POST',
+    body: JSON.stringify({ dir, name }),
+  });
+}
+
+export function renameFile(filePath: string, newName: string): Promise<MoveRenameResponse> {
+  return requestJson<MoveRenameResponse>('/api/file/rename', {
+    method: 'POST',
+    body: JSON.stringify({ path: filePath, newName }),
+  });
+}
+
+export function moveFile(filePath: string, targetDir: string): Promise<MoveRenameResponse> {
+  return requestJson<MoveRenameResponse>('/api/file/move', {
+    method: 'POST',
+    body: JSON.stringify({ path: filePath, targetDir }),
+  });
+}
+
+export function createInboxFile(content: string): Promise<FileResponse> {
+  return requestJson<FileResponse>('/api/inbox', {
+    method: 'POST',
+    body: JSON.stringify({ content }),
+  });
 }
 
 export function readFile(filePath: string): Promise<FileResponse> {

@@ -1,9 +1,11 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { type AuthConfig, validateAuthConfig } from './auth.js';
+import { validateRelativeDirPath } from './fs-service.js';
 
 export interface AppConfig {
   dataDir: string;
+  inboxDir: string;
   port: number;
   host: string;
   trustProxy: boolean | string;
@@ -44,8 +46,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     cookieSecure: parseCookieSecure(env.COOKIE_SECURE),
   });
 
+  const rawInboxDir = env.INBOX_DIR?.trim() ?? '';
+  const inboxSegments = validateRelativeDirPath(rawInboxDir, 'INBOX_DIR');
+
   return {
     dataDir: env.DATA_DIR?.trim() ?? '',
+    inboxDir: inboxSegments.join('/'),
     port,
     host: env.HOST?.trim() || '0.0.0.0',
     trustProxy: parseTrustProxy(env.TRUST_PROXY),
