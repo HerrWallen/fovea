@@ -184,6 +184,21 @@ export function App() {
     }
   }, [themeMode]);
 
+  // Update browser tab title to show current document name (+ unsaved dot)
+  useEffect(() => {
+    if (
+      authState !== 'authenticated' ||
+      !doc ||
+      (viewport === 'mobile' && mobileScreen !== 'editor')
+    ) {
+      document.title = 'simp-md';
+      return;
+    }
+    const displayName = doc.name.replace(/\.md$/i, '') || 'simp-md';
+    const hasUnsaved = isDirty || (Boolean(doc.isDraft) && doc.content.length > 0);
+    document.title = hasUnsaved ? `• ${displayName}` : displayName;
+  }, [authState, doc?.name, doc?.isDraft, doc?.content, isDirty, viewport, mobileScreen]);
+
   const handleChangeTheme = useCallback((mode: ThemeMode) => {
     setThemeMode(mode);
     saveThemeMode(mode);
