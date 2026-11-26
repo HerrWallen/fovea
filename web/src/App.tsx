@@ -23,6 +23,7 @@ import { ConflictCompareView } from './components/ConflictCompareView';
 import { DocumentSearchBar } from './components/DocumentSearchBar';
 import { EditorToolbar } from './components/EditorToolbar';
 import { FolderPickerModal } from './components/FolderPickerModal';
+import { ImageLightbox } from './components/ImageLightbox';
 import { LoginForm } from './components/LoginForm';
 import {
   MarkdownEditor,
@@ -203,6 +204,7 @@ export function App() {
   const [docSearchTotalMatches, setDocSearchTotalMatches] = useState(0);
   const [docSearchFocusTrigger, setDocSearchFocusTrigger] = useState(0);
   const [pendingJump, setPendingJump] = useState<PendingJumpTarget | null>(null);
+  const [lightboxImage, setLightboxImage] = useState<{ src: string; alt: string } | null>(null);
 
   // Subtle notice (with optional action button such as Undo)
   const [toast, setToast] = useState<{
@@ -254,6 +256,7 @@ export function App() {
   const saveQueueRef = useRef<SaveQueueItem[]>(saveQueue);
   const docSearchOpenRef = useRef<boolean>(docSearchOpen);
   const docSearchQueryRef = useRef<string>(docSearchQuery);
+  const lightboxImageRef = useRef<{ src: string; alt: string } | null>(lightboxImage);
   docRef.current = doc;
   isDirtyRef.current = isDirty;
   savingRef.current = saving;
@@ -262,6 +265,7 @@ export function App() {
   saveQueueRef.current = saveQueue;
   docSearchOpenRef.current = docSearchOpen;
   docSearchQueryRef.current = docSearchQuery;
+  lightboxImageRef.current = lightboxImage;
 
   const tree = useMemo(() => buildFileTree(dirs, files), [dirs, files]);
 
@@ -324,6 +328,7 @@ export function App() {
     setDocSearchOpen(false);
     setDocSearchTotalMatches(0);
     setDocSearchActiveIndex(-1);
+    setLightboxImage(null);
   }, [doc?.docVersion, doc === null]);
 
   useEffect(() => {
@@ -334,7 +339,7 @@ export function App() {
     }
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (docSearchOpenRef.current) return;
+        if (lightboxImageRef.current || docSearchOpenRef.current) return;
         e.preventDefault();
         setFocusMode(false);
       }
@@ -2717,6 +2722,7 @@ export function App() {
                       }}
                       onStatsChange={setDocStats}
                       onOpenWikiLink={handleOpenWikiLink}
+                      onOpenImage={(src, alt) => setLightboxImage({ src, alt })}
                       onFocusChange={setEditorFocused}
                       editorHandleRef={editorHandleRef}
                     />
@@ -2792,6 +2798,14 @@ export function App() {
           }}
           onUnauthorized={handleUnauthorized}
           onClose={() => setShowTrashModal(false)}
+        />
+      )}
+
+      {lightboxImage && (
+        <ImageLightbox
+          src={lightboxImage.src}
+          alt={lightboxImage.alt}
+          onClose={() => setLightboxImage(null)}
         />
       )}
 

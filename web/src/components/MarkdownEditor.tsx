@@ -77,6 +77,7 @@ interface MarkdownEditorProps {
   onSave: () => void;
   onStatsChange?: (stats: DocumentStats) => void;
   onOpenWikiLink?: (target: string) => void;
+  onOpenImage?: (src: string, alt: string) => void;
   onFocusChange?: (focused: boolean) => void;
   editorHandleRef?: React.MutableRefObject<MarkdownEditorHandle | null>;
 }
@@ -135,6 +136,7 @@ export function MarkdownEditor({
   onSave,
   onStatsChange,
   onOpenWikiLink,
+  onOpenImage,
   onFocusChange,
   editorHandleRef,
 }: MarkdownEditorProps) {
@@ -149,6 +151,7 @@ export function MarkdownEditor({
   const onSaveRef = useRef(onSave);
   const onStatsChangeRef = useRef(onStatsChange);
   const onOpenWikiLinkRef = useRef(onOpenWikiLink);
+  const onOpenImageRef = useRef(onOpenImage);
   const onFocusChangeRef = useRef(onFocusChange);
   const onJumpHandledRef = useRef(onJumpHandled);
   const onDocSearchMatchesChangeRef = useRef(onDocSearchMatchesChange);
@@ -158,6 +161,7 @@ export function MarkdownEditor({
   onSaveRef.current = onSave;
   onStatsChangeRef.current = onStatsChange;
   onOpenWikiLinkRef.current = onOpenWikiLink;
+  onOpenImageRef.current = onOpenImage;
   onFocusChangeRef.current = onFocusChange;
   onJumpHandledRef.current = onJumpHandled;
   onDocSearchMatchesChangeRef.current = onDocSearchMatchesChange;
@@ -209,6 +213,7 @@ export function MarkdownEditor({
         createLivePreviewExtension({
           getFilePath: () => filePathRef.current,
           onOpenWikiLink: (target) => onOpenWikiLinkRef.current?.(target),
+          onOpenImage: (src, alt) => onOpenImageRef.current?.(src, alt),
         }),
         createDocSearchExtension(),
         desktopComp.of([

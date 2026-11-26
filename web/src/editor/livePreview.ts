@@ -14,6 +14,7 @@ import {
   WidgetType,
 } from '@codemirror/view';
 import { buildAssetUrl } from '../api';
+import { CalloutFamily, parseCalloutHeader } from '../lib/callout';
 import { getParentDir } from '../lib/storage';
 
 export interface LivePreviewOptions {
@@ -21,6 +22,8 @@ export interface LivePreviewOptions {
   getFilePath: () => string;
   /** Callback when user clicks a [[wikilink]] in Live Preview. */
   onOpenWikiLink?: (target: string) => void;
+  /** Callback when user clicks a loaded image in Live Preview to open Lightbox. */
+  onOpenImage?: (src: string, alt: string) => void;
 }
 
 // --- Helpers ---
@@ -226,10 +229,85 @@ class HorizontalRuleWidget extends WidgetType {
   }
 }
 
+function buildCalloutSvgIcon(family: CalloutFamily): SVGSVGElement {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('width', '15');
+  svg.setAttribute('height', '15');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '2');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.classList.add('cm-md-callout-icon');
+
+  const addEl = (tag: string, attrs: Record<string, string>) => {
+    const el = document.createElementNS(ns, tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+    svg.appendChild(el);
+  };
+
+  if (family === 'info') {
+    addEl('circle', { cx: '12', cy: '12', r: '10' });
+    addEl('path', { d: 'M12 16v-4' });
+    addEl('path', { d: 'M12 8h.01' });
+  } else if (family === 'tip') {
+    addEl('path', { d: 'M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5' });
+    addEl('path', { d: 'M9 18h6' });
+    addEl('path', { d: 'M10 22h4' });
+  } else if (family === 'warning') {
+    addEl('path', { d: 'm21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z' });
+    addEl('path', { d: 'M12 9v4' });
+    addEl('path', { d: 'M12 17h.01' });
+  } else if (family === 'danger') {
+    addEl('polygon', { points: '7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86 7.86 2' });
+    addEl('path', { d: 'M12 8v4' });
+    addEl('path', { d: 'M12 16h.01' });
+  } else if (family === 'important') {
+    addEl('path', { d: 'm19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z' });
+  } else {
+    addEl('path', { d: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z' });
+    addEl('polyline', { points: '14 2 14 8 20 8' });
+    addEl('line', { x1: '16', y1: '13', x2: '8', y2: '13' });
+    addEl('line', { x1: '16', y1: '17', x2: '8', y2: '17' });
+  }
+
+  return svg;
+}
+
+class CalloutHeaderWidget extends WidgetType {
+  constructor(
+    private readonly family: CalloutFamily,
+    private readonly title: string,
+  ) {
+    super();
+  }
+
+  eq(other: CalloutHeaderWidget): boolean {
+    return this.family === other.family && this.title === other.title;
+  }
+
+  toDOM(): HTMLElement {
+    const header = document.createElement('span');
+    header.className = `cm-md-callout-header cm-md-callout-header-${this.family}`;
+    header.appendChild(buildCalloutSvgIcon(this.family));
+
+    const titleEl = document.createElement('span');
+    titleEl.className = 'cm-md-callout-title';
+    titleEl.textContent = this.title;
+    header.appendChild(titleEl);
+
+    return header;
+  }
+}
+
 class ImageWidget extends WidgetType {
   constructor(
     private readonly src: string,
     private readonly alt: string,
+    private readonly onOpenImage?: (src: string, alt: string) => void,
   ) {
     super();
   }
@@ -242,15 +320,29 @@ class ImageWidget extends WidgetType {
     const container = document.createElement('span');
     container.className = 'cm-md-image-wrap';
 
+    let loadFailed = false;
     const img = document.createElement('img');
     img.src = this.src;
     img.alt = this.alt;
     img.className = 'cm-md-image';
     img.loading = 'lazy';
+
     img.addEventListener('error', () => {
+      loadFailed = true;
       container.classList.add('cm-md-image-error');
       container.textContent = `Bild kunde inte laddas: ${this.alt || this.src}`;
     });
+
+    if (this.onOpenImage) {
+      img.classList.add('cm-md-image-clickable');
+      img.title = this.alt ? `${this.alt} — klicka för att förstora` : 'Klicka för att förstora';
+      img.addEventListener('click', (e) => {
+        if (loadFailed) return;
+        e.preventDefault();
+        e.stopPropagation();
+        this.onOpenImage?.(this.src, this.alt);
+      });
+    }
 
     container.appendChild(img);
     return container;
@@ -539,10 +631,57 @@ function buildLivePreviewDecorations(
           return false;
         }
 
-        // Blockquote (>)
+        // Blockquote (>) — including Obsidian/GitHub callouts (> [!type] Title)
         if (name === 'Blockquote') {
           const startLine = state.doc.lineAt(node.from).number;
           const endLine = state.doc.lineAt(node.to).number;
+          const firstLine = state.doc.line(startLine);
+          const callout = parseCalloutHeader(firstLine.text);
+
+          if (callout) {
+            for (let ln = startLine; ln <= endLine; ln++) {
+              const line = state.doc.line(ln);
+              let cls = `cm-md-callout cm-md-callout-${callout.family}`;
+              if (ln === startLine) cls += ' cm-md-callout-first';
+              if (ln === endLine) cls += ' cm-md-callout-last';
+              decos.push(Decoration.line({ class: cls }).range(line.from));
+
+              const active = isLineActive(state, line.from, line.to);
+              if (ln === startLine) {
+                if (!active) {
+                  addReplace(
+                    line.from,
+                    line.to,
+                    Decoration.replace({
+                      widget: new CalloutHeaderWidget(callout.family, callout.title),
+                    }),
+                  );
+                } else {
+                  const prefixMatch = line.text.match(/^(\s*>\s*\[![A-Za-z0-9_-]+\][+-]?\s*)/);
+                  if (prefixMatch) {
+                    decos.push(
+                      Decoration.mark({ class: 'cm-md-syntax' }).range(
+                        line.from,
+                        line.from + prefixMatch[1].length,
+                      ),
+                    );
+                  }
+                }
+              } else {
+                const m = line.text.match(/^(\s*>\s?)/);
+                if (m) {
+                  const mEnd = line.from + m[1].length;
+                  if (!active) {
+                    addReplace(line.from, mEnd, Decoration.replace({}));
+                  } else {
+                    decos.push(Decoration.mark({ class: 'cm-md-syntax' }).range(line.from, mEnd));
+                  }
+                }
+              }
+            }
+            return;
+          }
+
           for (let ln = startLine; ln <= endLine; ln++) {
             const line = state.doc.line(ln);
             decos.push(Decoration.line({ class: 'cm-md-quote-line' }).range(line.from));
@@ -637,8 +776,8 @@ function buildLivePreviewDecorations(
         );
       }
 
-      // 2a. Task list checkboxes: - [ ] or - [x]
-      const taskMatch = text.match(/^(\s*)([-*+])\s+(\[([ xX])\])(\s+)/);
+      // 2a. Task list checkboxes: - [ ] or - [x] (including inside callouts/blockquotes)
+      const taskMatch = text.match(/^(\s*(?:>\s*)?)([-*+])\s+(\[([ xX])\])(\s+)/);
       if (taskMatch) {
         const indentLen = taskMatch[1].length;
         const markerStart = line.from + indentLen;
@@ -661,8 +800,8 @@ function buildLivePreviewDecorations(
           );
         }
       } else {
-        // 2b. Unordered bullet list: - / * / +
-        const bulletMatch = text.match(/^(\s*)([-*+])\s+/);
+        // 2b. Unordered bullet list: - / * / + (including inside callouts/blockquotes)
+        const bulletMatch = text.match(/^(\s*(?:>\s*)?)([-*+])\s+/);
         if (bulletMatch) {
           const indentLen = bulletMatch[1].length;
           const markerStart = line.from + indentLen;
@@ -711,9 +850,18 @@ function buildLivePreviewDecorations(
         if (!src) continue;
         const alt = wImg[1].split('|')[0].trim();
         if (!isSelectionOverlapping(state, mFrom, mTo)) {
-          addReplace(mFrom, mTo, Decoration.replace({ widget: new ImageWidget(src, alt) }));
+          addReplace(
+            mFrom,
+            mTo,
+            Decoration.replace({ widget: new ImageWidget(src, alt, options.onOpenImage) }),
+          );
         } else {
-          decos.push(Decoration.widget({ widget: new ImageWidget(src, alt), side: 1 }).range(mTo));
+          decos.push(
+            Decoration.widget({
+              widget: new ImageWidget(src, alt, options.onOpenImage),
+              side: 1,
+            }).range(mTo),
+          );
         }
       }
 
@@ -728,9 +876,18 @@ function buildLivePreviewDecorations(
         if (!src) continue;
         const alt = mImg[1] || mImg[2];
         if (!isSelectionOverlapping(state, mFrom, mTo)) {
-          addReplace(mFrom, mTo, Decoration.replace({ widget: new ImageWidget(src, alt) }));
+          addReplace(
+            mFrom,
+            mTo,
+            Decoration.replace({ widget: new ImageWidget(src, alt, options.onOpenImage) }),
+          );
         } else {
-          decos.push(Decoration.widget({ widget: new ImageWidget(src, alt), side: 1 }).range(mTo));
+          decos.push(
+            Decoration.widget({
+              widget: new ImageWidget(src, alt, options.onOpenImage),
+              side: 1,
+            }).range(mTo),
+          );
         }
       }
 
