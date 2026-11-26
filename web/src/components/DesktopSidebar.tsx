@@ -9,6 +9,7 @@ import {
   useState,
 } from 'react';
 import { ExternalLink, FilePlus, Folder, FolderPlus, Trash2, ZoomIn } from 'lucide-react';
+import { ApiError, ContentSearchFileHit, searchContent } from '../api';
 import {
   type TreeNode,
   buildFileUrl,
@@ -30,13 +31,14 @@ interface DesktopSidebarProps {
   expandedDirs: Set<string>;
   zoomedDir: string | null;
   enableContextMenu: boolean;
+  enableContentSearch?: boolean;
   searchInputRef: RefObject<HTMLInputElement | null>;
   loading: boolean;
   error: string | null;
   onToggleDir: (dirPath: string) => void;
   onExpandDir: (dirPath: string) => void;
   onZoomDir: (dirPath: string | null) => void;
-  onOpenFile: (filePath: string) => void;
+  onOpenFile: (filePath: string, target?: { line: number; query: string }) => void;
   onCreateFile: (dir: string, name: string) => Promise<void>;
   onCreateFolder: (dir: string, name: string) => Promise<void>;
   onTrashFile?: (filePath: string) => void;
@@ -58,6 +60,7 @@ export function DesktopSidebar({
   expandedDirs,
   zoomedDir,
   enableContextMenu,
+  enableContentSearch = false,
   searchInputRef,
   loading,
   error,
@@ -72,6 +75,10 @@ export function DesktopSidebar({
 }: DesktopSidebarProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedSearchIdx, setSelectedSearchIdx] = useState(0);
+  const [contentHits, setContentHits] = useState<ContentSearchFileHit[]>([]);
+  const [contentTruncated, setContentTruncated] = useState(false);
+  const [contentLoading, setContentLoading] = useState(false);
+  const [contentError, setContentError] = useState<string | null>(null);
 
   // Right-click context menu state (desktop only)
   const [contextMenu, setContextMenu] = useState<
@@ -133,6 +140,73 @@ export function DesktopSidebar({
   useEffect(() => {
     setSelectedSearchIdx(0);
   }, [searchQuery, zoomedDir]);
+
+  // Debounced server content search (>= 2 chars, desktop only)
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    if (!enableContentSearch || trimmed.length < 2) {
+      setContentHits([]);
+      setContentTruncated(false);
+      setContentLoading(false);
+      setContentError(null);
+      return;
+    }
+
+    const controller = new AbortController();
+    setContentLoading(true);
+    setContentError(null);
+
+    const timer = window.setTimeout(() => {
+      searchContent(trimmed, zoomedDir ?? undefined, controller.signal)
+        .then((res) => {
+          if (controller.signal.aborted) return;
+          setContentHits(res.hits);
+          setContentTruncated(res.truncated);
+          setContentLoading(false);
+        })
+        .catch((err) => {
+          if (controller.signal.aborted) return;
+          if (err instanceof DOMException && err.name === 'AbortError') return;
+          setContentHits([]);
+          setContentTruncated(false);
+          setContentLoading(false);
+          setContentError(
+            err instanceof ApiError ? err.message : 'Kunde inte söka i innehåll.',
+          );
+        });
+    }, 250);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [searchQuery, zoomedDir, enableContentSearch]);
+
+  type NavigableEntry =
+    | { kind: 'dir'; path: string }
+    | { kind: 'file'; path: string }
+    | { kind: 'snippet'; path: string; line: number; query: string };
+
+  const navigableEntries = useMemo<NavigableEntry[]>(() => {
+    const entries: NavigableEntry[] = searchResults.map((item) => ({
+      kind: item.type,
+      path: item.path,
+    }));
+    const trimmed = searchQuery.trim();
+    if (enableContentSearch && trimmed.length >= 2) {
+      for (const hit of contentHits) {
+        for (const snippet of hit.snippets) {
+          entries.push({
+            kind: 'snippet',
+            path: hit.path,
+            line: snippet.line,
+            query: trimmed,
+          });
+        }
+      }
+    }
+    return entries;
+  }, [searchResults, contentHits, searchQuery, enableContentSearch]);
 
   useEffect(() => {
     if (!enableContextMenu && contextMenu) {
@@ -218,23 +292,25 @@ export function DesktopSidebar({
       e.currentTarget.blur();
       return;
     }
-    if (!searchQuery.trim() || searchResults.length === 0) return;
+    if (!searchQuery.trim() || navigableEntries.length === 0) return;
 
     if (e.key === 'ArrowDown') {
       e.preventDefault();
-      setSelectedSearchIdx((i) => Math.min(i + 1, searchResults.length - 1));
+      setSelectedSearchIdx((i) => Math.min(i + 1, navigableEntries.length - 1));
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       setSelectedSearchIdx((i) => Math.max(0, i - 1));
     } else if (e.key === 'Enter') {
       e.preventDefault();
-      const item = searchResults[selectedSearchIdx];
-      if (!item) return;
-      if (item.type === 'file') {
-        onOpenFile(item.path);
-      } else {
-        onExpandDir(item.path);
+      const entry = navigableEntries[selectedSearchIdx];
+      if (!entry) return;
+      if (entry.kind === 'dir') {
+        onExpandDir(entry.path);
         setSearchQuery('');
+      } else if (entry.kind === 'file') {
+        onOpenFile(entry.path);
+      } else {
+        onOpenFile(entry.path, { line: entry.line, query: entry.query });
       }
     }
   };
@@ -446,77 +522,212 @@ export function DesktopSidebar({
         {loading && files.length === 0 && dirs.length === 0 ? (
           <div className="empty-state">Laddar…</div>
         ) : searchQuery.trim() ? (
-          searchResults.length === 0 ? (
-            <div className="empty-state">Inga träffar för ”{searchQuery.trim()}”.</div>
-          ) : (
-            <ul className="tree-list">
-              {searchResults.map((item, idx) => (
-                <li key={`${item.type}:${item.path}`}>
-                  <div
-                    className={`tree-row search-result-row ${
-                      idx === selectedSearchIdx ? 'selected' : ''
-                    } ${item.type === 'file' && activeFilePath === item.path ? 'active' : ''}`}
-                    onContextMenu={(e) => {
-                      if (!enableContextMenu) return;
-                      e.preventDefault();
-                      if (item.type === 'dir') {
-                        const appearsEmpty =
-                          !dirs.some((d) => isPathInsideDir(d, item.path)) &&
-                          !files.some((f) => isPathInsideDir(f, item.path));
-                        setContextMenu({
-                          kind: 'dir',
-                          path: item.path,
-                          isEmpty: appearsEmpty,
-                          x: e.clientX,
-                          y: e.clientY,
-                        });
-                      } else {
-                        setContextMenu({
-                          kind: 'file',
-                          path: item.path,
-                          x: e.clientX,
-                          y: e.clientY,
-                        });
-                      }
-                    }}
-                  >
-                    <button
-                      type="button"
-                      className="tree-row-main search-result-main"
-                      onClick={() => {
-                        if (item.type === 'file') {
-                          onOpenFile(item.path);
-                        } else {
-                          onExpandDir(item.path);
-                          setSearchQuery('');
-                        }
-                      }}
-                    >
-                      <span className="entry-name search-entry-name">
-                        {item.type === 'dir' && <Folder size={13} strokeWidth={1.85} aria-hidden="true" />}
-                        <span>{item.name}</span>
-                      </span>
-                      {item.parent && <span className="search-path">{item.parent}</span>}
-                    </button>
-                    {item.type === 'file' && (
-                      <div className="tree-row-actions">
-                        <a
-                          href={buildFileUrl(item.path)}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="row-icon-btn"
-                          title="Öppna i ny flik"
-                          aria-label={`Öppna ${item.name} i ny flik`}
+          (() => {
+            const trimmed = searchQuery.trim();
+            const showContentSection = enableContentSearch && trimmed.length >= 2;
+            const noAnyHits =
+              searchResults.length === 0 &&
+              (!showContentSection || (!contentLoading && contentHits.length === 0 && !contentError));
+
+            if (noAnyHits) {
+              return <div className="empty-state">Inga träffar för ”{trimmed}”.</div>;
+            }
+
+            let snippetNavCursor = searchResults.length;
+
+            return (
+              <div className="sidebar-search-results">
+                {searchResults.length > 0 && (
+                  <ul className="tree-list">
+                    {searchResults.map((item, idx) => (
+                      <li key={`${item.type}:${item.path}`}>
+                        <div
+                          className={`tree-row search-result-row ${
+                            idx === selectedSearchIdx ? 'selected' : ''
+                          } ${item.type === 'file' && activeFilePath === item.path ? 'active' : ''}`}
+                          onContextMenu={(e) => {
+                            if (!enableContextMenu) return;
+                            e.preventDefault();
+                            if (item.type === 'dir') {
+                              const appearsEmpty =
+                                !dirs.some((d) => isPathInsideDir(d, item.path)) &&
+                                !files.some((f) => isPathInsideDir(f, item.path));
+                              setContextMenu({
+                                kind: 'dir',
+                                path: item.path,
+                                isEmpty: appearsEmpty,
+                                x: e.clientX,
+                                y: e.clientY,
+                              });
+                            } else {
+                              setContextMenu({
+                                kind: 'file',
+                                path: item.path,
+                                x: e.clientX,
+                                y: e.clientY,
+                              });
+                            }
+                          }}
                         >
-                          <ExternalLink size={13} strokeWidth={1.85} />
-                        </a>
+                          <button
+                            type="button"
+                            className="tree-row-main search-result-main"
+                            onClick={() => {
+                              if (item.type === 'file') {
+                                onOpenFile(item.path);
+                              } else {
+                                onExpandDir(item.path);
+                                setSearchQuery('');
+                              }
+                            }}
+                          >
+                            <span className="entry-name search-entry-name">
+                              {item.type === 'dir' && (
+                                <Folder size={13} strokeWidth={1.85} aria-hidden="true" />
+                              )}
+                              <span>{item.name}</span>
+                            </span>
+                            {item.parent && <span className="search-path">{item.parent}</span>}
+                          </button>
+                          {item.type === 'file' && (
+                            <div className="tree-row-actions">
+                              <a
+                                href={buildFileUrl(item.path)}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="row-icon-btn"
+                                title="Öppna i ny flik"
+                                aria-label={`Öppna ${item.name} i ny flik`}
+                              >
+                                <ExternalLink size={13} strokeWidth={1.85} />
+                              </a>
+                            </div>
+                          )}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+
+                {showContentSection && (
+                  <div className="content-search-section">
+                    <div className="content-search-heading">
+                      <span>I innehåll</span>
+                      {contentLoading && <span className="content-search-loading">Söker…</span>}
+                    </div>
+
+                    {contentError && <div className="error-inline">{contentError}</div>}
+
+                    {!contentLoading && !contentError && contentHits.length === 0 && (
+                      <div className="content-search-empty">Inga träffar i filinnehåll.</div>
+                    )}
+
+                    {contentHits.length > 0 && (
+                      <ul className="content-hit-list">
+                        {contentHits.map((hit) => {
+                          const parent = formatZoomSearchParent(hit.path, zoomedDir);
+                          const extraMatches = hit.totalMatches - hit.snippets.length;
+                          const firstLine = hit.snippets[0]?.line ?? 1;
+
+                          return (
+                            <li key={`content:${hit.path}`} className="content-hit-group">
+                              <div
+                                className={`tree-row content-hit-header ${
+                                  activeFilePath === hit.path ? 'active' : ''
+                                }`}
+                                onContextMenu={(e) => {
+                                  if (!enableContextMenu) return;
+                                  e.preventDefault();
+                                  setContextMenu({
+                                    kind: 'file',
+                                    path: hit.path,
+                                    x: e.clientX,
+                                    y: e.clientY,
+                                  });
+                                }}
+                              >
+                                <button
+                                  type="button"
+                                  className="tree-row-main search-result-main"
+                                  onClick={() =>
+                                    onOpenFile(hit.path, { line: firstLine, query: trimmed })
+                                  }
+                                  title={hit.path}
+                                >
+                                  <span className="entry-name">{hit.name}</span>
+                                  {parent && <span className="search-path">{parent}</span>}
+                                </button>
+                                <div className="tree-row-actions">
+                                  <a
+                                    href={buildFileUrl(hit.path)}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="row-icon-btn"
+                                    title="Öppna i ny flik"
+                                    aria-label={`Öppna ${hit.name} i ny flik`}
+                                  >
+                                    <ExternalLink size={13} strokeWidth={1.85} />
+                                  </a>
+                                </div>
+                              </div>
+
+                              <div className="content-hit-snippets">
+                                {hit.snippets.map((snippet, sIdx) => {
+                                  const navIdx = snippetNavCursor++;
+                                  const before = snippet.text.slice(0, snippet.matchStart);
+                                  const match = snippet.text.slice(
+                                    snippet.matchStart,
+                                    snippet.matchStart + snippet.matchLength,
+                                  );
+                                  const after = snippet.text.slice(
+                                    snippet.matchStart + snippet.matchLength,
+                                  );
+
+                                  return (
+                                    <button
+                                      key={`${hit.path}:${snippet.line}:${sIdx}`}
+                                      type="button"
+                                      className={`content-snippet-btn ${
+                                        navIdx === selectedSearchIdx ? 'selected' : ''
+                                      }`}
+                                      onClick={() =>
+                                        onOpenFile(hit.path, {
+                                          line: snippet.line,
+                                          query: trimmed,
+                                        })
+                                      }
+                                    >
+                                      <span className="content-snippet-line">{snippet.line}</span>
+                                      <span className="content-snippet-text">
+                                        {before}
+                                        <mark className="search-snippet-highlight">{match}</mark>
+                                        {after}
+                                      </span>
+                                    </button>
+                                  );
+                                })}
+                                {extraMatches > 0 && (
+                                  <div className="content-hit-more">
+                                    + {extraMatches} fler träffar
+                                  </div>
+                                )}
+                              </div>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+
+                    {contentTruncated && (
+                      <div className="content-search-truncated">
+                        Visar första 50 filerna — skriv mer för att smalna av
                       </div>
                     )}
                   </div>
-                </li>
-              ))}
-            </ul>
-          )
+                )}
+              </div>
+            );
+          })()
         ) : visibleTree.length === 0 ? (
           <div className="empty-state">
             {zoomedDir ? 'Tom mapp.' : 'Tom mapp. Skapa en ny fil för att börja skriva.'}

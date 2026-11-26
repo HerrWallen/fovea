@@ -209,6 +209,10 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     return fsService.listIndex(normalizedInboxDir);
   });
 
+  app.get<{ Querystring: { q?: string; dir?: string } }>('/api/search', async (request) => {
+    return fsService.searchContent(request.query.q ?? '', request.query.dir ?? '');
+  });
+
   app.get<{ Querystring: { path?: string } }>('/api/tree', async (request) => {
     return fsService.listDirectory(request.query.path ?? '');
   });

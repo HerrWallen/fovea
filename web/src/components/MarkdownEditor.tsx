@@ -9,6 +9,15 @@ import {
   externalReloadAnnotation,
   ReplaceContentOptions,
 } from '../editor/contentSync';
+import {
+  computeJumpToLineTransaction,
+  computeReplaceAllTransaction,
+  computeReplaceCurrentTransaction,
+  createDocSearchExtension,
+  docSearchField,
+  setDocSearchEffect,
+  wrapMatchIndex,
+} from '../editor/docSearch';
 import { createListHelpersExtension } from '../editor/listHelpers';
 import { createLivePreviewExtension } from '../editor/livePreview';
 import { createTableWidgetExtension } from '../editor/tableWidget';
@@ -21,6 +30,12 @@ import { computeDocumentStats, DocumentStats } from '../lib/editor-stats';
 import { applyFormatCommand, FormatCommand } from '../lib/markdown-format';
 import type { LineWidthMode } from '../lib/storage';
 
+export interface PendingJumpTarget {
+  line: number;
+  query?: string;
+  key: number;
+}
+
 export interface MarkdownEditorHandle {
   runFormat: (command: FormatCommand) => void;
   indentList: (direction: 'indent' | 'outdent') => void;
@@ -28,6 +43,19 @@ export interface MarkdownEditorHandle {
   focus: () => void;
   blur: () => void;
   replaceContentPreserveView: (nextContent: string, options?: ReplaceContentOptions) => void;
+  getSelectedSingleLineText: () => string | null;
+  setDocSearch: (
+    query: string,
+    activeIndex: number,
+    scrollToActive?: boolean,
+  ) => { total: number; activeIndex: number };
+  replaceDocSearchCurrent: (
+    query: string,
+    replacement: string,
+    activeIndex: number,
+  ) => { total: number; activeIndex: number };
+  replaceDocSearchAll: (query: string, replacement: string) => number;
+  jumpToLine: (line: number, query?: string) => void;
 }
 
 interface MarkdownEditorProps {
@@ -42,6 +70,9 @@ interface MarkdownEditorProps {
   typewriterMode: boolean;
   /** True on desktop / fine-pointer devices; false on mobile/touch-only to avoid interfering with soft keyboards. */
   desktopHelpers: boolean;
+  pendingJump?: PendingJumpTarget | null;
+  onJumpHandled?: () => void;
+  onDocSearchMatchesChange?: (total: number, activeIndex: number) => void;
   onChange: (nextContent: string) => void;
   onSave: () => void;
   onStatsChange?: (stats: DocumentStats) => void;
@@ -97,6 +128,9 @@ export function MarkdownEditor({
   focusMode,
   typewriterMode,
   desktopHelpers,
+  pendingJump,
+  onJumpHandled,
+  onDocSearchMatchesChange,
   onChange,
   onSave,
   onStatsChange,
@@ -116,6 +150,8 @@ export function MarkdownEditor({
   const onStatsChangeRef = useRef(onStatsChange);
   const onOpenWikiLinkRef = useRef(onOpenWikiLink);
   const onFocusChangeRef = useRef(onFocusChange);
+  const onJumpHandledRef = useRef(onJumpHandled);
+  const onDocSearchMatchesChangeRef = useRef(onDocSearchMatchesChange);
 
   filePathRef.current = filePath;
   onChangeRef.current = onChange;
@@ -123,6 +159,8 @@ export function MarkdownEditor({
   onStatsChangeRef.current = onStatsChange;
   onOpenWikiLinkRef.current = onOpenWikiLink;
   onFocusChangeRef.current = onFocusChange;
+  onJumpHandledRef.current = onJumpHandled;
+  onDocSearchMatchesChangeRef.current = onDocSearchMatchesChange;
 
   useEffect(() => {
     const container = containerRef.current;
@@ -172,6 +210,7 @@ export function MarkdownEditor({
           getFilePath: () => filePathRef.current,
           onOpenWikiLink: (target) => onOpenWikiLinkRef.current?.(target),
         }),
+        createDocSearchExtension(),
         desktopComp.of([
           createAutoPairsExtension(desktopHelpers),
           createWordHighlightExtension(desktopHelpers),
@@ -189,6 +228,12 @@ export function MarkdownEditor({
           }
           if (update.docChanged || update.selectionSet) {
             emitStats(update.state);
+          }
+          if (update.docChanged) {
+            const ds = update.state.field(docSearchField, false);
+            if (ds && ds.query) {
+              onDocSearchMatchesChangeRef.current?.(ds.matches.length, ds.activeIndex);
+            }
           }
           if (update.focusChanged) {
             onFocusChangeRef.current?.(update.view.hasFocus);
@@ -254,6 +299,54 @@ export function MarkdownEditor({
             v.scrollDOM.scrollLeft = prevScrollLeft;
           });
         },
+        getSelectedSingleLineText: () => {
+          const v = viewRef.current;
+          if (!v) return null;
+          const sel = v.state.selection.main;
+          if (sel.from === sel.to) return null;
+          const text = v.state.doc.sliceString(sel.from, sel.to);
+          if (!text || text.includes('\n')) return null;
+          return text;
+        },
+        setDocSearch: (query, activeIndex, scrollToActive = true) => {
+          const v = viewRef.current;
+          if (!v) return { total: 0, activeIndex: -1 };
+          v.dispatch({
+            effects: setDocSearchEffect.of({ query, activeIndex }),
+          });
+          const nextState = v.state.field(docSearchField);
+          const total = nextState.matches.length;
+          const nextIdx = total > 0 ? wrapMatchIndex(nextState.activeIndex, total) : -1;
+          if (scrollToActive && nextIdx >= 0) {
+            const match = nextState.matches[nextIdx];
+            v.dispatch({
+              selection: { anchor: match.from, head: match.to },
+              effects: EditorView.scrollIntoView(match.from, { y: 'center' }),
+            });
+          }
+          return { total, activeIndex: nextIdx };
+        },
+        replaceDocSearchCurrent: (query, replacement, activeIndex) => {
+          const v = viewRef.current;
+          if (!v) return { total: 0, activeIndex: -1 };
+          const plan = computeReplaceCurrentTransaction(v.state, query, replacement, activeIndex);
+          if (!plan) return { total: 0, activeIndex: -1 };
+          v.dispatch(plan.tr);
+          return { total: plan.nextTotal, activeIndex: plan.nextIndex };
+        },
+        replaceDocSearchAll: (query, replacement) => {
+          const v = viewRef.current;
+          if (!v) return 0;
+          const plan = computeReplaceAllTransaction(v.state, query, replacement);
+          if (!plan) return 0;
+          v.dispatch(plan.tr);
+          return plan.count;
+        },
+        jumpToLine: (line, query) => {
+          const v = viewRef.current;
+          if (!v) return;
+          v.dispatch(computeJumpToLineTransaction(v.state, line, query));
+        },
       };
     }
 
@@ -304,6 +397,19 @@ export function MarkdownEditor({
       ]),
     });
   }, [desktopHelpers]);
+
+  // Execute pending scroll-to-line jump after opening a content-search hit
+  useEffect(() => {
+    if (!pendingJump) return;
+    const view = viewRef.current;
+    if (!view) return;
+    const rafId = requestAnimationFrame(() => {
+      if (!view.dom.isConnected) return;
+      view.dispatch(computeJumpToLineTransaction(view.state, pendingJump.line, pendingJump.query));
+      onJumpHandledRef.current?.();
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [docVersion, pendingJump]);
 
   return (
     <div

@@ -88,7 +88,31 @@ export interface TrashRestoreResponse {
   renamed: boolean;
 }
 
+export interface SearchSnippet {
+  line: number;
+  column: number;
+  text: string;
+  matchStart: number;
+  matchLength: number;
+}
+
+export interface ContentSearchFileHit {
+  path: string;
+  name: string;
+  totalMatches: number;
+  snippets: SearchSnippet[];
+}
+
+export interface ContentSearchResponse {
+  query: string;
+  hits: ContentSearchFileHit[];
+  truncated: boolean;
+}
+
 const TRASH_DIR_NAME = '.trash';
+const MAX_SEARCH_FILE_BYTES = 2 * 1024 * 1024;
+const MAX_SEARCH_FILE_HITS = 50;
+const SEARCH_CONCURRENCY = 12;
 
 /**
  * Validates a relative POSIX directory path (may be empty for root).
@@ -1208,5 +1232,172 @@ export class FsService {
       name: restoredFileName,
       renamed,
     };
+  }
+
+  private buildSearchSnippet(
+    lineText: string,
+    matchIndex: number,
+    matchLength: number,
+  ): Omit<SearchSnippet, 'line' | 'column'> {
+    const maxLen = 96;
+    const contextBefore = 32;
+
+    let winStart = Math.max(0, matchIndex - contextBefore);
+    if (winStart === 0) {
+      while (winStart < matchIndex && /\s/.test(lineText[winStart])) {
+        winStart += 1;
+      }
+    }
+    let winEnd = Math.min(lineText.length, winStart + maxLen);
+    if (winEnd - winStart < maxLen && winStart > 0) {
+      winStart = Math.max(0, winEnd - maxLen);
+    }
+
+    const prefix = winStart > 0 ? '…' : '';
+    const suffix = winEnd < lineText.length ? '…' : '';
+    const slice = lineText.slice(winStart, winEnd);
+
+    return {
+      text: `${prefix}${slice}${suffix}`,
+      matchStart: prefix.length + (matchIndex - winStart),
+      matchLength,
+    };
+  }
+
+  /**
+   * Index-free case-insensitive content search across visible .md files.
+   * Skips hidden entries ("."), symlinks outside rootRealPath, non-.md files, and files > 2 MiB.
+   */
+  async searchContent(rawQuery: string, rawDir = ''): Promise<ContentSearchResponse> {
+    const query = rawQuery.trim();
+    if (query.length < 2) {
+      return { query, hits: [], truncated: false };
+    }
+
+    const dirSegments = this.parseRelativePath(rawDir, true);
+    const { realPath: startRealDir } = await this.resolveExistingPath(dirSegments);
+    const startStat = await fs.stat(startRealDir);
+    if (!startStat.isDirectory()) {
+      throw new HttpError(400, 'not_a_directory', 'Angiven sökmapp är inte en mapp.');
+    }
+
+    const candidates: Array<{ relPath: string; name: string; realPath: string }> = [];
+    const visitedDirs = new Set<string>([startRealDir]);
+
+    const collect = async (dirReal: string, relSegments: string[]): Promise<void> => {
+      let entries;
+      try {
+        entries = await fs.readdir(dirReal, { withFileTypes: true });
+      } catch {
+        return;
+      }
+
+      for (const entry of entries) {
+        if (entry.name.startsWith('.')) continue;
+
+        const abs = path.join(dirReal, entry.name);
+        let real: string;
+        try {
+          real = await fs.realpath(abs);
+        } catch {
+          continue;
+        }
+        if (!isWithinRoot(this.rootRealPath, real)) continue;
+
+        let stat;
+        try {
+          stat = await fs.stat(real);
+        } catch {
+          continue;
+        }
+
+        const nextSegments = [...relSegments, entry.name];
+        if (stat.isDirectory()) {
+          if (visitedDirs.has(real)) continue;
+          visitedDirs.add(real);
+          await collect(real, nextSegments);
+        } else if (
+          stat.isFile() &&
+          isMarkdownFile(entry.name) &&
+          stat.size <= MAX_SEARCH_FILE_BYTES
+        ) {
+          candidates.push({
+            relPath: nextSegments.join('/'),
+            name: entry.name,
+            realPath: real,
+          });
+        }
+      }
+    };
+
+    await collect(startRealDir, dirSegments);
+    candidates.sort((a, b) =>
+      a.relPath.localeCompare(b.relPath, 'sv', { numeric: true, sensitivity: 'base' }),
+    );
+
+    const lowerQuery = query.toLowerCase();
+    const hits: ContentSearchFileHit[] = [];
+    let truncated = false;
+
+    const scanFile = async (candidate: {
+      relPath: string;
+      name: string;
+      realPath: string;
+    }): Promise<ContentSearchFileHit | null> => {
+      let text: string;
+      try {
+        text = await fs.readFile(candidate.realPath, 'utf8');
+      } catch {
+        return null;
+      }
+      if (!text.toLowerCase().includes(lowerQuery)) {
+        return null;
+      }
+
+      const lines = text.split(/\r?\n/);
+      const snippets: SearchSnippet[] = [];
+      let totalMatches = 0;
+
+      for (let i = 0; i < lines.length; i++) {
+        const lineText = lines[i];
+        const lowerLine = lineText.toLowerCase();
+        const idx = lowerLine.indexOf(lowerQuery);
+        if (idx === -1) continue;
+
+        totalMatches += 1;
+        if (snippets.length < 2) {
+          const snip = this.buildSearchSnippet(lineText, idx, query.length);
+          snippets.push({
+            line: i + 1,
+            column: idx + 1,
+            ...snip,
+          });
+        }
+      }
+
+      if (totalMatches === 0) return null;
+      return {
+        path: candidate.relPath,
+        name: candidate.name,
+        totalMatches,
+        snippets,
+      };
+    };
+
+    for (let i = 0; i < candidates.length; i += SEARCH_CONCURRENCY) {
+      const batch = candidates.slice(i, i + SEARCH_CONCURRENCY);
+      const batchResults = await Promise.all(batch.map((c) => scanFile(c)));
+      for (const hit of batchResults) {
+        if (!hit) continue;
+        if (hits.length >= MAX_SEARCH_FILE_HITS) {
+          truncated = true;
+          break;
+        }
+        hits.push(hit);
+      }
+      if (truncated) break;
+    }
+
+    return { query, hits, truncated };
   }
 }

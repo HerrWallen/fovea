@@ -58,6 +58,27 @@ export interface TrashRestoreResponse {
   renamed: boolean;
 }
 
+export interface SearchSnippet {
+  line: number;
+  column: number;
+  text: string;
+  matchStart: number;
+  matchLength: number;
+}
+
+export interface ContentSearchFileHit {
+  path: string;
+  name: string;
+  totalMatches: number;
+  snippets: SearchSnippet[];
+}
+
+export interface ContentSearchResponse {
+  query: string;
+  hits: ContentSearchFileHit[];
+  truncated: boolean;
+}
+
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
@@ -155,6 +176,21 @@ export function restoreTrashFile(trashPath: string): Promise<TrashRestoreRespons
   return requestJson<TrashRestoreResponse>('/api/trash/restore', {
     method: 'POST',
     body: JSON.stringify({ trashPath }),
+  });
+}
+
+export function searchContent(
+  query: string,
+  dir?: string,
+  signal?: AbortSignal,
+): Promise<ContentSearchResponse> {
+  const params = new URLSearchParams();
+  params.set('q', query);
+  if (dir) {
+    params.set('dir', dir);
+  }
+  return requestJson<ContentSearchResponse>(`/api/search?${params.toString()}`, {
+    signal,
   });
 }
 

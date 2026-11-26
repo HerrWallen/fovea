@@ -20,10 +20,15 @@ import {
 } from './api';
 import { DesktopSidebar } from './components/DesktopSidebar';
 import { ConflictCompareView } from './components/ConflictCompareView';
+import { DocumentSearchBar } from './components/DocumentSearchBar';
 import { EditorToolbar } from './components/EditorToolbar';
 import { FolderPickerModal } from './components/FolderPickerModal';
 import { LoginForm } from './components/LoginForm';
-import { MarkdownEditor, MarkdownEditorHandle } from './components/MarkdownEditor';
+import {
+  MarkdownEditor,
+  MarkdownEditorHandle,
+  PendingJumpTarget,
+} from './components/MarkdownEditor';
 import { MobileFormatBar } from './components/MobileFormatBar';
 import { MobileFileBrowser, MobileStartScreen } from './components/MobileViews';
 import { RenameModal } from './components/RenameModal';
@@ -189,6 +194,16 @@ export function App() {
   const [saveQueue, setSaveQueue] = useState<SaveQueueItem[]>(() => loadSaveQueue());
   const [queueStorageWarning, setQueueStorageWarning] = useState<string | null>(null);
 
+  // Desktop document search & replace (Cmd/Ctrl+F) + jump-to-line from content search
+  const [docSearchOpen, setDocSearchOpen] = useState(false);
+  const [docSearchQuery, setDocSearchQuery] = useState('');
+  const [docSearchReplacement, setDocSearchReplacement] = useState('');
+  const [docSearchShowReplace, setDocSearchShowReplace] = useState(false);
+  const [docSearchActiveIndex, setDocSearchActiveIndex] = useState(-1);
+  const [docSearchTotalMatches, setDocSearchTotalMatches] = useState(0);
+  const [docSearchFocusTrigger, setDocSearchFocusTrigger] = useState(0);
+  const [pendingJump, setPendingJump] = useState<PendingJumpTarget | null>(null);
+
   // Subtle notice (with optional action button such as Undo)
   const [toast, setToast] = useState<{
     message: string;
@@ -237,12 +252,16 @@ export function App() {
   const filesRef = useRef<string[]>(files);
   const compareSessionRef = useRef<CompareSession | null>(compareSession);
   const saveQueueRef = useRef<SaveQueueItem[]>(saveQueue);
+  const docSearchOpenRef = useRef<boolean>(docSearchOpen);
+  const docSearchQueryRef = useRef<string>(docSearchQuery);
   docRef.current = doc;
   isDirtyRef.current = isDirty;
   savingRef.current = saving;
   filesRef.current = files;
   compareSessionRef.current = compareSession;
   saveQueueRef.current = saveQueue;
+  docSearchOpenRef.current = docSearchOpen;
+  docSearchQueryRef.current = docSearchQuery;
 
   const tree = useMemo(() => buildFileTree(dirs, files), [dirs, files]);
 
@@ -296,7 +315,16 @@ export function App() {
     if (viewport !== 'desktop' && compareSession) {
       setCompareSession(null);
     }
-  }, [viewport, compareSession]);
+    if ((viewport !== 'desktop' || !finePointer) && docSearchOpen) {
+      setDocSearchOpen(false);
+    }
+  }, [viewport, finePointer, compareSession, docSearchOpen]);
+
+  useEffect(() => {
+    setDocSearchOpen(false);
+    setDocSearchTotalMatches(0);
+    setDocSearchActiveIndex(-1);
+  }, [doc?.docVersion, doc === null]);
 
   useEffect(() => {
     if (!focusMode) return;
@@ -306,6 +334,7 @@ export function App() {
     }
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (docSearchOpenRef.current) return;
         e.preventDefault();
         setFocusMode(false);
       }
@@ -644,8 +673,18 @@ export function App() {
   }, [handleSave]);
 
   const openFile = useCallback(
-    async (filePath: string, options: { updateHistory?: boolean } = {}) => {
-      const { updateHistory = true } = options;
+    async (
+      filePath: string,
+      options: { updateHistory?: boolean; target?: { line: number; query: string } } = {},
+    ) => {
+      const { updateHistory = true, target } = options;
+
+      if (docRef.current && !docRef.current.isDraft && docRef.current.path === filePath && target) {
+        setCompareSession(null);
+        setPendingJump({ line: target.line, query: target.query, key: Date.now() + Math.random() });
+        setMobileScreen('editor');
+        return;
+      }
 
       if (docRef.current && docRef.current.path !== filePath) {
         const savedOk = await ensureCurrentSaved();
@@ -655,6 +694,9 @@ export function App() {
       setEditorError(null);
       setConflictActive(false);
       setCompareSession(null);
+      setDocSearchOpen(false);
+      setDocSearchTotalMatches(0);
+      setDocSearchActiveIndex(-1);
       setMissingOnDisk(false);
       setShowSaveAs(false);
       setMenuOpen(false);
@@ -673,6 +715,11 @@ export function App() {
           ...nextDoc,
           docVersion: (prev?.docVersion ?? 0) + 1,
         }));
+        setPendingJump(
+          target
+            ? { line: target.line, query: target.query, key: Date.now() + Math.random() }
+            : null,
+        );
         setConflictActive(blockedReason === 'conflict');
         setMissingOnDisk(blockedReason === 'missing');
         setRecentFiles((prev) => pushRecentFile(prev, nextDoc.path));
@@ -1477,7 +1524,7 @@ export function App() {
     };
   }, [doc?.path, doc?.isDraft, authState, checkExternalChanges]);
 
-  // Global keyboard shortcuts: Cmd/Ctrl+S, Cmd/Ctrl+B (toggle panel), Cmd/Ctrl+K (quick search)
+  // Global keyboard shortcuts: Cmd/Ctrl+S, Cmd/Ctrl+B (toggle panel), Cmd/Ctrl+K (quick search), Cmd/Ctrl+F & Cmd+Alt+F/Ctrl+H (document search)
   useEffect(() => {
     if (authState !== 'authenticated') return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1506,11 +1553,51 @@ export function App() {
           searchInputRef.current?.focus();
           searchInputRef.current?.select();
         }, 30);
+      } else if (
+        viewport === 'desktop' &&
+        finePointer &&
+        docRef.current &&
+        !compareSessionRef.current
+      ) {
+        const isOpenReplaceCombo =
+          (e.metaKey && e.altKey && key === 'f') ||
+          (e.ctrlKey && !e.metaKey && !e.altKey && key === 'h');
+        const isOpenFindCombo = mod && !e.altKey && !e.shiftKey && key === 'f';
+
+        if (isOpenFindCombo || isOpenReplaceCombo) {
+          e.preventDefault();
+          const selectedText = editorHandleRef.current?.getSelectedSingleLineText() ?? null;
+          const nextQuery = selectedText ?? docSearchQueryRef.current;
+          setDocSearchOpen(true);
+          if (isOpenReplaceCombo) {
+            setDocSearchShowReplace(true);
+          }
+          if (selectedText !== null) {
+            setDocSearchQuery(selectedText);
+          }
+          setDocSearchFocusTrigger((n) => n + 1);
+          if (nextQuery) {
+            const res = editorHandleRef.current?.setDocSearch(nextQuery, 0, true);
+            if (res) {
+              setDocSearchTotalMatches(res.total);
+              setDocSearchActiveIndex(res.activeIndex);
+            }
+          }
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [authState, handleSave, missingOnDisk, showReloginModal, viewport, toggleSidebar, refreshIndex]);
+  }, [
+    authState,
+    handleSave,
+    missingOnDisk,
+    showReloginModal,
+    viewport,
+    finePointer,
+    toggleSidebar,
+    refreshIndex,
+  ]);
 
   // Debounced autosave controller + flush on tab switch / window blur
   useEffect(() => {
@@ -2167,13 +2254,14 @@ export function App() {
       expandedDirs={expandedDirs}
       zoomedDir={viewport === 'desktop' ? zoomedDir : null}
       enableContextMenu={viewport === 'desktop' && finePointer}
+      enableContentSearch={viewport === 'desktop'}
       searchInputRef={searchInputRef}
       loading={indexLoading}
       error={indexError}
       onToggleDir={toggleDir}
       onExpandDir={expandDir}
       onZoomDir={handleZoomDir}
-      onOpenFile={(p) => void openFile(p)}
+      onOpenFile={(p, target) => void openFile(p, { target })}
       onCreateFile={handleCreateFile}
       onCreateFolder={handleCreateFolder}
       onTrashFile={viewport === 'desktop' ? (p) => void handleTrashFile(p) : undefined}
@@ -2519,6 +2607,71 @@ export function App() {
 
                   {editorError && <div className="error-inline">{editorError}</div>}
 
+                  {docSearchOpen &&
+                    viewport === 'desktop' &&
+                    finePointer &&
+                    !(compareSession && viewport === 'desktop') && (
+                      <DocumentSearchBar
+                        query={docSearchQuery}
+                        replacement={docSearchReplacement}
+                        showReplace={docSearchShowReplace}
+                        activeIndex={docSearchActiveIndex}
+                        totalMatches={docSearchTotalMatches}
+                        focusTrigger={docSearchFocusTrigger}
+                        onQueryChange={(nextQuery) => {
+                          setDocSearchQuery(nextQuery);
+                          const res = editorHandleRef.current?.setDocSearch(nextQuery, 0, true);
+                          setDocSearchTotalMatches(res?.total ?? 0);
+                          setDocSearchActiveIndex(res?.activeIndex ?? -1);
+                        }}
+                        onReplacementChange={setDocSearchReplacement}
+                        onToggleReplace={() => setDocSearchShowReplace((v) => !v)}
+                        onStepMatch={(delta) => {
+                          if (docSearchTotalMatches <= 0) return;
+                          const nextIdx =
+                            (docSearchActiveIndex + delta + docSearchTotalMatches) %
+                            docSearchTotalMatches;
+                          const res = editorHandleRef.current?.setDocSearch(
+                            docSearchQuery,
+                            nextIdx,
+                            true,
+                          );
+                          if (res) {
+                            setDocSearchTotalMatches(res.total);
+                            setDocSearchActiveIndex(res.activeIndex);
+                          }
+                        }}
+                        onReplaceCurrent={() => {
+                          const res = editorHandleRef.current?.replaceDocSearchCurrent(
+                            docSearchQuery,
+                            docSearchReplacement,
+                            docSearchActiveIndex,
+                          );
+                          if (res) {
+                            setDocSearchTotalMatches(res.total);
+                            setDocSearchActiveIndex(res.activeIndex);
+                          }
+                        }}
+                        onReplaceAll={() => {
+                          const count =
+                            editorHandleRef.current?.replaceDocSearchAll(
+                              docSearchQuery,
+                              docSearchReplacement,
+                            ) ?? 0;
+                          setDocSearchTotalMatches(0);
+                          setDocSearchActiveIndex(-1);
+                          if (count > 0) {
+                            showToast(`Ersatte ${count} ${count === 1 ? 'träff' : 'träffar'}`);
+                          }
+                        }}
+                        onClose={() => {
+                          setDocSearchOpen(false);
+                          editorHandleRef.current?.setDocSearch('', -1, false);
+                          editorHandleRef.current?.focus();
+                        }}
+                      />
+                    )}
+
                   {compareSession && viewport === 'desktop' && compareSession.filePath === doc.path && (
                     <ConflictCompareView
                       fileName={doc.name}
@@ -2548,6 +2701,14 @@ export function App() {
                       focusMode={focusMode}
                       typewriterMode={typewriterMode}
                       desktopHelpers={desktopHelpers}
+                      pendingJump={pendingJump}
+                      onJumpHandled={() => setPendingJump(null)}
+                      onDocSearchMatchesChange={(total, activeIdx) => {
+                        if (docSearchOpenRef.current) {
+                          setDocSearchTotalMatches(total);
+                          setDocSearchActiveIndex(activeIdx);
+                        }
+                      }}
                       onChange={handleEditorChange}
                       onSave={() => {
                         if (!missingOnDisk && !showReloginModal && !compareSession) {
