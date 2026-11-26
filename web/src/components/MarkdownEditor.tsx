@@ -170,7 +170,7 @@ export function MarkdownEditor({
           createAutoPairsExtension(desktopHelpers),
           createWordHighlightExtension(desktopHelpers),
           createListHelpersExtension(desktopHelpers),
-          createTableWidgetExtension(desktopHelpers),
+          createTableWidgetExtension(desktopHelpers, (target) => onOpenWikiLinkRef.current?.(target)),
         ]),
         focusComp.of(createFocusParagraphExtension(focusMode)),
         typewriterComp.of(createTypewriterExtension(typewriterMode)),
@@ -274,7 +274,7 @@ export function MarkdownEditor({
         createAutoPairsExtension(desktopHelpers),
         createWordHighlightExtension(desktopHelpers),
         createListHelpersExtension(desktopHelpers),
-        createTableWidgetExtension(desktopHelpers),
+        createTableWidgetExtension(desktopHelpers, (target) => onOpenWikiLinkRef.current?.(target)),
       ]),
     });
   }, [desktopHelpers]);

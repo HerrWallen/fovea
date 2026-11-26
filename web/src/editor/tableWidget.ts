@@ -12,6 +12,7 @@ import {
   serializeGfmTable,
   updateTableCell,
 } from '../lib/gfm-table';
+import { CellInlineNode, parseCellInlineMarkdown } from '../lib/table-cell-markdown';
 
 interface PendingCellFocus {
   tableStartLine: number;
@@ -71,7 +72,8 @@ function dispatchTableUpdate(
     changes: { from: range.from, to: range.to, insert: serialized },
   });
 
-  if (nextFocus) {
+  if (nextFocus && pendingFocusMap.has(view)) {
+    pendingFocusMap.delete(view);
     requestAnimationFrame(() => focusCellInDom(view, nextFocus));
   }
 }
@@ -90,10 +92,90 @@ function focusCellInDom(view: EditorView, target: PendingCellFocus): void {
   sel?.addRange(range);
 }
 
+function renderCellInlineNodes(nodes: CellInlineNode[]): DocumentFragment {
+  const frag = document.createDocumentFragment();
+  for (const node of nodes) {
+    switch (node.type) {
+      case 'text':
+        frag.appendChild(document.createTextNode(node.text));
+        break;
+      case 'code': {
+        const code = document.createElement('code');
+        code.className = 'cm-md-inline-code';
+        code.textContent = node.text;
+        frag.appendChild(code);
+        break;
+      }
+      case 'bold': {
+        const strong = document.createElement('strong');
+        strong.className = 'cm-md-bold';
+        strong.appendChild(renderCellInlineNodes(node.children));
+        frag.appendChild(strong);
+        break;
+      }
+      case 'italic': {
+        const em = document.createElement('em');
+        em.className = 'cm-md-italic';
+        em.appendChild(renderCellInlineNodes(node.children));
+        frag.appendChild(em);
+        break;
+      }
+      case 'strike': {
+        const del = document.createElement('del');
+        del.className = 'cm-md-strike';
+        del.appendChild(renderCellInlineNodes(node.children));
+        frag.appendChild(del);
+        break;
+      }
+      case 'underline': {
+        const span = document.createElement('span');
+        span.className = 'cm-md-underline';
+        span.appendChild(renderCellInlineNodes(node.children));
+        frag.appendChild(span);
+        break;
+      }
+      case 'link': {
+        if (node.external) {
+          const a = document.createElement('a');
+          a.className = 'cm-md-link';
+          a.href = node.href;
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+          a.tabIndex = -1;
+          a.title = node.title ? `${node.title} (${node.href})` : `${node.href} (öppnas i ny flik)`;
+          a.appendChild(renderCellInlineNodes(node.children));
+          frag.appendChild(a);
+        } else {
+          const span = document.createElement('span');
+          span.className = 'cm-md-link';
+          if (node.title) span.title = node.title;
+          span.appendChild(renderCellInlineNodes(node.children));
+          frag.appendChild(span);
+        }
+        break;
+      }
+      case 'wikilink': {
+        const span = document.createElement('span');
+        span.className = 'cm-md-wikilink';
+        span.dataset.wikilinkTarget = node.target;
+        span.title = `Öppna "${node.target}"`;
+        span.textContent = node.display;
+        frag.appendChild(span);
+        break;
+      }
+      case 'lineBreak':
+        frag.appendChild(document.createElement('br'));
+        break;
+    }
+  }
+  return frag;
+}
+
 class GfmTableWidget extends WidgetType {
   constructor(
     private readonly table: ParsedGfmTable,
     private readonly isDesktop: boolean,
+    private readonly onOpenWikiLink?: (target: string) => void,
   ) {
     super();
   }
@@ -130,6 +212,20 @@ class GfmTableWidget extends WidgetType {
       return found ?? this.table;
     };
 
+    let activeCellReader: (() => { rowIdx: number; colIdx: number; value: string }) | null = null;
+
+    const getLatestTableWithPendingEdit = (): ParsedGfmTable => {
+      const latest = getLatestTable();
+      if (!activeCellReader) return latest;
+      const pending = activeCellReader();
+      const currentVal =
+        pending.rowIdx === -1
+          ? (latest.headers[pending.colIdx] ?? '')
+          : (latest.rows[pending.rowIdx]?.[pending.colIdx] ?? '');
+      if (pending.value === currentVal) return latest;
+      return updateTableCell(latest, pending.rowIdx, pending.colIdx, pending.value);
+    };
+
     const createCellEditor = (
       rowIdx: number,
       colIdx: number,
@@ -138,28 +234,138 @@ class GfmTableWidget extends WidgetType {
     ): HTMLElement => {
       const cell = document.createElement('div');
       cell.className = isHeader ? 'cm-table-cell cm-table-cell-head' : 'cm-table-cell';
-      cell.contentEditable = 'true';
+      cell.tabIndex = 0;
+      cell.contentEditable = 'false';
       cell.spellcheck = true;
-      cell.textContent = initialValue;
       cell.dataset.cellRow = String(rowIdx);
       cell.dataset.cellCol = String(colIdx);
       cell.style.textAlign = alignToCss(this.table.alignments[colIdx] ?? 'none');
 
-      const commitIfChanged = (nextFocus?: PendingCellFocus) => {
+      let isEditing = false;
+      let isCommittingReplace = false;
+
+      const renderDisplay = (markdownValue: string) => {
+        const nodes = parseCellInlineMarkdown(markdownValue);
+        cell.replaceChildren(renderCellInlineNodes(nodes));
+      };
+
+      const readEditedValue = (): string =>
+        (cell.textContent ?? '').replace(/\r?\n/g, ' ').trim();
+
+      const cellReader = () => ({ rowIdx, colIdx, value: readEditedValue() });
+
+      const enterEditMode = () => {
+        if (isEditing) return;
+        isEditing = true;
         const latest = getLatestTable();
-        const currentVal =
-          rowIdx === -1 ? latest.headers[colIdx] ?? '' : latest.rows[rowIdx]?.[colIdx] ?? '';
-        const newVal = (cell.textContent ?? '').replace(/\r?\n/g, ' ').trim();
-        if (newVal !== currentVal) {
-          const updated = updateTableCell(latest, rowIdx, colIdx, newVal);
+        const rawValue =
+          rowIdx === -1
+            ? (latest.headers[colIdx] ?? initialValue)
+            : (latest.rows[rowIdx]?.[colIdx] ?? initialValue);
+        cell.contentEditable = 'true';
+        cell.classList.add('is-editing');
+        cell.textContent = rawValue;
+        activeCellReader = cellReader;
+      };
+
+      const exitEditMode = (markdownValue: string) => {
+        if (!isEditing) return;
+        isEditing = false;
+        if (activeCellReader === cellReader) {
+          activeCellReader = null;
+        }
+        cell.contentEditable = 'false';
+        cell.classList.remove('is-editing');
+        renderDisplay(markdownValue);
+      };
+
+      const runReplaceDispatch = (
+        latest: ParsedGfmTable,
+        updated: ParsedGfmTable,
+        nextFocus?: PendingCellFocus,
+      ) => {
+        isCommittingReplace = true;
+        if (activeCellReader === cellReader) activeCellReader = null;
+        try {
           dispatchTableUpdate(view, latest, updated, nextFocus);
-        } else if (nextFocus) {
-          focusCellInDom(view, nextFocus);
+        } finally {
+          isCommittingReplace = false;
         }
       };
 
+      renderDisplay(initialValue);
+
+      const commitIfChanged = (nextFocus?: PendingCellFocus): string => {
+        const latest = getLatestTable();
+        const currentVal =
+          rowIdx === -1 ? (latest.headers[colIdx] ?? '') : (latest.rows[rowIdx]?.[colIdx] ?? '');
+        const newVal = readEditedValue();
+        if (newVal !== currentVal) {
+          const updated = updateTableCell(latest, rowIdx, colIdx, newVal);
+          runReplaceDispatch(latest, updated, nextFocus);
+        } else if (nextFocus) {
+          focusCellInDom(view, nextFocus);
+        }
+        return newVal;
+      };
+
+      cell.addEventListener('mousedown', (e) => {
+        if (isEditing) return;
+        const target = e.target as HTMLElement | null;
+        if (target?.closest('a.cm-md-link, .cm-md-wikilink') && !e.altKey) {
+          // Keep rendered mode while clicking links so native navigation / wikilink click works
+          e.preventDefault();
+          return;
+        }
+        enterEditMode();
+      });
+
+      cell.addEventListener('click', (e) => {
+        if (isEditing) return;
+        const target = e.target as HTMLElement | null;
+        const wikiEl = target?.closest<HTMLElement>('.cm-md-wikilink');
+        if (wikiEl && this.onOpenWikiLink && !e.altKey) {
+          e.preventDefault();
+          e.stopPropagation();
+          const wikiTarget = wikiEl.dataset.wikilinkTarget;
+          if (wikiTarget) this.onOpenWikiLink(wikiTarget);
+          return;
+        }
+        if (target?.closest('a.cm-md-link') && !e.altKey) {
+          return;
+        }
+        enterEditMode();
+        cell.focus();
+      });
+
+      cell.addEventListener('focus', () => {
+        enterEditMode();
+      });
+
       cell.addEventListener('blur', () => {
-        commitIfChanged();
+        if (!isEditing || isCommittingReplace || !cell.isConnected) return;
+        const committed = commitIfChanged();
+        if (cell.isConnected) {
+          exitEditMode(committed);
+        }
+      });
+
+      cell.addEventListener('paste', (e) => {
+        if (!isEditing) return;
+        const plain = e.clipboardData?.getData('text/plain');
+        if (plain === undefined) return;
+        e.preventDefault();
+        const sanitized = plain.replace(/\r?\n/g, ' ');
+        const sel = window.getSelection();
+        if (!sel || sel.rangeCount === 0) return;
+        const range = sel.getRangeAt(0);
+        range.deleteContents();
+        const textNode = document.createTextNode(sanitized);
+        range.insertNode(textNode);
+        range.setStartAfter(textNode);
+        range.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(range);
       });
 
       cell.addEventListener('keydown', (e) => {
@@ -181,7 +387,10 @@ class GfmTableWidget extends WidgetType {
         if (!this.isDesktop) {
           if (e.key === 'Enter') {
             e.preventDefault();
-            commitIfChanged();
+            const committed = commitIfChanged();
+            if (cell.isConnected) {
+              exitEditMode(committed);
+            }
             cell.blur();
           }
           return;
@@ -213,10 +422,10 @@ class GfmTableWidget extends WidgetType {
 
           if (nextRow >= totalRows) {
             // Tab past last cell adds a new row and focuses its first cell
-            const newVal = (cell.textContent ?? '').replace(/\r?\n/g, ' ').trim();
+            const newVal = readEditedValue();
             const withCell = updateTableCell(latest, rowIdx, colIdx, newVal);
             const withRow = addTableRow(withCell);
-            dispatchTableUpdate(view, latest, withRow, {
+            runReplaceDispatch(latest, withRow, {
               tableStartLine: latest.startLine,
               row: totalRows,
               col: 0,
@@ -240,10 +449,10 @@ class GfmTableWidget extends WidgetType {
           const nextRow = rowIdx + 1;
 
           if (nextRow >= latest.rows.length) {
-            const newVal = (cell.textContent ?? '').replace(/\r?\n/g, ' ').trim();
+            const newVal = readEditedValue();
             const withCell = updateTableCell(latest, rowIdx, colIdx, newVal);
             const withRow = addTableRow(withCell);
-            dispatchTableUpdate(view, latest, withRow, {
+            runReplaceDispatch(latest, withRow, {
               tableStartLine: latest.startLine,
               row: latest.rows.length,
               col: colIdx,
@@ -260,7 +469,11 @@ class GfmTableWidget extends WidgetType {
 
         if (e.key === 'Escape') {
           e.preventDefault();
-          commitIfChanged();
+          e.stopPropagation();
+          const committed = commitIfChanged();
+          if (cell.isConnected) {
+            exitEditMode(committed);
+          }
           cell.blur();
           view.focus();
         }
@@ -309,7 +522,9 @@ class GfmTableWidget extends WidgetType {
         delRowBtn.addEventListener('mousedown', (e) => {
           e.preventDefault();
           e.stopPropagation();
-          const latest = getLatestTable();
+          const pendingRow = activeCellReader?.().rowIdx;
+          const latest = pendingRow === r ? getLatestTable() : getLatestTableWithPendingEdit();
+          activeCellReader = null;
           const updated = removeTableRow(latest, r);
           dispatchTableUpdate(view, latest, updated);
         });
@@ -336,7 +551,8 @@ class GfmTableWidget extends WidgetType {
       addRowBtn.addEventListener('mousedown', (e) => {
         e.preventDefault();
         e.stopPropagation();
-        const latest = getLatestTable();
+        const latest = getLatestTableWithPendingEdit();
+        activeCellReader = null;
         const updated = addTableRow(latest);
         dispatchTableUpdate(view, latest, updated, {
           tableStartLine: latest.startLine,
@@ -353,7 +569,8 @@ class GfmTableWidget extends WidgetType {
       addColBtn.addEventListener('mousedown', (e) => {
         e.preventDefault();
         e.stopPropagation();
-        const latest = getLatestTable();
+        const latest = getLatestTableWithPendingEdit();
+        activeCellReader = null;
         const updated = addTableColumn(latest);
         dispatchTableUpdate(view, latest, updated, {
           tableStartLine: latest.startLine,
@@ -371,8 +588,9 @@ class GfmTableWidget extends WidgetType {
       remColBtn.addEventListener('mousedown', (e) => {
         e.preventDefault();
         e.stopPropagation();
-        const latest = getLatestTable();
+        const latest = getLatestTableWithPendingEdit();
         if (latest.headers.length <= 1) return;
+        activeCellReader = null;
         const updated = removeTableColumn(latest, latest.headers.length - 1);
         dispatchTableUpdate(view, latest, updated);
       });
@@ -398,7 +616,11 @@ class GfmTableWidget extends WidgetType {
   }
 }
 
-function buildTableDecorations(state: EditorState, isDesktop: boolean): DecorationSet {
+function buildTableDecorations(
+  state: EditorState,
+  isDesktop: boolean,
+  onOpenWikiLink?: (target: string) => void,
+): DecorationSet {
   const lines = state.doc.toString().split('\n');
   const tables = findGfmTables(lines);
   if (tables.length === 0) return Decoration.none;
@@ -409,7 +631,7 @@ function buildTableDecorations(state: EditorState, isDesktop: boolean): Decorati
     if (!range || range.to <= range.from) continue;
     decos.push(
       Decoration.replace({
-        widget: new GfmTableWidget(table, isDesktop),
+        widget: new GfmTableWidget(table, isDesktop, onOpenWikiLink),
         block: true,
       }).range(range.from, range.to),
     );
@@ -418,14 +640,17 @@ function buildTableDecorations(state: EditorState, isDesktop: boolean): Decorati
   return Decoration.set(decos, true);
 }
 
-export function createTableWidgetExtension(isDesktop: boolean): Extension {
+export function createTableWidgetExtension(
+  isDesktop: boolean,
+  onOpenWikiLink?: (target: string) => void,
+): Extension {
   return StateField.define<DecorationSet>({
     create(state) {
-      return buildTableDecorations(state, isDesktop);
+      return buildTableDecorations(state, isDesktop, onOpenWikiLink);
     },
     update(value, tr) {
       if (tr.docChanged) {
-        return buildTableDecorations(tr.state, isDesktop);
+        return buildTableDecorations(tr.state, isDesktop, onOpenWikiLink);
       }
       return value;
     },

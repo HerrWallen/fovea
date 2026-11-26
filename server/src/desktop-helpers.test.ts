@@ -20,6 +20,7 @@ import {
   serializeGfmTable,
   updateTableCell,
 } from '../../web/src/lib/gfm-table.js';
+import { parseCellInlineMarkdown } from '../../web/src/lib/table-cell-markdown.js';
 import {
   detectIndentUnit,
   indentListItem,
@@ -277,5 +278,149 @@ describe('GFM-tabellparser och serialisering', () => {
     const withoutLastCol = removeTableColumn(withCol, 3);
     expect(withoutLastCol.alignments).toEqual(['left', 'center', 'right']);
     expect(serializeGfmTable(withoutLastCol)).toBe(serializeGfmTable(edited));
+  });
+});
+
+describe('Inline-Markdown i tabellceller', () => {
+  it('renderar fet, kursiv, kod, genomstruken och understruken samt kombinerad celltext', () => {
+    expect(parseCellInlineMarkdown('')).toEqual([]);
+
+    expect(parseCellInlineMarkdown('**Projektmapp** (översikt, specar)')).toEqual([
+      { type: 'bold', children: [{ type: 'text', text: 'Projektmapp' }] },
+      { type: 'text', text: ' (översikt, specar)' },
+    ]);
+
+    expect(parseCellInlineMarkdown('`CloudStorage/priv-ai/simp-md`')).toEqual([
+      { type: 'code', text: 'CloudStorage/priv-ai/simp-md' },
+    ]);
+
+    expect(
+      parseCellInlineMarkdown(
+        'Synkas via **GitHub** (`https://github.com/HerrWallen/simpMD.git`)',
+      ),
+    ).toEqual([
+      { type: 'text', text: 'Synkas via ' },
+      { type: 'bold', children: [{ type: 'text', text: 'GitHub' }] },
+      { type: 'text', text: ' (' },
+      { type: 'code', text: 'https://github.com/HerrWallen/simpMD.git' },
+      { type: 'text', text: ')' },
+    ]);
+
+    expect(
+      parseCellInlineMarkdown('~~struken~~ *kursiv* ***båda*** <u>under</u>'),
+    ).toEqual([
+      { type: 'strike', children: [{ type: 'text', text: 'struken' }] },
+      { type: 'text', text: ' ' },
+      { type: 'italic', children: [{ type: 'text', text: 'kursiv' }] },
+      { type: 'text', text: ' ' },
+      {
+        type: 'italic',
+        children: [{ type: 'bold', children: [{ type: 'text', text: 'båda' }] }],
+      },
+      { type: 'text', text: ' ' },
+      { type: 'underline', children: [{ type: 'text', text: 'under' }] },
+    ]);
+
+    expect(
+      parseCellInlineMarkdown('<u>**fet under**</u> och **<u>under fet</u>**'),
+    ).toEqual([
+      {
+        type: 'underline',
+        children: [{ type: 'bold', children: [{ type: 'text', text: 'fet under' }] }],
+      },
+      { type: 'text', text: ' och ' },
+      {
+        type: 'bold',
+        children: [{ type: 'underline', children: [{ type: 'text', text: 'under fet' }] }],
+      },
+    ]);
+  });
+
+  it('hanterar inline-kod, avkodade pipes \\|, escapes, understreck i ord och radbrytningar', () => {
+    expect(parseCellInlineMarkdown('`**ej fet**` och ``med ` tick``')).toEqual([
+      { type: 'code', text: '**ej fet**' },
+      { type: 'text', text: ' och ' },
+      { type: 'code', text: 'med ` tick' },
+    ]);
+
+    expect(parseCellInlineMarkdown('`a \\| b` och a \\| b och \\*ej\\*')).toEqual([
+      { type: 'code', text: 'a | b' },
+      { type: 'text', text: ' och a | b och *ej*' },
+    ]);
+
+    expect(parseCellInlineMarkdown('foo_bar_baz och _kursiv_ och ~/dev/simp-md')).toEqual([
+      { type: 'text', text: 'foo_bar_baz och ' },
+      { type: 'italic', children: [{ type: 'text', text: 'kursiv' }] },
+      { type: 'text', text: ' och ~/dev/simp-md' },
+    ]);
+
+    expect(parseCellInlineMarkdown('~ej nedsänkt~ och 10^2^ och :smile:')).toEqual([
+      { type: 'text', text: '~ej nedsänkt~ och 10^2^ och :smile:' },
+    ]);
+
+    expect(parseCellInlineMarkdown('- ej lista och > ej citat och # ej rubrik')).toEqual([
+      { type: 'text', text: '- ej lista och > ej citat och # ej rubrik' },
+    ]);
+
+    expect(parseCellInlineMarkdown('rad 1<br>rad 2<br />rad 3')).toEqual([
+      { type: 'text', text: 'rad 1' },
+      { type: 'lineBreak' },
+      { type: 'text', text: 'rad 2' },
+      { type: 'lineBreak' },
+      { type: 'text', text: 'rad 3' },
+    ]);
+  });
+
+  it('hanterar Markdown-länkar, autolänkar, [[wikilänkar]] och ogiltig/farlig syntax säkert', () => {
+    expect(
+      parseCellInlineMarkdown(
+        '[**GitHub**](https://github.com) och [guide](docs/guide.md) och <https://example.com>',
+      ),
+    ).toEqual([
+      {
+        type: 'link',
+        href: 'https://github.com',
+        external: true,
+        children: [{ type: 'bold', children: [{ type: 'text', text: 'GitHub' }] }],
+      },
+      { type: 'text', text: ' och ' },
+      {
+        type: 'link',
+        href: 'docs/guide.md',
+        external: false,
+        children: [{ type: 'text', text: 'guide' }],
+      },
+      { type: 'text', text: ' och ' },
+      {
+        type: 'link',
+        href: 'https://example.com',
+        external: true,
+        children: [{ type: 'text', text: 'https://example.com' }],
+      },
+    ]);
+
+    expect(
+      parseCellInlineMarkdown('[[notering]] och [[mapp/fil\\|Alias]] och **[[fet-länk]]**'),
+    ).toEqual([
+      { type: 'wikilink', target: 'notering', display: 'notering' },
+      { type: 'text', text: ' och ' },
+      { type: 'wikilink', target: 'mapp/fil', display: 'Alias' },
+      { type: 'text', text: ' och ' },
+      {
+        type: 'bold',
+        children: [{ type: 'wikilink', target: 'fet-länk', display: 'fet-länk' }],
+      },
+    ]);
+
+    expect(
+      parseCellInlineMarkdown(
+        '[klick](javascript:alert(1)) och <script>x</script> och <u>oavslutad',
+      ),
+    ).toEqual([
+      {
+        type: 'text',
+        text: '[klick](javascript:alert(1)) och <script>x</script> och <u>oavslutad',
+      },
+    ]);
   });
 });

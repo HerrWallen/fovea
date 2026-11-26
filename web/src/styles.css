@@ -1434,6 +1434,15 @@ input {
   outline: none;
   white-space: pre-wrap;
   word-break: break-word;
+  cursor: text;
+}
+
+.cm-table-cell-head .cm-md-bold {
+  font-weight: 760;
+}
+
+.cm-table-cell-head .cm-md-inline-code {
+  border: 1px solid var(--sm-border);
 }
 
 .cm-table-cell:focus {
