@@ -29,6 +29,24 @@ import { AutosaveController } from './lib/autosave';
 import { triggerBackgroundSave } from './lib/background-save';
 import { DocumentStats } from './lib/editor-stats';
 import {
+  clearSaveQueue,
+  enqueueFileSave,
+  enqueueInboxSave,
+  findQueuedFile,
+  flushSaveQueue,
+  getBlockedQueueItems,
+  getPendingQueueItems,
+  isRetryableNetworkError,
+  loadSaveQueue,
+  markQueuedFileBlocked,
+  QueueWriteResult,
+  removeQueuedFile,
+  removeQueuedFileIfUnchanged,
+  removeQueuedInbox,
+  RETRY_DELAYS_MS,
+  SaveQueueItem,
+} from './lib/save-queue';
+import {
   buildFileTree,
   clearLastOpenFile,
   getBaseName,
@@ -80,6 +98,7 @@ interface OpenDocument {
   content: string;
   docVersion: number;
   isDraft?: boolean;
+  draftQueueId?: string;
 }
 
 interface CompareSession {
@@ -155,6 +174,10 @@ export function App() {
     chars: 0,
   });
 
+  // Offline save queue state
+  const [saveQueue, setSaveQueue] = useState<SaveQueueItem[]>(() => loadSaveQueue());
+  const [queueStorageWarning, setQueueStorageWarning] = useState<string | null>(null);
+
   // Subtle notice
   const [toast, setToast] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -164,19 +187,47 @@ export function App() {
   const autosaveRef = useRef<AutosaveController | null>(null);
   const creatingDraftRef = useRef(false);
   const bootstrappedAuthRef = useRef(false);
+  const flushingQueueRef = useRef(false);
+  const retryStepRef = useRef(0);
+  const retryTimerRef = useRef<number | null>(null);
 
-  const isDirty = doc !== null && !doc.isDraft && doc.content !== doc.savedContent;
+  const openQueuedFile = useMemo(
+    () => (doc && !doc.isDraft ? findQueuedFile(saveQueue, doc.path) : undefined),
+    [doc, saveQueue],
+  );
+  const isOpenDraftQueued = Boolean(
+    doc?.isDraft &&
+      doc.draftQueueId &&
+      saveQueue.some((item) => item.kind === 'inbox' && item.id === doc.draftQueueId),
+  );
+  const isOpenDocQueued = Boolean(openQueuedFile || isOpenDraftQueued);
+  const pendingQueueItems = useMemo(() => getPendingQueueItems(saveQueue), [saveQueue]);
+  const blockedQueueItems = useMemo(() => getBlockedQueueItems(saveQueue), [saveQueue]);
+  const visibleBlockedItems = useMemo(
+    () =>
+      blockedQueueItems.filter(
+        (item) => !(doc && !doc.isDraft && doc.path === item.path && (conflictActive || missingOnDisk)),
+      ),
+    [blockedQueueItems, doc, conflictActive, missingOnDisk],
+  );
+
+  const isDirty =
+    doc !== null &&
+    ((!doc.isDraft && (doc.content !== doc.savedContent || Boolean(openQueuedFile))) ||
+      Boolean(doc.isDraft && doc.draftQueueId));
 
   const docRef = useRef<OpenDocument | null>(doc);
   const isDirtyRef = useRef<boolean>(isDirty);
   const savingRef = useRef<boolean>(saving);
   const filesRef = useRef<string[]>(files);
   const compareSessionRef = useRef<CompareSession | null>(compareSession);
+  const saveQueueRef = useRef<SaveQueueItem[]>(saveQueue);
   docRef.current = doc;
   isDirtyRef.current = isDirty;
   savingRef.current = saving;
   filesRef.current = files;
   compareSessionRef.current = compareSession;
+  saveQueueRef.current = saveQueue;
 
   const tree = useMemo(() => buildFileTree(dirs, files), [dirs, files]);
 
@@ -288,7 +339,21 @@ export function App() {
     }, 3000);
   }, []);
 
+  const applyQueueWrite = useCallback((res: QueueWriteResult) => {
+    setSaveQueue(res.items);
+    if (!res.ok && res.error) {
+      setQueueStorageWarning(res.error);
+    } else {
+      setQueueStorageWarning(null);
+    }
+  }, []);
+
   const handleUnauthorized = useCallback(() => {
+    try {
+      localStorage.removeItem('simp-md:has-session');
+    } catch {
+      // Ignore
+    }
     if (docRef.current) {
       setSessionExpired(true);
       return;
@@ -369,11 +434,27 @@ export function App() {
       if (current.isDraft) {
         if (!current.content) return true;
         if (creatingDraftRef.current) return false;
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          const res = enqueueInboxSave({
+            id: current.draftQueueId,
+            content: current.content,
+          });
+          applyQueueWrite(res);
+          setDoc((prev) =>
+            prev && prev.isDraft ? { ...prev, draftQueueId: res.id } : prev,
+          );
+          retryStepRef.current = 0;
+          setEditorError(null);
+          return true;
+        }
         creatingDraftRef.current = true;
         setSaving(true);
         try {
           const contentToSave = current.content;
           const created = await createInboxFile(contentToSave);
+          if (current.draftQueueId) {
+            applyQueueWrite(removeQueuedInbox(current.draftQueueId));
+          }
           setDoc((prev) =>
             prev && prev.isDraft
               ? {
@@ -381,26 +462,58 @@ export function App() {
                   path: created.path,
                   name: created.name,
                   etag: created.etag,
+                  mtime: created.mtime,
+                  birthtime: created.birthtime,
                   savedContent: contentToSave,
                   isDraft: false,
+                  draftQueueId: undefined,
                 }
               : prev,
           );
           updateFileUrl(created.path, true);
           setRecentFiles((prev) => pushRecentFile(prev, created.path));
+          saveLastOpenFile(created.path);
           void refreshIndex();
           return true;
         } catch (err) {
           if (err instanceof ApiError && err.status === 401) {
             setSessionExpired(true);
-          } else {
-            setEditorError(err instanceof Error ? err.message : 'Kunde inte spara i inbox.');
+            return false;
           }
+          if (isRetryableNetworkError(err)) {
+            const latestContent = docRef.current?.isDraft
+              ? docRef.current.content
+              : current.content;
+            const res = enqueueInboxSave({
+              id: current.draftQueueId,
+              content: latestContent,
+            });
+            applyQueueWrite(res);
+            setDoc((prev) =>
+              prev && prev.isDraft ? { ...prev, draftQueueId: res.id } : prev,
+            );
+            retryStepRef.current = 0;
+            setEditorError(null);
+            return true;
+          }
+          setEditorError(err instanceof Error ? err.message : 'Kunde inte spara i inbox.');
           return false;
         } finally {
           creatingDraftRef.current = false;
           setSaving(false);
         }
+      }
+
+      if (!force && typeof navigator !== 'undefined' && navigator.onLine === false) {
+        const res = enqueueFileSave({
+          path: current.path,
+          content: current.content,
+          baseEtag: current.etag,
+        });
+        applyQueueWrite(res);
+        retryStepRef.current = 0;
+        setEditorError(null);
+        return true;
       }
 
       setSaving(true);
@@ -409,6 +522,9 @@ export function App() {
       try {
         const contentToSave = current.content;
         const result = await saveFile(current.path, contentToSave, current.etag, force);
+        applyQueueWrite(
+          removeQueuedFileIfUnchanged(current.path, contentToSave, result.etag),
+        );
         setDoc((prev) =>
           prev && prev.path === current.path
             ? {
@@ -435,10 +551,31 @@ export function App() {
         } else if (err instanceof ApiError && err.status === 409) {
           setConflictActive(true);
           autosaveRef.current?.pause();
+          if (findQueuedFile(saveQueueRef.current, current.path)) {
+            applyQueueWrite(markQueuedFileBlocked(current.path, 'conflict'));
+          }
         } else if (err instanceof ApiError && err.status === 404) {
           setMissingOnDisk(true);
           setConflictActive(false);
           autosaveRef.current?.pause();
+          if (findQueuedFile(saveQueueRef.current, current.path)) {
+            applyQueueWrite(markQueuedFileBlocked(current.path, 'missing'));
+          }
+        } else if (isRetryableNetworkError(err)) {
+          const latestContent =
+            docRef.current && docRef.current.path === current.path
+              ? docRef.current.content
+              : current.content;
+          applyQueueWrite(
+            enqueueFileSave({
+              path: current.path,
+              content: latestContent,
+              baseEtag: current.etag,
+            }),
+          );
+          retryStepRef.current = 0;
+          setEditorError(null);
+          return !force;
         } else {
           setEditorError(err instanceof Error ? err.message : 'Kunde inte spara filen.');
         }
@@ -447,7 +584,7 @@ export function App() {
         setSaving(false);
       }
     },
-    [showToast, refreshIndex],
+    [showToast, refreshIndex, applyQueueWrite],
   );
 
   // Auto-save current file before switching/renaming/moving; returns false if aborted (e.g. 409 conflict)
@@ -460,7 +597,8 @@ export function App() {
       }
       return true;
     }
-    if (current.content === current.savedContent) return true;
+    const isQueued = Boolean(findQueuedFile(saveQueueRef.current, current.path));
+    if (current.content === current.savedContent && !isQueued) return true;
     return handleSave(false);
   }, [handleSave]);
 
@@ -480,11 +618,136 @@ export function App() {
       setShowSaveAs(false);
       setMenuOpen(false);
 
+      const finishOpen = (
+        nextDoc: Omit<OpenDocument, 'docVersion'>,
+        blockedReason?: 'conflict' | 'missing',
+      ) => {
+        autosaveRef.current?.cancel();
+        if (blockedReason) {
+          autosaveRef.current?.pause();
+        } else {
+          autosaveRef.current?.resume();
+        }
+        setDoc((prev) => ({
+          ...nextDoc,
+          docVersion: (prev?.docVersion ?? 0) + 1,
+        }));
+        setConflictActive(blockedReason === 'conflict');
+        setMissingOnDisk(blockedReason === 'missing');
+        setRecentFiles((prev) => pushRecentFile(prev, nextDoc.path));
+        saveLastOpenFile(nextDoc.path);
+        const parent = getParentDir(nextDoc.path);
+        if (parent) expandDir(parent);
+        if (updateHistory) {
+          updateFileUrl(nextDoc.path, false);
+        }
+        setTabletDrawerOpen(false);
+        setMobileScreen('editor');
+      };
+
+      const queuedItem = findQueuedFile(loadSaveQueue(), filePath);
+      if (queuedItem) {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          finishOpen(
+            {
+              path: filePath,
+              name: getBaseName(filePath),
+              etag: queuedItem.baseEtag,
+              savedContent: '',
+              content: queuedItem.content,
+              isDraft: false,
+            },
+            queuedItem.blocked,
+          );
+          return;
+        }
+
+        try {
+          const file = await readFile(filePath);
+          if (file.content === queuedItem.content) {
+            applyQueueWrite(removeQueuedFile(filePath));
+            finishOpen({
+              path: file.path,
+              name: file.name,
+              etag: file.etag,
+              mtime: file.mtime,
+              birthtime: file.birthtime,
+              savedContent: file.content,
+              content: file.content,
+              isDraft: false,
+            });
+            return;
+          }
+          if (file.etag !== queuedItem.baseEtag) {
+            applyQueueWrite(markQueuedFileBlocked(filePath, 'conflict'));
+            finishOpen(
+              {
+                path: file.path,
+                name: file.name,
+                etag: queuedItem.baseEtag,
+                mtime: file.mtime,
+                birthtime: file.birthtime,
+                savedContent: file.content,
+                content: queuedItem.content,
+                isDraft: false,
+              },
+              'conflict',
+            );
+            return;
+          }
+          finishOpen({
+            path: file.path,
+            name: file.name,
+            etag: queuedItem.baseEtag,
+            mtime: file.mtime,
+            birthtime: file.birthtime,
+            savedContent: file.content,
+            content: queuedItem.content,
+            isDraft: false,
+          });
+          return;
+        } catch (err) {
+          if (err instanceof ApiError && err.status === 401) {
+            handleUnauthorized();
+            return;
+          }
+          if (err instanceof ApiError && err.status === 404) {
+            applyQueueWrite(markQueuedFileBlocked(filePath, 'missing'));
+            finishOpen(
+              {
+                path: filePath,
+                name: getBaseName(filePath),
+                etag: queuedItem.baseEtag,
+                savedContent: '',
+                content: queuedItem.content,
+                isDraft: false,
+              },
+              'missing',
+            );
+            return;
+          }
+          if (isRetryableNetworkError(err)) {
+            finishOpen(
+              {
+                path: filePath,
+                name: getBaseName(filePath),
+                etag: queuedItem.baseEtag,
+                savedContent: '',
+                content: queuedItem.content,
+                isDraft: false,
+              },
+              queuedItem.blocked,
+            );
+            return;
+          }
+          setEditorError(err instanceof Error ? err.message : 'Kunde inte öppna filen.');
+          return;
+        }
+      }
+
       try {
         const file = await readFile(filePath);
-        autosaveRef.current?.cancel();
-        autosaveRef.current?.resume();
-        setDoc((prev) => ({
+        finishOpen({
           path: file.path,
           name: file.name,
           etag: file.etag,
@@ -492,18 +755,8 @@ export function App() {
           birthtime: file.birthtime,
           savedContent: file.content,
           content: file.content,
-          docVersion: (prev?.docVersion ?? 0) + 1,
           isDraft: false,
-        }));
-        setRecentFiles((prev) => pushRecentFile(prev, file.path));
-        saveLastOpenFile(file.path);
-        const parent = getParentDir(file.path);
-        if (parent) expandDir(parent);
-        if (updateHistory) {
-          updateFileUrl(file.path, false);
-        }
-        setTabletDrawerOpen(false);
-        setMobileScreen('editor');
+        });
       } catch (err) {
         if (err instanceof ApiError && err.status === 401) {
           handleUnauthorized();
@@ -524,7 +777,7 @@ export function App() {
         setEditorError(err instanceof Error ? err.message : 'Kunde inte öppna filen.');
       }
     },
-    [ensureCurrentSaved, expandDir, handleUnauthorized, refreshIndex, showToast],
+    [ensureCurrentSaved, expandDir, handleUnauthorized, refreshIndex, showToast, applyQueueWrite],
   );
 
   // Open quick-inbox empty draft (file is NOT created on disk until >= 1 character is typed!)
@@ -551,17 +804,39 @@ export function App() {
     setMobileScreen('editor');
   }, [ensureCurrentSaved]);
 
-  // Verify session on initial load
+  // Verify session on initial load (keep offline access to queued/last file if network is down)
   useEffect(() => {
     if (authState !== 'checking') return;
     let cancelled = false;
     getAuthMe()
       .then(() => {
         if (cancelled) return;
+        try {
+          localStorage.setItem('simp-md:has-session', 'true');
+        } catch {
+          // Ignore
+        }
         setAuthState('authenticated');
       })
-      .catch(() => {
+      .catch((err) => {
         if (cancelled) return;
+        let hasSessionHint = false;
+        try {
+          hasSessionHint = localStorage.getItem('simp-md:has-session') === 'true';
+        } catch {
+          // Ignore
+        }
+        const hasOfflineWork =
+          hasSessionHint || loadSaveQueue().length > 0 || loadLastOpenFile() !== null;
+        if (isRetryableNetworkError(err) && hasOfflineWork) {
+          setAuthState('authenticated');
+          return;
+        }
+        try {
+          localStorage.removeItem('simp-md:has-session');
+        } catch {
+          // Ignore
+        }
         if (window.location.pathname !== '/login') {
           window.history.replaceState(null, '', '/login');
         }
@@ -676,6 +951,7 @@ export function App() {
             : prev,
         );
         autosaveRef.current?.resume();
+        applyQueueWrite(removeQueuedFile(current.path));
         setConflictActive(false);
         setCompareSession(null);
         setMissingOnDisk(false);
@@ -696,7 +972,7 @@ export function App() {
         }
       }
     },
-    [showToast, handleUnauthorized],
+    [showToast, handleUnauthorized, applyQueueWrite],
   );
 
   // Poll for external changes while tab is visible and a saved file is open
@@ -886,6 +1162,9 @@ export function App() {
         setConflictActive(false);
         setMissingOnDisk(false);
         setSessionExpired(false);
+        applyQueueWrite(
+          removeQueuedFileIfUnchanged(current.path, mergedContent, result.etag),
+        );
         autosaveRef.current?.resume();
         showToast('Konflikt löst och sparad');
       } catch (err) {
@@ -959,8 +1238,180 @@ export function App() {
         }
       }
     },
-    [showToast],
+    [showToast, applyQueueWrite],
   );
+
+  const flushSaveQueueRunner = useCallback(
+    async (options: { showEmptyNotice?: boolean } = {}) => {
+      if (authState !== 'authenticated' || sessionExpired) return;
+      if (flushingQueueRef.current) return;
+      const pending = getPendingQueueItems(loadSaveQueue());
+      if (pending.length === 0) return;
+
+      flushingQueueRef.current = true;
+      try {
+        const summary = await flushSaveQueue({
+          saveFile: (path, content, baseEtag) => saveFile(path, content, baseEtag, false),
+          readFile: (path) => readFile(path),
+          createInboxFile: (content) => createInboxFile(content),
+          onQueueUpdated: (items) => {
+            setSaveQueue(items);
+            setQueueStorageWarning(null);
+          },
+          onStorageError: (message) => setQueueStorageWarning(message),
+          onFileSynced: (item, result, contentSynced) => {
+            const current = docRef.current;
+            if (current && !current.isDraft && current.path === item.path) {
+              setDoc((prev) =>
+                prev && prev.path === item.path
+                  ? {
+                      ...prev,
+                      etag: result.etag,
+                      mtime: result.mtime,
+                      birthtime: result.birthtime ?? prev.birthtime,
+                      savedContent: contentSynced,
+                    }
+                  : prev,
+              );
+              setConflictActive(false);
+              setMissingOnDisk(false);
+              setEditorError(null);
+              autosaveRef.current?.resume();
+            }
+          },
+          onInboxSynced: (item, created) => {
+            const current = docRef.current;
+            if (current?.isDraft && current.draftQueueId === item.id) {
+              setDoc((prev) =>
+                prev && prev.isDraft && prev.draftQueueId === item.id
+                  ? {
+                      ...prev,
+                      path: created.path,
+                      name: created.name,
+                      etag: created.etag,
+                      mtime: created.mtime,
+                      birthtime: created.birthtime,
+                      savedContent: item.content,
+                      isDraft: false,
+                      draftQueueId: undefined,
+                    }
+                  : prev,
+              );
+              updateFileUrl(created.path, true);
+              setRecentFiles((prev) => pushRecentFile(prev, created.path));
+              saveLastOpenFile(created.path);
+              if (docRef.current && docRef.current.content !== item.content) {
+                autosaveRef.current?.schedule();
+              }
+            } else {
+              setRecentFiles((prev) => pushRecentFile(prev, created.path));
+            }
+            void refreshIndex();
+          },
+          onFileBlocked: (item, reason) => {
+            const current = docRef.current;
+            if (current && !current.isDraft && current.path === item.path) {
+              if (reason === 'conflict') {
+                setConflictActive(true);
+              } else {
+                setMissingOnDisk(true);
+                setConflictActive(false);
+              }
+              autosaveRef.current?.pause();
+            }
+          },
+          onUnauthorized: () => {
+            handleUnauthorized();
+            autosaveRef.current?.pause();
+          },
+        });
+
+        if (summary.syncedCount > 0) {
+          retryStepRef.current = 0;
+          showToast('Köade ändringar sparade');
+        } else if (options.showEmptyNotice && summary.stoppedByNetwork) {
+          showToast('Ingen anslutning ännu — ändringen ligger kvar i kön');
+        }
+      } finally {
+        flushingQueueRef.current = false;
+      }
+    },
+    [authState, sessionExpired, handleUnauthorized, refreshIndex, showToast],
+  );
+
+  // Flush queued saves on app start (once authenticated) and after relogin
+  useEffect(() => {
+    if (authState !== 'authenticated' || sessionExpired) return;
+    void flushSaveQueueRunner();
+  }, [authState, sessionExpired, flushSaveQueueRunner]);
+
+  // Flush queued saves on online, focus, and visibilitychange
+  useEffect(() => {
+    if (authState !== 'authenticated') return;
+
+    const onOnline = () => {
+      retryStepRef.current = 0;
+      void refreshIndex();
+      void flushSaveQueueRunner();
+    };
+
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible' && !sessionExpired) {
+        void flushSaveQueueRunner();
+      }
+    };
+
+    window.addEventListener('online', onOnline);
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+    };
+  }, [authState, sessionExpired, flushSaveQueueRunner, refreshIndex]);
+
+  // Mild backoff timer (5s -> 15s -> 30s) while tab is visible and non-blocked items await sync
+  useEffect(() => {
+    if (retryTimerRef.current !== null) {
+      window.clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+    if (
+      authState !== 'authenticated' ||
+      sessionExpired ||
+      pendingQueueItems.length === 0
+    ) {
+      retryStepRef.current = 0;
+      return;
+    }
+
+    const scheduleNext = () => {
+      const delay = RETRY_DELAYS_MS[Math.min(retryStepRef.current, RETRY_DELAYS_MS.length - 1)];
+      retryTimerRef.current = window.setTimeout(() => {
+        retryTimerRef.current = null;
+        if (document.visibilityState === 'visible') {
+          retryStepRef.current = Math.min(retryStepRef.current + 1, RETRY_DELAYS_MS.length - 1);
+          void flushSaveQueueRunner().then(() => {
+            if (getPendingQueueItems(saveQueueRef.current).length > 0 && !sessionExpired) {
+              scheduleNext();
+            }
+          });
+        } else {
+          scheduleNext();
+        }
+      }, delay);
+    };
+
+    scheduleNext();
+    return () => {
+      if (retryTimerRef.current !== null) {
+        window.clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
+    };
+  }, [authState, sessionExpired, pendingQueueItems.length, flushSaveQueueRunner]);
 
   useEffect(() => {
     if (!doc || doc.isDraft || authState !== 'authenticated') return;
@@ -1034,9 +1485,37 @@ export function App() {
     });
     autosaveRef.current = controller;
 
+    const persistPendingToLocalQueue = () => {
+      const current = docRef.current;
+      if (!current) return;
+      if (current.isDraft) {
+        if (current.content.length > 0) {
+          const res = enqueueInboxSave({
+            id: current.draftQueueId,
+            content: current.content,
+          });
+          applyQueueWrite(res);
+          setDoc((prev) =>
+            prev && prev.isDraft ? { ...prev, draftQueueId: res.id } : prev,
+          );
+        }
+        return;
+      }
+      if (current.content !== current.savedContent && !controller.isPaused) {
+        applyQueueWrite(
+          enqueueFileSave({
+            path: current.path,
+            content: current.content,
+            baseEtag: current.etag,
+          }),
+        );
+      }
+    };
+
     const sendBackgroundKeepalive = () => {
       const current = docRef.current;
       if (!current) return;
+      persistPendingToLocalQueue();
       triggerBackgroundSave(
         {
           path: current.path,
@@ -1046,18 +1525,30 @@ export function App() {
           isDraft: current.isDraft,
           blocked: controller.isPaused,
         },
-        saveFileKeepalive,
+        (path, content, etag) =>
+          saveFileKeepalive(path, content, etag).then((res) => {
+            if (res.ok) {
+              applyQueueWrite(removeQueuedFileIfUnchanged(path, content));
+            }
+            return res;
+          }),
       );
     };
 
     const onVisibilityChange = () => {
-      if (document.visibilityState === 'hidden' && isDirtyRef.current) {
+      if (
+        document.visibilityState === 'hidden' &&
+        (isDirtyRef.current || (docRef.current?.isDraft && docRef.current.content.length > 0))
+      ) {
         sendBackgroundKeepalive();
         void controller.flush();
       }
     };
     const onPageHide = () => {
-      if (isDirtyRef.current) {
+      if (
+        isDirtyRef.current ||
+        (docRef.current?.isDraft && docRef.current.content.length > 0)
+      ) {
         sendBackgroundKeepalive();
       }
     };
@@ -1077,7 +1568,7 @@ export function App() {
       controller.cancel();
       autosaveRef.current = null;
     };
-  }, [handleSave]);
+  }, [handleSave, applyQueueWrite]);
 
   const handleOpenWikiLink = useCallback(
     (target: string) => {
@@ -1112,56 +1603,106 @@ export function App() {
     (nextContent: string) => {
       setDoc((prev) => (prev ? { ...prev, content: nextContent } : prev));
 
-      // Materialize quick-inbox draft on first typed character!
+      // Materialize quick-inbox draft on first typed character (or buffer offline)
       const current = docRef.current;
-      if (current?.isDraft && nextContent.length > 0 && !creatingDraftRef.current) {
-        creatingDraftRef.current = true;
-        setSaving(true);
-        createInboxFile(nextContent)
-          .then((created) => {
-            setDoc((prev) =>
-              prev && prev.isDraft
-                ? {
-                    ...prev,
-                    path: created.path,
-                    name: created.name,
-                    etag: created.etag,
-                    mtime: created.mtime,
-                    birthtime: created.birthtime,
-                    savedContent: nextContent,
-                    isDraft: false,
-                  }
-                : prev,
-            );
-            updateFileUrl(created.path, true);
-            setRecentFiles((prev) => pushRecentFile(prev, created.path));
-            saveLastOpenFile(created.path);
-            void refreshIndex();
-            // If user already typed more characters while inbox file was being created, schedule autosave
-            if (docRef.current && docRef.current.content !== nextContent) {
-              autosaveRef.current?.schedule();
-            }
-          })
-          .catch((err) => {
-            if (err instanceof ApiError && err.status === 401) {
-              setSessionExpired(true);
-              autosaveRef.current?.pause();
-            } else {
-              setEditorError(err instanceof Error ? err.message : 'Kunde inte skapa snabbfil.');
-            }
-          })
-          .finally(() => {
-            creatingDraftRef.current = false;
-            setSaving(false);
-          });
+      if (current?.isDraft && nextContent.length === 0 && current.draftQueueId) {
+        applyQueueWrite(removeQueuedInbox(current.draftQueueId));
+        setDoc((prev) =>
+          prev && prev.isDraft ? { ...prev, draftQueueId: undefined } : prev,
+        );
+        return;
+      }
+      if (current?.isDraft && nextContent.length > 0) {
+        if (current.draftQueueId) {
+          applyQueueWrite(
+            enqueueInboxSave({
+              id: current.draftQueueId,
+              content: nextContent,
+            }),
+          );
+          retryStepRef.current = 0;
+          return;
+        }
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          const res = enqueueInboxSave({ content: nextContent });
+          applyQueueWrite(res);
+          setDoc((prev) =>
+            prev && prev.isDraft ? { ...prev, draftQueueId: res.id } : prev,
+          );
+          retryStepRef.current = 0;
+          return;
+        }
+        if (!creatingDraftRef.current) {
+          creatingDraftRef.current = true;
+          setSaving(true);
+          createInboxFile(nextContent)
+            .then((created) => {
+              setDoc((prev) =>
+                prev && prev.isDraft
+                  ? {
+                      ...prev,
+                      path: created.path,
+                      name: created.name,
+                      etag: created.etag,
+                      mtime: created.mtime,
+                      birthtime: created.birthtime,
+                      savedContent: nextContent,
+                      isDraft: false,
+                      draftQueueId: undefined,
+                    }
+                  : prev,
+              );
+              updateFileUrl(created.path, true);
+              setRecentFiles((prev) => pushRecentFile(prev, created.path));
+              saveLastOpenFile(created.path);
+              void refreshIndex();
+              // If user already typed more characters while inbox file was being created, schedule autosave
+              if (docRef.current && docRef.current.content !== nextContent) {
+                autosaveRef.current?.schedule();
+              }
+            })
+            .catch((err) => {
+              if (err instanceof ApiError && err.status === 401) {
+                setSessionExpired(true);
+                autosaveRef.current?.pause();
+              } else if (isRetryableNetworkError(err)) {
+                const latestContent = docRef.current?.isDraft
+                  ? docRef.current.content
+                  : nextContent;
+                const res = enqueueInboxSave({ content: latestContent });
+                applyQueueWrite(res);
+                setDoc((prev) =>
+                  prev && prev.isDraft ? { ...prev, draftQueueId: res.id } : prev,
+                );
+                retryStepRef.current = 0;
+                setEditorError(null);
+              } else {
+                setEditorError(err instanceof Error ? err.message : 'Kunde inte skapa snabbfil.');
+              }
+            })
+            .finally(() => {
+              creatingDraftRef.current = false;
+              setSaving(false);
+            });
+        }
         return;
       }
 
       if (current && !current.isDraft) {
+        if (findQueuedFile(saveQueueRef.current, current.path)) {
+          applyQueueWrite(
+            enqueueFileSave({
+              path: current.path,
+              content: nextContent,
+              baseEtag: current.etag,
+            }),
+          );
+          retryStepRef.current = 0;
+        }
         autosaveRef.current?.schedule();
       }
     },
-    [refreshIndex],
+    [refreshIndex, applyQueueWrite],
   );
 
   const handleCreateFile = useCallback(
@@ -1294,6 +1835,7 @@ export function App() {
       return;
     }
 
+    const previousPath = doc.path;
     setSaving(true);
     setSaveAsError(null);
     try {
@@ -1310,6 +1852,9 @@ export function App() {
         isDraft: false,
       }));
       autosaveRef.current?.resume();
+      if (previousPath) {
+        applyQueueWrite(removeQueuedFile(previousPath));
+      }
       setRecentFiles((prev) => pushRecentFile(prev, created.path));
       saveLastOpenFile(created.path);
       updateFileUrl(created.path, true);
@@ -1330,6 +1875,9 @@ export function App() {
   };
 
   const handleCloseMissingDoc = () => {
+    if (doc?.path) {
+      applyQueueWrite(removeQueuedFile(doc.path));
+    }
     setDoc(null);
     setMissingOnDisk(false);
     setConflictActive(false);
@@ -1356,7 +1904,16 @@ export function App() {
   };
 
   const handleLogout = async () => {
-    if (
+    const hasQueued = saveQueueRef.current.length > 0;
+    if (hasQueued) {
+      if (
+        !window.confirm(
+          'Du har ändringar som väntar i sparningskön. Om du loggar ut rensas kön. Vill du verkligen logga ut?',
+        )
+      ) {
+        return;
+      }
+    } else if (
       isDirtyRef.current &&
       !window.confirm('Du har osparade ändringar. Vill du verkligen logga ut?')
     ) {
@@ -1367,6 +1924,12 @@ export function App() {
     } catch {
       // Ignore network error on logout
     }
+    try {
+      localStorage.removeItem('simp-md:has-session');
+    } catch {
+      // Ignore
+    }
+    applyQueueWrite(clearSaveQueue());
     setDoc(null);
     setSessionExpired(false);
     setShowReloginModal(false);
@@ -1391,6 +1954,11 @@ export function App() {
       <div className="login-page">
         <LoginForm
           onSuccess={() => {
+            try {
+              localStorage.setItem('simp-md:has-session', 'true');
+            } catch {
+              // Ignore
+            }
             if (window.location.pathname === '/login') {
               window.history.replaceState(null, '', '/');
             }
@@ -1421,11 +1989,31 @@ export function App() {
   );
 
   // Mobile Start or File Browser full-screen views
+  const blockedMobileNotice = visibleBlockedItems.map((item) => (
+    <div key={item.path} className="banner banner-conflict" role="alert">
+      <span>
+        Kunde inte spara <strong>{getBaseName(item.path)}</strong> (
+        {item.blocked === 'conflict' ? 'ändrad på disk' : 'filen saknas på disk'})
+      </span>
+      <div className="banner-actions">
+        <button
+          type="button"
+          className="btn btn-primary"
+          onClick={() => void openFile(item.path)}
+        >
+          Öppna
+        </button>
+      </div>
+    </div>
+  ));
+
   if (viewport === 'mobile' && mobileScreen === 'start') {
     return (
       <>
+        {blockedMobileNotice}
         <MobileStartScreen
           recentFiles={recentFiles}
+          pendingQueueCount={pendingQueueItems.length}
           onQuickCreate={() => void startQuickInbox()}
           onOpenBrowser={() => {
             setMobileScreen('browser');
@@ -1446,6 +2034,7 @@ export function App() {
   if (viewport === 'mobile' && mobileScreen === 'browser') {
     return (
       <>
+        {blockedMobileNotice}
         <MobileFileBrowser
           dirs={dirs}
           files={files}
@@ -1519,6 +2108,32 @@ export function App() {
           </div>
         )}
 
+        {/* Lagringsvarning vid misslyckad lokal kö-sparning (t.ex. QuotaExceededError) */}
+        {queueStorageWarning && (
+          <div className="banner banner-missing" role="alert">
+            <span>{queueStorageWarning}</span>
+          </div>
+        )}
+
+        {/* Bakgrundsköade filer som blockerats av 409 eller 404 */}
+        {visibleBlockedItems.map((item) => (
+          <div key={item.path} className="banner banner-conflict" role="alert">
+            <span>
+              Kunde inte spara <strong>{getBaseName(item.path)}</strong> (
+              {item.blocked === 'conflict' ? 'ändrad på disk' : 'filen saknas på disk'})
+            </span>
+            <div className="banner-actions">
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => void openFile(item.path)}
+              >
+                Öppna
+              </button>
+            </div>
+          </div>
+        ))}
+
         {/* 404-banner MÅSTE visas ovanför verktygsfältet enligt spec */}
         {missingOnDisk && doc && (
           <div className="banner banner-missing" role="alert">
@@ -1589,6 +2204,7 @@ export function App() {
             missingOnDisk={missingOnDisk}
             isDirty={isDirty}
             saving={saving}
+            queuedWaiting={isOpenDocQueued && !conflictActive && !missingOnDisk && !sessionExpired}
             hasErrorState={conflictActive || sessionExpired || missingOnDisk}
             lineWidth={lineWidth}
             typewriterMode={typewriterMode}
@@ -1604,7 +2220,11 @@ export function App() {
             onToggleFocus={() => setFocusMode((v) => !v)}
             onSaveClick={() => {
               if (!missingOnDisk && !showReloginModal && !compareSession) {
-                void handleSave(false);
+                if (isOpenDocQueued) {
+                  void flushSaveQueueRunner({ showEmptyNotice: true });
+                } else {
+                  void handleSave(false);
+                }
               }
             }}
             onToggleMenu={() => setMenuOpen((o) => !o)}
@@ -1781,6 +2401,11 @@ export function App() {
             title="Logga in igen"
             subtitle="Dina osparade ändringar ligger kvar i editorn."
             onSuccess={() => {
+              try {
+                localStorage.setItem('simp-md:has-session', 'true');
+              } catch {
+                // Ignore
+              }
               setSessionExpired(false);
               setShowReloginModal(false);
               autosaveRef.current?.resume();

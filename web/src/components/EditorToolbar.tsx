@@ -1,6 +1,7 @@
 import {
   AlignVerticalJustifyCenter,
   Check,
+  CloudOff,
   Code,
   Focus,
   List,
@@ -29,6 +30,7 @@ interface EditorToolbarProps {
   missingOnDisk: boolean;
   isDirty: boolean;
   saving: boolean;
+  queuedWaiting: boolean;
   hasErrorState: boolean;
   lineWidth: LineWidthMode;
   typewriterMode: boolean;
@@ -61,6 +63,7 @@ export function EditorToolbar({
   missingOnDisk,
   isDirty,
   saving,
+  queuedWaiting,
   hasErrorState,
   lineWidth,
   typewriterMode,
@@ -87,15 +90,19 @@ export function EditorToolbar({
   const isUnsavedVisual = isDirty || hasErrorState;
   const saveButtonState = saving
     ? 'saving'
-    : isUnsavedVisual
-      ? 'unsaved'
-      : 'saved';
+    : queuedWaiting
+      ? 'queued'
+      : isUnsavedVisual
+        ? 'unsaved'
+        : 'saved';
 
   const saveTitle = saving
     ? 'Sparar…'
-    : isUnsavedVisual
-      ? 'Osparade ändringar — klicka för att spara nu (⌘S)'
-      : 'Allt är sparat';
+    : queuedWaiting
+      ? 'Väntar på anslutning — klicka för att försöka igen'
+      : isUnsavedVisual
+        ? 'Osparade ändringar — klicka för att spara nu (⌘S)'
+        : 'Allt är sparat';
 
   const preventBlur = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -339,7 +346,11 @@ export function EditorToolbar({
             disabled={saving || missingOnDisk}
             onClick={onSaveClick}
           >
-            <Check size={14} strokeWidth={2.5} />
+            {queuedWaiting && !saving ? (
+              <CloudOff size={14} strokeWidth={2.2} />
+            ) : (
+              <Check size={14} strokeWidth={2.5} />
+            )}
           </button>
         )}
 

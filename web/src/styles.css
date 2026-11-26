@@ -866,6 +866,28 @@ input {
   animation: softPulse 0.9s infinite ease-in-out;
 }
 
+.save-dot-queued {
+  background: var(--sm-amber-soft);
+  color: var(--sm-amber);
+  border: 1px solid rgba(154, 103, 0, 0.28);
+}
+
+.save-dot-queued:hover:not(:disabled) {
+  transform: scale(1.06);
+}
+
+.mobile-queue-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 9px;
+  background: var(--sm-amber-soft);
+  color: var(--sm-amber);
+  font-size: 13.5px;
+  font-weight: 500;
+}
+
 /* Dropdown menu additions */
 .dropdown-separator {
   height: 1px;

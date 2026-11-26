@@ -1,8 +1,10 @@
 import { FormEvent, useMemo, useState } from 'react';
+import { CloudOff } from 'lucide-react';
 import { getBaseName, getParentDir, matchesSearch } from '../lib/storage';
 
 interface MobileStartScreenProps {
   recentFiles: string[];
+  pendingQueueCount: number;
   onQuickCreate: () => void;
   onOpenBrowser: () => void;
   onOpenFile: (filePath: string) => void;
@@ -11,6 +13,7 @@ interface MobileStartScreenProps {
 
 export function MobileStartScreen({
   recentFiles,
+  pendingQueueCount,
   onQuickCreate,
   onOpenBrowser,
   onOpenFile,
@@ -31,6 +34,17 @@ export function MobileStartScreen({
             Öppna fil
           </button>
         </div>
+
+        {pendingQueueCount > 0 && (
+          <div className="mobile-queue-status" role="status">
+            <CloudOff size={15} strokeWidth={2} />
+            <span>
+              {pendingQueueCount === 1
+                ? '1 ändring väntar på anslutning'
+                : `${pendingQueueCount} ändringar väntar på anslutning`}
+            </span>
+          </div>
+        )}
 
         <section className="mobile-recent" aria-label="Senast öppnade">
           <h2 className="section-label">Senast öppnade</h2>
