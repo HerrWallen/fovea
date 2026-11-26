@@ -1003,6 +1003,7 @@ input {
 }
 
 .paper-card {
+  position: relative;
   flex: 1;
   min-width: 0;
   min-height: 0;
@@ -1012,6 +1013,21 @@ input {
   border-radius: 14px;
   box-shadow: var(--sm-shadow);
   overflow: hidden;
+}
+
+.paper-card.is-drop-active::after {
+  content: '';
+  position: absolute;
+  inset: 8px;
+  border: 2px dashed var(--sm-accent);
+  border-radius: 10px;
+  background: rgba(74, 111, 165, 0.06);
+  pointer-events: none;
+  z-index: 20;
+}
+
+[data-theme='dark'] .paper-card.is-drop-active::after {
+  background: rgba(125, 162, 216, 0.1);
 }
 
 .paper-card-main {

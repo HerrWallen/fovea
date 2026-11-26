@@ -27,6 +27,7 @@ export interface IndexResponse {
   dirs: string[];
   files: string[];
   inboxDir: string;
+  assetsDir: string;
 }
 
 export interface FolderResponse {
@@ -268,6 +269,13 @@ export function logout(): Promise<{ ok: boolean }> {
   });
 }
 
+export interface UploadedAssetResponse {
+  path: string;
+  name: string;
+  mime: string;
+  size: number;
+}
+
 export function buildAssetUrl(assetPath: string, fromDir = ''): string {
   const params = new URLSearchParams();
   params.set('path', assetPath);
@@ -275,4 +283,39 @@ export function buildAssetUrl(assetPath: string, fromDir = ''): string {
     params.set('from', fromDir);
   }
   return `/api/asset?${params.toString()}`;
+}
+
+export async function uploadAsset(file: File): Promise<UploadedAssetResponse> {
+  const headers: Record<string, string> = {
+    'Content-Type': file.type || 'application/octet-stream',
+  };
+  if (file.name) {
+    headers['X-File-Name'] = encodeURIComponent(file.name);
+  }
+
+  const res = await fetch('/api/asset', {
+    method: 'POST',
+    headers,
+    body: file,
+  });
+
+  const text = await res.text();
+  let data: Record<string, unknown> = {};
+  if (text) {
+    try {
+      data = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      // Non-JSON response fallback
+    }
+  }
+
+  if (!res.ok) {
+    throw new ApiError(
+      res.status,
+      typeof data.error === 'string' ? data.error : 'upload_failed',
+      typeof data.message === 'string' ? data.message : `Fel ${res.status}`,
+    );
+  }
+
+  return data as unknown as UploadedAssetResponse;
 }

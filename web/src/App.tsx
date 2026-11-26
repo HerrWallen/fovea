@@ -17,6 +17,7 @@ import {
   saveFile,
   saveFileKeepalive,
   trashFile,
+  uploadAsset,
 } from './api';
 import { DesktopSidebar } from './components/DesktopSidebar';
 import { ConflictCompareView } from './components/ConflictCompareView';
@@ -38,6 +39,7 @@ import { TrashModal } from './components/TrashModal';
 import { AutosaveController } from './lib/autosave';
 import { triggerBackgroundSave } from './lib/background-save';
 import { DocumentStats } from './lib/editor-stats';
+import { isDraftOnlyPlaceholders } from './lib/image-paste';
 import {
   clearSaveQueue,
   enqueueFileSave,
@@ -148,11 +150,13 @@ export function App() {
   // Recursive vault index & tree state
   const [dirs, setDirs] = useState<string[]>([]);
   const [files, setFiles] = useState<string[]>([]);
+  const [inboxDir, setInboxDir] = useState<string>('');
   const [indexLoading, setIndexLoading] = useState(true);
   const [indexError, setIndexError] = useState<string | null>(null);
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(loadExpandedDirs);
   const [zoomedDir, setZoomedDir] = useState<string | null>(loadZoomedDir);
   const [recentFiles, setRecentFiles] = useState<string[]>(loadRecentFiles);
+  const [editorDragActive, setEditorDragActive] = useState(false);
 
   // Open document & editor state
   const [doc, setDoc] = useState<OpenDocument | null>(null);
@@ -206,6 +210,29 @@ export function App() {
   const [pendingJump, setPendingJump] = useState<PendingJumpTarget | null>(null);
   const [lightboxImage, setLightboxImage] = useState<{ src: string; alt: string } | null>(null);
 
+  useEffect(() => {
+    if (!doc || !desktopHelpers || (compareSession && viewport === 'desktop')) {
+      dragDepthRef.current = 0;
+      setEditorDragActive(false);
+    }
+  }, [doc, desktopHelpers, compareSession, viewport]);
+
+  useEffect(() => {
+    if (!editorDragActive) return;
+    const clearDrag = () => {
+      dragDepthRef.current = 0;
+      setEditorDragActive(false);
+    };
+    window.addEventListener('dragend', clearDrag);
+    window.addEventListener('drop', clearDrag);
+    window.addEventListener('blur', clearDrag);
+    return () => {
+      window.removeEventListener('dragend', clearDrag);
+      window.removeEventListener('drop', clearDrag);
+      window.removeEventListener('blur', clearDrag);
+    };
+  }, [editorDragActive]);
+
   // Subtle notice (with optional action button such as Undo)
   const [toast, setToast] = useState<{
     message: string;
@@ -219,6 +246,7 @@ export function App() {
   const autosaveRef = useRef<AutosaveController | null>(null);
   const creatingDraftRef = useRef(false);
   const bootstrappedAuthRef = useRef(false);
+  const dragDepthRef = useRef(0);
   const flushingQueueRef = useRef(false);
   const retryStepRef = useRef(0);
   const retryTimerRef = useRef<number | null>(null);
@@ -427,6 +455,13 @@ export function App() {
     setAuthState('unauthenticated');
   }, []);
 
+  const handleImageUploadUnauthorized = useCallback(() => {
+    handleUnauthorized();
+    if (docRef.current) {
+      setShowReloginModal(true);
+    }
+  }, [handleUnauthorized]);
+
   const handleZoomDir = useCallback((nextDir: string | null) => {
     setZoomedDir(nextDir);
     saveZoomedDir(nextDir);
@@ -438,6 +473,7 @@ export function App() {
       const data = await getIndex();
       setDirs(data.dirs);
       setFiles(data.files);
+      setInboxDir(data.inboxDir ?? '');
       setZoomedDir((prev) => {
         const validated = validateZoomedDir(prev, data.dirs);
         if (validated !== prev) {
@@ -1738,11 +1774,13 @@ export function App() {
 
       // Materialize quick-inbox draft on first typed character (or buffer offline)
       const current = docRef.current;
-      if (current?.isDraft && nextContent.length === 0 && current.draftQueueId) {
-        applyQueueWrite(removeQueuedInbox(current.draftQueueId));
-        setDoc((prev) =>
-          prev && prev.isDraft ? { ...prev, draftQueueId: undefined } : prev,
-        );
+      if (current?.isDraft && isDraftOnlyPlaceholders(nextContent)) {
+        if (nextContent.length === 0 && current.draftQueueId) {
+          applyQueueWrite(removeQueuedInbox(current.draftQueueId));
+          setDoc((prev) =>
+            prev && prev.isDraft ? { ...prev, draftQueueId: undefined } : prev,
+          );
+        }
         return;
       }
       if (current?.isDraft && nextContent.length > 0) {
@@ -2570,9 +2608,49 @@ export function App() {
         )}
 
         <div className="paper-stage">
-          <div className="paper-card">
+          <div
+            className={
+              editorDragActive && doc && desktopHelpers && !(compareSession && viewport === 'desktop')
+                ? 'paper-card is-drop-active'
+                : 'paper-card'
+            }
+          >
             {showDesktopSidebar && sidebarElement}
-            <div className="paper-card-main">
+            <div
+              className="paper-card-main"
+              onDragEnter={(e) => {
+                if (!doc || !desktopHelpers || (compareSession && viewport === 'desktop')) return;
+                if (!Array.from(e.dataTransfer?.types ?? []).includes('Files')) return;
+                dragDepthRef.current += 1;
+                setEditorDragActive(true);
+              }}
+              onDragOver={(e) => {
+                if (!doc || !desktopHelpers || (compareSession && viewport === 'desktop')) return;
+                if (!Array.from(e.dataTransfer?.types ?? []).includes('Files')) return;
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'copy';
+              }}
+              onDragLeave={() => {
+                if (!editorDragActive && dragDepthRef.current === 0) return;
+                dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+                if (dragDepthRef.current === 0) {
+                  setEditorDragActive(false);
+                }
+              }}
+              onDrop={(e) => {
+                dragDepthRef.current = 0;
+                setEditorDragActive(false);
+                if (!doc || !desktopHelpers || (compareSession && viewport === 'desktop')) return;
+                if (e.defaultPrevented) return;
+                const droppedFiles = e.dataTransfer?.files ? Array.from(e.dataTransfer.files) : [];
+                if (droppedFiles.length === 0) return;
+                e.preventDefault();
+                editorHandleRef.current?.uploadImageFiles(droppedFiles, {
+                  x: e.clientX,
+                  y: e.clientY,
+                });
+              }}
+            >
               {doc ? (
                 <>
                   {conflictActive && !missingOnDisk && !(compareSession && viewport === 'desktop') && (
@@ -2699,7 +2777,15 @@ export function App() {
                     }
                   >
                     <MarkdownEditor
-                      filePath={doc.isDraft ? '__draft__' : doc.path}
+                      filePath={
+                        doc.isDraft
+                          ? inboxDir
+                            ? `${inboxDir}/__draft__.md`
+                            : '__draft__.md'
+                          : doc.path
+                      }
+                      isDraft={doc.isDraft}
+                      inboxDir={inboxDir}
                       docVersion={doc.docVersion}
                       initialContent={doc.content}
                       lineWidth={lineWidth}
@@ -2723,6 +2809,9 @@ export function App() {
                       onStatsChange={setDocStats}
                       onOpenWikiLink={handleOpenWikiLink}
                       onOpenImage={(src, alt) => setLightboxImage({ src, alt })}
+                      onImageError={(message) => showToast(message, { durationMs: 4500 })}
+                      onUnauthorized={handleImageUploadUnauthorized}
+                      onUploadAsset={uploadAsset}
                       onFocusChange={setEditorFocused}
                       editorHandleRef={editorHandleRef}
                     />

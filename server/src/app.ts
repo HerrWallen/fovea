@@ -17,6 +17,7 @@ import { FsService, HttpError, validateRelativeDirPath } from './fs-service.js';
 export interface BuildAppOptions {
   rootRealPath: string;
   inboxDir?: string;
+  assetsDir?: string;
   auth: AuthConfig;
   trustProxy?: boolean | string;
   logLevel?: string;
@@ -85,7 +86,21 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
 
   const fsService = new FsService(options.rootRealPath);
   const normalizedInboxDir = validateRelativeDirPath(options.inboxDir ?? '', 'INBOX_DIR').join('/');
+  const normalizedAssetsDir =
+    validateRelativeDirPath(options.assetsDir?.trim() || 'attachments', 'ASSETS_DIR').join('/') ||
+    'attachments';
   const rateLimiter = options.rateLimiter ?? new LoginRateLimiter();
+
+  // Accept raw binary image payloads on /api/asset without base64 overhead
+  const parseBinaryBody = (
+    _request: unknown,
+    payload: Buffer,
+    done: (err: Error | null, body?: Buffer) => void,
+  ) => {
+    done(null, payload);
+  };
+  app.addContentTypeParser('application/octet-stream', { parseAs: 'buffer' }, parseBinaryBody);
+  app.addContentTypeParser(/^image\/.*/, { parseAs: 'buffer' }, parseBinaryBody);
 
   // --- Global authentication & sliding session hook ---
   app.addHook('onRequest', async (request, reply) => {
@@ -140,16 +155,22 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     }
 
     app.log.error(err);
+    const errCode = (err as { code?: unknown }).code;
+    const rawStatus = (err as { statusCode?: unknown }).statusCode;
     const statusCode =
-      typeof (err as { statusCode?: unknown }).statusCode === 'number'
-        ? (err as { statusCode: number }).statusCode
-        : 500;
+      errCode === 'FST_ERR_CTP_BODY_TOO_LARGE'
+        ? 413
+        : typeof rawStatus === 'number'
+          ? rawStatus
+          : 500;
     return reply.status(statusCode).send({
-      error: statusCode >= 500 ? 'internal_error' : 'bad_request',
+      error: statusCode === 413 ? 'payload_too_large' : statusCode >= 500 ? 'internal_error' : 'bad_request',
       message:
-        statusCode >= 500
-          ? 'Ett internt serverfel inträffade.'
-          : (err as Error).message,
+        statusCode === 413
+          ? 'Bilden är för stor (max 10 MiB).'
+          : statusCode >= 500
+            ? 'Ett internt serverfel inträffade.'
+            : (err as Error).message,
     });
   });
 
@@ -206,7 +227,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   // --- Protected File API routes ---
 
   app.get('/api/index', async () => {
-    return fsService.listIndex(normalizedInboxDir);
+    return fsService.listIndex(normalizedInboxDir, normalizedAssetsDir);
   });
 
   app.get<{ Querystring: { q?: string; dir?: string } }>('/api/search', async (request) => {
@@ -214,7 +235,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   });
 
   app.get<{ Querystring: { path?: string } }>('/api/tree', async (request) => {
-    return fsService.listDirectory(request.query.path ?? '');
+    return fsService.listDirectory(request.query.path ?? '', normalizedAssetsDir);
   });
 
   app.post<{ Body: { dir?: string; name?: string } }>('/api/folder', async (request, reply) => {
@@ -288,6 +309,36 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
       return reply.send(asset.data);
     },
   );
+
+  app.post('/api/asset', async (request, reply) => {
+    const rawBody = request.body;
+    let buffer: Buffer;
+    if (Buffer.isBuffer(rawBody)) {
+      buffer = rawBody;
+    } else if (typeof rawBody === 'string') {
+      buffer = Buffer.from(rawBody, 'utf8');
+    } else {
+      throw new HttpError(400, 'invalid_body', 'Bilddata saknas i förfrågan.');
+    }
+
+    const rawNameHeader = request.headers['x-file-name'];
+    const rawQueryName = (request.query as Record<string, unknown> | undefined)?.filename;
+    const rawNameParam =
+      typeof rawNameHeader === 'string'
+        ? rawNameHeader
+        : typeof rawQueryName === 'string'
+          ? rawQueryName
+          : '';
+    let decodedName = rawNameParam;
+    try {
+      decodedName = decodeURIComponent(rawNameParam);
+    } catch {
+      // Keep raw string if malformed encoding
+    }
+
+    const saved = await fsService.saveImageAsset(normalizedAssetsDir, buffer, decodedName);
+    return reply.status(201).send(saved);
+  });
 
   app.post<{
     Body: { dir?: string; name?: string; content?: string };

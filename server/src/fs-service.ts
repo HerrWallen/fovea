@@ -57,6 +57,14 @@ export interface IndexResponse {
   dirs: string[];
   files: string[];
   inboxDir: string;
+  assetsDir: string;
+}
+
+export interface UploadedAssetResponse {
+  path: string;
+  name: string;
+  mime: string;
+  size: number;
 }
 
 export interface FolderResponse {
@@ -113,6 +121,77 @@ const TRASH_DIR_NAME = '.trash';
 const MAX_SEARCH_FILE_BYTES = 2 * 1024 * 1024;
 const MAX_SEARCH_FILE_HITS = 50;
 const SEARCH_CONCURRENCY = 12;
+const MAX_UPLOAD_IMAGE_BYTES = 10 * 1024 * 1024;
+const GENERIC_IMAGE_STEM_RE = /^(?:|blob|image|paste|pasted[-_ ]?image|screenshot)$/i;
+
+function formatAssetTimestamp(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
+}
+
+export function detectImageFormatFromBuffer(
+  buf: Buffer,
+): { ext: '.png' | '.jpg' | '.gif' | '.webp'; mime: string } | null {
+  if (
+    buf.length >= 8 &&
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47 &&
+    buf[4] === 0x0d &&
+    buf[5] === 0x0a &&
+    buf[6] === 0x1a &&
+    buf[7] === 0x0a
+  ) {
+    return { ext: '.png', mime: 'image/png' };
+  }
+
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return { ext: '.jpg', mime: 'image/jpeg' };
+  }
+
+  if (buf.length >= 6) {
+    const header6 = buf.subarray(0, 6).toString('ascii');
+    if (header6 === 'GIF87a' || header6 === 'GIF89a') {
+      return { ext: '.gif', mime: 'image/gif' };
+    }
+  }
+
+  if (
+    buf.length >= 12 &&
+    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buf.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return { ext: '.webp', mime: 'image/webp' };
+  }
+
+  return null;
+}
+
+export function sanitizeAssetStem(rawFileName: string | undefined): string | null {
+  if (!rawFileName) return null;
+  const baseName = path.posix.basename(rawFileName.replace(/\\/g, '/')).trim();
+  if (!baseName) return null;
+
+  const dotIdx = baseName.lastIndexOf('.');
+  if (dotIdx === 0) return null;
+  const rawStem = dotIdx > 0 ? baseName.slice(0, dotIdx) : baseName;
+  if (GENERIC_IMAGE_STEM_RE.test(rawStem.trim())) {
+    return null;
+  }
+
+  const normalized = rawStem
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^[-_.]+|[-_.]+$/g, '')
+    .slice(0, 80)
+    .replace(/[-_.]+$/g, '');
+
+  return normalized.length > 0 ? normalized : null;
+}
 
 /**
  * Validates a relative POSIX directory path (may be empty for root).
@@ -335,9 +414,56 @@ export class FsService {
     return { absolutePath, realPath };
   }
 
-  async listDirectory(rawPath = ''): Promise<TreeResponse> {
+  private async hasMarkdownFilesRecursive(
+    dirReal: string,
+    visitedDirs = new Set<string>(),
+  ): Promise<boolean> {
+    if (visitedDirs.has(dirReal)) return false;
+    visitedDirs.add(dirReal);
+
+    let entries;
+    try {
+      entries = await fs.readdir(dirReal, { withFileTypes: true });
+    } catch {
+      return false;
+    }
+
+    for (const entry of entries) {
+      if (entry.name.startsWith('.')) continue;
+      const abs = path.join(dirReal, entry.name);
+      let real: string;
+      try {
+        real = await fs.realpath(abs);
+      } catch {
+        continue;
+      }
+      if (!isWithinRoot(this.rootRealPath, real)) continue;
+
+      let stat;
+      try {
+        stat = await fs.stat(real);
+      } catch {
+        continue;
+      }
+
+      if (stat.isFile() && isMarkdownFile(entry.name)) {
+        return true;
+      }
+      if (stat.isDirectory()) {
+        if (await this.hasMarkdownFilesRecursive(real, visitedDirs)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  async listDirectory(rawPath = '', assetsDir = 'attachments'): Promise<TreeResponse> {
     const segments = this.parseRelativePath(rawPath, true);
     const { realPath } = await this.resolveExistingPath(segments);
+    const normalizedAssetsDir = validateRelativeDirPath(assetsDir || 'attachments', 'ASSETS_DIR').join(
+      '/',
+    );
 
     const dirStat = await fs.stat(realPath);
     if (!dirStat.isDirectory()) {
@@ -374,6 +500,13 @@ export class FsService {
       const relPath = [...segments, entry.name].join('/');
 
       if (entryStat.isDirectory()) {
+        if (
+          normalizedAssetsDir &&
+          (relPath === normalizedAssetsDir || relPath.startsWith(`${normalizedAssetsDir}/`))
+        ) {
+          const hasMd = await this.hasMarkdownFilesRecursive(entryRealPath);
+          if (!hasMd) continue;
+        }
         entries.push({
           name: entry.name,
           path: relPath,
@@ -564,10 +697,13 @@ export class FsService {
    * Recursively lists all visible subdirectories and .md files under rootRealPath.
    * Skips hidden entries ("."), non-.md files, broken symlinks, symlinks escaping root, and symlink cycles.
    */
-  async listIndex(inboxDir = ''): Promise<IndexResponse> {
+  async listIndex(inboxDir = '', assetsDir = 'attachments'): Promise<IndexResponse> {
     const dirs: string[] = [];
     const files: string[] = [];
     const visitedRealDirs = new Set<string>([this.rootRealPath]);
+    const normalizedAssetsDir = validateRelativeDirPath(assetsDir || 'attachments', 'ASSETS_DIR').join(
+      '/',
+    );
 
     const walk = async (currentRealDir: string, relSegments: string[]): Promise<void> => {
       let dirEntries;
@@ -615,12 +751,22 @@ export class FsService {
 
     await walk(this.rootRealPath, []);
 
+    let visibleDirs = dirs;
+    if (normalizedAssetsDir) {
+      const hasMarkdownInAssets = files.some((f) => f.startsWith(`${normalizedAssetsDir}/`));
+      if (!hasMarkdownInAssets) {
+        visibleDirs = dirs.filter(
+          (d) => d !== normalizedAssetsDir && !d.startsWith(`${normalizedAssetsDir}/`),
+        );
+      }
+    }
+
     const cmp = (a: string, b: string) =>
       a.localeCompare(b, 'sv', { numeric: true, sensitivity: 'base' });
-    dirs.sort(cmp);
+    visibleDirs.sort(cmp);
     files.sort(cmp);
 
-    return { dirs, files, inboxDir };
+    return { dirs: visibleDirs, files, inboxDir, assetsDir: normalizedAssetsDir };
   }
 
   async createFolder(rawParentDir = '', rawName = ''): Promise<FolderResponse> {
@@ -1398,6 +1544,83 @@ export class FsService {
       if (truncated) break;
     }
 
-    return { query, hits, truncated };
+    return {
+      query,
+      hits,
+      truncated,
+    };
+  }
+
+  /**
+   * Validates magic bytes, sanitizes/generates filename, and writes an uploaded image
+   * exclusively into `assetsDir` within `rootRealPath`.
+   */
+  async saveImageAsset(
+    assetsDir: string,
+    data: Buffer,
+    rawFileName?: string,
+    now = new Date(),
+  ): Promise<UploadedAssetResponse> {
+    if (data.byteLength === 0) {
+      throw new HttpError(400, 'empty_file', 'Bildfilen är tom.');
+    }
+    if (data.byteLength > MAX_UPLOAD_IMAGE_BYTES) {
+      throw new HttpError(413, 'payload_too_large', 'Bilden är för stor (max 10 MiB).');
+    }
+
+    const detected = detectImageFormatFromBuffer(data);
+    if (!detected) {
+      throw new HttpError(
+        415,
+        'unsupported_media_type',
+        'Endast bildformaten PNG, JPEG, GIF och WebP stöds (SVG tillåts inte).',
+      );
+    }
+
+    const dirSegments = validateRelativeDirPath(assetsDir || 'attachments', 'ASSETS_DIR');
+    if (dirSegments.length === 0) {
+      dirSegments.push('attachments');
+    }
+
+    const targetDirAbs = path.join(this.rootRealPath, ...dirSegments);
+    await fs.mkdir(targetDirAbs, { recursive: true });
+    const targetDirReal = await fs.realpath(targetDirAbs);
+    if (!isWithinRoot(this.rootRealPath, targetDirReal)) {
+      throw new HttpError(403, 'forbidden_path', 'ASSETS_DIR pekar utanför rotmappen.');
+    }
+
+    const stem = sanitizeAssetStem(rawFileName) ?? `bild-${formatAssetTimestamp(now)}`;
+    let fileName = `${stem}${detected.ext}`;
+    let targetPath = path.join(targetDirReal, fileName);
+    let suffix = 1;
+
+    while (true) {
+      let handle;
+      try {
+        handle = await fs.open(targetPath, 'wx');
+        await handle.writeFile(data);
+        await handle.close();
+        break;
+      } catch (err) {
+        await handle?.close().catch(() => {});
+        if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
+          suffix += 1;
+          fileName = `${stem}-${suffix}${detected.ext}`;
+          targetPath = path.join(targetDirReal, fileName);
+          if (suffix > 9999) {
+            throw new HttpError(500, 'asset_collision', 'Kunde inte hitta ledigt filnamn för bilden.');
+          }
+          continue;
+        }
+        throw err;
+      }
+    }
+
+    return {
+      path: [...dirSegments, fileName].join('/'),
+      name: fileName,
+      mime: detected.mime,
+      size: data.byteLength,
+    };
   }
 }

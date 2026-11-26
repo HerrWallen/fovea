@@ -6,6 +6,7 @@ import { validateRelativeDirPath } from './fs-service.js';
 export interface AppConfig {
   dataDir: string;
   inboxDir: string;
+  assetsDir: string;
   port: number;
   host: string;
   trustProxy: boolean | string;
@@ -49,9 +50,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const rawInboxDir = env.INBOX_DIR?.trim() ?? '';
   const inboxSegments = validateRelativeDirPath(rawInboxDir, 'INBOX_DIR');
 
+  const rawAssetsDir = env.ASSETS_DIR?.trim();
+  const assetsSegments = validateRelativeDirPath(
+    rawAssetsDir && rawAssetsDir.length > 0 ? rawAssetsDir : 'attachments',
+    'ASSETS_DIR',
+  );
+
   return {
     dataDir: env.DATA_DIR?.trim() ?? '',
     inboxDir: inboxSegments.join('/'),
+    assetsDir: assetsSegments.join('/') || 'attachments',
     port,
     host: env.HOST?.trim() || '0.0.0.0',
     trustProxy: parseTrustProxy(env.TRUST_PROXY),

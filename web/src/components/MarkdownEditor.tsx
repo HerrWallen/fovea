@@ -3,6 +3,7 @@ import { Compartment, EditorState } from '@codemirror/state';
 import { EditorView, keymap, placeholder } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, undo } from '@codemirror/commands';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
+import { ApiError, uploadAsset, UploadedAssetResponse } from '../api';
 import { computeListIndentTransaction, createAutoPairsExtension } from '../editor/autoPairs';
 import {
   computeReplaceContentTransaction,
@@ -18,6 +19,13 @@ import {
   setDocSearchEffect,
   wrapMatchIndex,
 } from '../editor/docSearch';
+import {
+  buildInsertPlaceholdersTransaction,
+  buildRemovePlaceholderTransaction,
+  buildResolvePlaceholderTransactions,
+  createImagePlaceholderExtension,
+  uploadPlaceholderField,
+} from '../editor/imagePaste';
 import { createListHelpersExtension } from '../editor/listHelpers';
 import { createLivePreviewExtension } from '../editor/livePreview';
 import { createTableWidgetExtension } from '../editor/tableWidget';
@@ -27,7 +35,13 @@ import {
   createTypewriterExtension,
 } from '../editor/writingModes';
 import { computeDocumentStats, DocumentStats } from '../lib/editor-stats';
+import {
+  computeRelativeAssetPath,
+  extractClipboardImages,
+  formatMarkdownImageLink,
+} from '../lib/image-paste';
 import { applyFormatCommand, FormatCommand } from '../lib/markdown-format';
+import { isRetryableNetworkError } from '../lib/save-queue';
 import type { LineWidthMode } from '../lib/storage';
 
 export interface PendingJumpTarget {
@@ -56,11 +70,14 @@ export interface MarkdownEditorHandle {
   ) => { total: number; activeIndex: number };
   replaceDocSearchAll: (query: string, replacement: string) => number;
   jumpToLine: (line: number, query?: string) => void;
+  uploadImageFiles: (files: File[], coords?: { x: number; y: number }) => void;
 }
 
 interface MarkdownEditorProps {
   /** Path of the currently open file (used to resolve relative image assets). */
   filePath: string;
+  isDraft?: boolean;
+  inboxDir?: string;
   /** Incremented whenever a new file is opened or reloaded externally from disk. */
   docVersion: number;
   /** Content to load when docVersion changes. */
@@ -78,6 +95,9 @@ interface MarkdownEditorProps {
   onStatsChange?: (stats: DocumentStats) => void;
   onOpenWikiLink?: (target: string) => void;
   onOpenImage?: (src: string, alt: string) => void;
+  onImageError?: (message: string) => void;
+  onUnauthorized?: () => void;
+  onUploadAsset?: (file: File) => Promise<UploadedAssetResponse>;
   onFocusChange?: (focused: boolean) => void;
   editorHandleRef?: React.MutableRefObject<MarkdownEditorHandle | null>;
 }
@@ -123,6 +143,8 @@ const editorTheme = EditorView.theme({
 
 export function MarkdownEditor({
   filePath,
+  isDraft = false,
+  inboxDir = '',
   docVersion,
   initialContent,
   lineWidth,
@@ -137,6 +159,9 @@ export function MarkdownEditor({
   onStatsChange,
   onOpenWikiLink,
   onOpenImage,
+  onImageError,
+  onUnauthorized,
+  onUploadAsset,
   onFocusChange,
   editorHandleRef,
 }: MarkdownEditorProps) {
@@ -145,26 +170,124 @@ export function MarkdownEditor({
   const focusCompartmentRef = useRef<Compartment>(new Compartment());
   const typewriterCompartmentRef = useRef<Compartment>(new Compartment());
   const desktopHelpersCompartmentRef = useRef<Compartment>(new Compartment());
+  const uploadSeqRef = useRef(0);
+  const lastShiftPasteAtRef = useRef(0);
 
   const filePathRef = useRef(filePath);
+  const isDraftRef = useRef(isDraft);
+  const inboxDirRef = useRef(inboxDir);
+  const desktopHelpersRef = useRef(desktopHelpers);
   const onChangeRef = useRef(onChange);
   const onSaveRef = useRef(onSave);
   const onStatsChangeRef = useRef(onStatsChange);
   const onOpenWikiLinkRef = useRef(onOpenWikiLink);
   const onOpenImageRef = useRef(onOpenImage);
+  const onImageErrorRef = useRef(onImageError);
+  const onUnauthorizedRef = useRef(onUnauthorized);
+  const onUploadAssetRef = useRef(onUploadAsset);
   const onFocusChangeRef = useRef(onFocusChange);
   const onJumpHandledRef = useRef(onJumpHandled);
   const onDocSearchMatchesChangeRef = useRef(onDocSearchMatchesChange);
 
   filePathRef.current = filePath;
+  isDraftRef.current = isDraft;
+  inboxDirRef.current = inboxDir;
+  desktopHelpersRef.current = desktopHelpers;
   onChangeRef.current = onChange;
   onSaveRef.current = onSave;
   onStatsChangeRef.current = onStatsChange;
   onOpenWikiLinkRef.current = onOpenWikiLink;
   onOpenImageRef.current = onOpenImage;
+  onImageErrorRef.current = onImageError;
+  onUnauthorizedRef.current = onUnauthorized;
+  onUploadAssetRef.current = onUploadAsset;
   onFocusChangeRef.current = onFocusChange;
   onJumpHandledRef.current = onJumpHandled;
   onDocSearchMatchesChangeRef.current = onDocSearchMatchesChange;
+
+  const removePendingPlaceholders = (view: EditorView, tokensToRemove: string[]) => {
+    for (const token of tokensToRemove) {
+      if (viewRef.current !== view || !view.dom.isConnected) return;
+      const span = view.state.field(uploadPlaceholderField, false)?.get(token);
+      if (!span) continue;
+      view.dispatch(buildRemovePlaceholderTransaction(view.state.doc.toString(), span, token));
+    }
+  };
+
+  const startImageUploadBatch = async (
+    view: EditorView,
+    files: File[],
+    insertRange: { from: number; to: number },
+  ) => {
+    if (files.length === 0) return;
+    if (viewRef.current !== view || !view.dom.isConnected) return;
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      onImageErrorRef.current?.(
+        'Kan inte ladda upp bild utan anslutning – försök igen när anslutningen är tillbaka.',
+      );
+      return;
+    }
+
+    const batchId = ++uploadSeqRef.current;
+    const tokens = files.map((_, idx) => `img-${batchId}-${idx}`);
+    view.dispatch(buildInsertPlaceholdersTransaction(insertRange.from, insertRange.to, tokens));
+
+    const uploader = onUploadAssetRef.current ?? uploadAsset;
+    for (let i = 0; i < files.length; i++) {
+      if (viewRef.current !== view || !view.dom.isConnected) return;
+
+      const token = tokens[i];
+      const preSpan = view.state.field(uploadPlaceholderField, false)?.get(token);
+      if (!preSpan) continue;
+
+      try {
+        const uploaded = await uploader(files[i]);
+        if (viewRef.current !== view || !view.dom.isConnected) return;
+
+        const currentSpan = view.state.field(uploadPlaceholderField, false)?.get(token);
+        if (!currentSpan) continue;
+
+        const relPath = computeRelativeAssetPath(filePathRef.current, uploaded.path, {
+          isDraft: isDraftRef.current,
+          inboxDir: inboxDirRef.current,
+        });
+        const markdownLink = formatMarkdownImageLink(relPath);
+        const { clearPlaceholder, insertLink } = buildResolvePlaceholderTransactions(
+          view.state.doc.length,
+          currentSpan,
+          token,
+          markdownLink,
+        );
+        view.dispatch(clearPlaceholder);
+        view.dispatch(insertLink);
+      } catch (err) {
+        if (viewRef.current !== view || !view.dom.isConnected) return;
+
+        if (err instanceof ApiError && err.status === 401) {
+          removePendingPlaceholders(view, tokens.slice(i));
+          onUnauthorizedRef.current?.();
+          return;
+        }
+
+        if (
+          isRetryableNetworkError(err) ||
+          (typeof navigator !== 'undefined' && navigator.onLine === false)
+        ) {
+          removePendingPlaceholders(view, tokens.slice(i));
+          onImageErrorRef.current?.(
+            'Kan inte ladda upp bild utan anslutning – försök igen när anslutningen är tillbaka.',
+          );
+          return;
+        }
+
+        removePendingPlaceholders(view, [token]);
+        onImageErrorRef.current?.(
+          err instanceof Error && err.message ? err.message : 'Kunde inte ladda upp bilden.',
+        );
+      }
+    }
+  };
 
   useEffect(() => {
     const container = containerRef.current;
@@ -216,6 +339,58 @@ export function MarkdownEditor({
           onOpenImage: (src, alt) => onOpenImageRef.current?.(src, alt),
         }),
         createDocSearchExtension(),
+        createImagePlaceholderExtension(),
+        EditorView.domEventHandlers({
+          keydown: (event) => {
+            if (
+              (event.metaKey || event.ctrlKey) &&
+              event.shiftKey &&
+              event.key.toLowerCase() === 'v'
+            ) {
+              lastShiftPasteAtRef.current = performance.now();
+            }
+            return false;
+          },
+          paste: (event, editorView) => {
+            const shiftHeld =
+              lastShiftPasteAtRef.current > 0 &&
+              performance.now() - lastShiftPasteAtRef.current < 400;
+            lastShiftPasteAtRef.current = 0;
+
+            const images = extractClipboardImages(event.clipboardData, shiftHeld);
+            if (images.length === 0) {
+              return false;
+            }
+            event.preventDefault();
+            const sel = editorView.state.selection.main;
+            void startImageUploadBatch(editorView, images, { from: sel.from, to: sel.to });
+            return true;
+          },
+          dragover: (event) => {
+            if (!desktopHelpersRef.current) return false;
+            const types = Array.from(event.dataTransfer?.types ?? []);
+            if (!types.includes('Files')) return false;
+            event.preventDefault();
+            return true;
+          },
+          drop: (event, editorView) => {
+            if (!desktopHelpersRef.current) return false;
+            const files = event.dataTransfer?.files ? Array.from(event.dataTransfer.files) : [];
+            if (files.length === 0) return false;
+            event.preventDefault();
+            const dropPos = editorView.posAtCoords({ x: event.clientX, y: event.clientY });
+            const range =
+              dropPos !== null
+                ? { from: dropPos, to: dropPos }
+                : {
+                    from: editorView.state.selection.main.from,
+                    to: editorView.state.selection.main.to,
+                  };
+            editorView.focus();
+            void startImageUploadBatch(editorView, files, range);
+            return true;
+          },
+        }),
         desktopComp.of([
           createAutoPairsExtension(desktopHelpers),
           createWordHighlightExtension(desktopHelpers),
@@ -351,6 +526,17 @@ export function MarkdownEditor({
           const v = viewRef.current;
           if (!v) return;
           v.dispatch(computeJumpToLineTransaction(v.state, line, query));
+        },
+        uploadImageFiles: (files, coords) => {
+          const v = viewRef.current;
+          if (!v || files.length === 0) return;
+          const pos = coords ? v.posAtCoords(coords) : null;
+          const range =
+            pos !== null
+              ? { from: pos, to: pos }
+              : { from: v.state.selection.main.from, to: v.state.selection.main.to };
+          v.focus();
+          void startImageUploadBatch(v, files, range);
         },
       };
     }

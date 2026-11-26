@@ -33,6 +33,8 @@ services:
       DATA_DIR: /data
       # Valfri relativ mapp inom /data för snabb-inbox ("Skapa ny", t.ex. "Inbox"):
       # INBOX_DIR: Inbox
+      # Valfri relativ mapp inom /data för inklistrade bilder (standard: "attachments"):
+      # ASSETS_DIR: attachments
       PORT: "3000"
       # Sätt till "true" när appen körs bakom Nginx Proxy Manager
       TRUST_PROXY: "${TRUST_PROXY:-true}"
