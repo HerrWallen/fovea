@@ -6,6 +6,7 @@ import {
   ViewPlugin,
   ViewUpdate,
 } from '@codemirror/view';
+import { externalReloadAnnotation } from './contentSync';
 
 /**
  * iA Writer-style paragraph focus mode:
@@ -81,6 +82,7 @@ export function createTypewriterExtension(enabled: boolean): Extension {
 
   return EditorView.updateListener.of((update) => {
     if (!update.docChanged && !update.selectionSet) return;
+    if (update.transactions.some((tr) => tr.annotation(externalReloadAnnotation))) return;
     const view = update.view;
     const head = view.state.selection.main.head;
 

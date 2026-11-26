@@ -16,6 +16,7 @@ import {
   saveFileKeepalive,
 } from './api';
 import { DesktopSidebar } from './components/DesktopSidebar';
+import { ConflictCompareView } from './components/ConflictCompareView';
 import { EditorToolbar } from './components/EditorToolbar';
 import { FolderPickerModal } from './components/FolderPickerModal';
 import { LoginForm } from './components/LoginForm';
@@ -81,6 +82,17 @@ interface OpenDocument {
   isDraft?: boolean;
 }
 
+interface CompareSession {
+  filePath: string;
+  diskContent: string;
+  diskEtag: string;
+  diskMtime?: string;
+  diskBirthtime?: string;
+  diskChangedAgain: boolean;
+  busy: boolean;
+  error: string | null;
+}
+
 export function App() {
   // Auth state
   const [authState, setAuthState] = useState<'checking' | 'authenticated' | 'unauthenticated'>(() =>
@@ -112,6 +124,8 @@ export function App() {
   const [saving, setSaving] = useState(false);
   const [editorError, setEditorError] = useState<string | null>(null);
   const [conflictActive, setConflictActive] = useState(false);
+  const [compareSession, setCompareSession] = useState<CompareSession | null>(null);
+  const [compareLoading, setCompareLoading] = useState(false);
   const [missingOnDisk, setMissingOnDisk] = useState(false);
 
   // Save As state (for 404 deleted/moved file recovery)
@@ -157,10 +171,12 @@ export function App() {
   const isDirtyRef = useRef<boolean>(isDirty);
   const savingRef = useRef<boolean>(saving);
   const filesRef = useRef<string[]>(files);
+  const compareSessionRef = useRef<CompareSession | null>(compareSession);
   docRef.current = doc;
   isDirtyRef.current = isDirty;
   savingRef.current = saving;
   filesRef.current = files;
+  compareSessionRef.current = compareSession;
 
   const tree = useMemo(() => buildFileTree(dirs, files), [dirs, files]);
 
@@ -210,6 +226,12 @@ export function App() {
   }, []);
 
   // Exit focus mode on Escape or if viewport shrinks below desktop
+  useEffect(() => {
+    if (viewport !== 'desktop' && compareSession) {
+      setCompareSession(null);
+    }
+  }, [viewport, compareSession]);
+
   useEffect(() => {
     if (!focusMode) return;
     if (viewport !== 'desktop') {
@@ -453,6 +475,7 @@ export function App() {
 
       setEditorError(null);
       setConflictActive(false);
+      setCompareSession(null);
       setMissingOnDisk(false);
       setShowSaveAs(false);
       setMenuOpen(false);
@@ -511,6 +534,7 @@ export function App() {
 
     setEditorError(null);
     setConflictActive(false);
+    setCompareSession(null);
     setMissingOnDisk(false);
     setShowSaveAs(false);
     setMenuOpen(false);
@@ -617,11 +641,27 @@ export function App() {
   }, []);
 
   const reloadFromDisk = useCallback(
-    async (silentNotice?: string) => {
+    async (silentNotice?: string, options: { preserveView?: boolean } = {}) => {
       const current = docRef.current;
       if (!current || current.isDraft) return;
       try {
         const file = await readFile(current.path);
+        if (docRef.current?.path !== current.path) return;
+        if (
+          options.preserveView &&
+          docRef.current &&
+          docRef.current.content !== docRef.current.savedContent
+        ) {
+          setConflictActive(true);
+          return;
+        }
+        const canPreserveView = Boolean(options.preserveView && editorHandleRef.current);
+        if (canPreserveView) {
+          editorHandleRef.current!.replaceContentPreserveView(file.content, {
+            addToHistory: false,
+            emitChange: false,
+          });
+        }
         setDoc((prev) =>
           prev && prev.path === file.path
             ? {
@@ -631,12 +671,13 @@ export function App() {
                 birthtime: file.birthtime ?? prev.birthtime,
                 savedContent: file.content,
                 content: file.content,
-                docVersion: prev.docVersion + 1,
+                docVersion: canPreserveView ? prev.docVersion : prev.docVersion + 1,
               }
             : prev,
         );
         autosaveRef.current?.resume();
         setConflictActive(false);
+        setCompareSession(null);
         setMissingOnDisk(false);
         setShowSaveAs(false);
         setEditorError(null);
@@ -649,6 +690,7 @@ export function App() {
         } else if (err instanceof ApiError && err.status === 404) {
           setMissingOnDisk(true);
           setConflictActive(false);
+          setCompareSession(null);
         } else {
           setEditorError(err instanceof Error ? err.message : 'Kunde inte ladda om filen.');
         }
@@ -667,9 +709,21 @@ export function App() {
       const meta = await getFileMeta(current.path);
       if (docRef.current?.path !== current.path) return;
 
+      const currentCompare = compareSessionRef.current;
+      if (currentCompare && currentCompare.filePath === current.path) {
+        if (meta.etag !== currentCompare.diskEtag) {
+          setCompareSession((prev) =>
+            prev && prev.filePath === current.path && prev.diskEtag === currentCompare.diskEtag
+              ? { ...prev, diskChangedAgain: true }
+              : prev,
+          );
+        }
+        return;
+      }
+
       if (meta.etag !== current.etag) {
         if (!isDirtyRef.current) {
-          await reloadFromDisk('Uppdaterad från disk');
+          await reloadFromDisk('Uppdaterad från disk', { preserveView: true });
         } else {
           setConflictActive(true);
         }
@@ -681,10 +735,232 @@ export function App() {
         if (docRef.current?.path === current.path) {
           setMissingOnDisk(true);
           setConflictActive(false);
+          setCompareSession(null);
         }
       }
     }
   }, [reloadFromDisk, handleUnauthorized, sessionExpired]);
+
+  const handleOpenCompare = useCallback(async () => {
+    const current = docRef.current;
+    if (!current || current.isDraft || compareLoading) return;
+    setCompareLoading(true);
+    setEditorError(null);
+    try {
+      const file = await readFile(current.path);
+      if (docRef.current?.path !== current.path) return;
+      if (file.content === docRef.current.content) {
+        setDoc((prev) =>
+          prev && prev.path === file.path
+            ? {
+                ...prev,
+                etag: file.etag,
+                mtime: file.mtime,
+                birthtime: file.birthtime ?? prev.birthtime,
+                savedContent: file.content,
+              }
+            : prev,
+        );
+        setConflictActive(false);
+        setMissingOnDisk(false);
+        setCompareSession(null);
+        autosaveRef.current?.resume();
+        showToast('Innehållet är identiskt med filen på disk — konflikten löst');
+        return;
+      }
+      setFocusMode(false);
+      setCompareSession({
+        filePath: file.path,
+        diskContent: file.content,
+        diskEtag: file.etag,
+        diskMtime: file.mtime,
+        diskBirthtime: file.birthtime,
+        diskChangedAgain: false,
+        busy: false,
+        error: null,
+      });
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        setSessionExpired(true);
+        autosaveRef.current?.pause();
+      } else if (err instanceof ApiError && err.status === 404) {
+        setMissingOnDisk(true);
+        setConflictActive(false);
+        setCompareSession(null);
+      } else {
+        setEditorError(err instanceof Error ? err.message : 'Kunde inte hämta diskversionen.');
+      }
+    } finally {
+      setCompareLoading(false);
+    }
+  }, [compareLoading, showToast]);
+
+  const handleRefreshCompare = useCallback(async () => {
+    const current = docRef.current;
+    const session = compareSessionRef.current;
+    if (!current || !session || current.path !== session.filePath) return;
+    setCompareSession((prev) => (prev ? { ...prev, busy: true, error: null } : prev));
+    try {
+      const file = await readFile(current.path);
+      if (docRef.current?.path !== current.path) return;
+      if (file.content === docRef.current.content) {
+        setDoc((prev) =>
+          prev && prev.path === file.path
+            ? {
+                ...prev,
+                etag: file.etag,
+                mtime: file.mtime,
+                birthtime: file.birthtime ?? prev.birthtime,
+                savedContent: file.content,
+              }
+            : prev,
+        );
+        setConflictActive(false);
+        setMissingOnDisk(false);
+        setCompareSession(null);
+        autosaveRef.current?.resume();
+        showToast('Innehållet är identiskt med filen på disk — konflikten löst');
+        return;
+      }
+      setCompareSession({
+        filePath: file.path,
+        diskContent: file.content,
+        diskEtag: file.etag,
+        diskMtime: file.mtime,
+        diskBirthtime: file.birthtime,
+        diskChangedAgain: false,
+        busy: false,
+        error: null,
+      });
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        setSessionExpired(true);
+        autosaveRef.current?.pause();
+        setCompareSession((prev) => (prev ? { ...prev, busy: false } : prev));
+      } else if (err instanceof ApiError && err.status === 404) {
+        setMissingOnDisk(true);
+        setConflictActive(false);
+        setCompareSession(null);
+      } else {
+        setCompareSession((prev) =>
+          prev
+            ? {
+                ...prev,
+                busy: false,
+                error: err instanceof Error ? err.message : 'Kunde inte uppdatera jämförelsen.',
+              }
+            : prev,
+        );
+      }
+    }
+  }, [showToast]);
+
+  const handleApplyCompare = useCallback(
+    async (mergedContent: string) => {
+      const current = docRef.current;
+      const session = compareSessionRef.current;
+      if (!current || !session || current.path !== session.filePath) return;
+
+      setCompareSession((prev) => (prev ? { ...prev, busy: true, error: null } : prev));
+      autosaveRef.current?.cancel();
+      try {
+        const result = await saveFile(current.path, mergedContent, session.diskEtag, false);
+        if (docRef.current?.path !== current.path) return;
+        editorHandleRef.current?.replaceContentPreserveView(mergedContent, {
+          addToHistory: true,
+          emitChange: false,
+        });
+        setDoc((prev) =>
+          prev && prev.path === current.path
+            ? {
+                ...prev,
+                etag: result.etag,
+                mtime: result.mtime,
+                birthtime: result.birthtime ?? prev.birthtime,
+                savedContent: mergedContent,
+                content: mergedContent,
+              }
+            : prev,
+        );
+        setCompareSession(null);
+        setConflictActive(false);
+        setMissingOnDisk(false);
+        setSessionExpired(false);
+        autosaveRef.current?.resume();
+        showToast('Konflikt löst och sparad');
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          setSessionExpired(true);
+          autosaveRef.current?.pause();
+          setCompareSession((prev) => (prev ? { ...prev, busy: false } : prev));
+        } else if (err instanceof ApiError && err.status === 409) {
+          try {
+            const latest = await readFile(current.path);
+            if (docRef.current?.path !== current.path) return;
+            if (latest.content === docRef.current.content) {
+              setDoc((prev) =>
+                prev && prev.path === latest.path
+                  ? {
+                      ...prev,
+                      etag: latest.etag,
+                      mtime: latest.mtime,
+                      birthtime: latest.birthtime ?? prev.birthtime,
+                      savedContent: latest.content,
+                    }
+                  : prev,
+              );
+              setCompareSession(null);
+              setConflictActive(false);
+              autosaveRef.current?.resume();
+              showToast('Innehållet är identiskt med filen på disk — konflikten löst');
+              return;
+            }
+            setCompareSession({
+              filePath: latest.path,
+              diskContent: latest.content,
+              diskEtag: latest.etag,
+              diskMtime: latest.mtime,
+              diskBirthtime: latest.birthtime,
+              diskChangedAgain: false,
+              busy: false,
+              error: 'Filen hann ändras igen på disk under sparningen — jämförelsen uppdaterades.',
+            });
+          } catch (reloadErr) {
+            if (reloadErr instanceof ApiError && reloadErr.status === 404) {
+              setMissingOnDisk(true);
+              setConflictActive(false);
+              setCompareSession(null);
+            } else {
+              setCompareSession((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      busy: false,
+                      error: 'Filen ändrades på disk igen. Klicka Uppdatera jämförelse.',
+                    }
+                  : prev,
+              );
+            }
+          }
+        } else if (err instanceof ApiError && err.status === 404) {
+          setMissingOnDisk(true);
+          setConflictActive(false);
+          setCompareSession(null);
+        } else {
+          setCompareSession((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  busy: false,
+                  error: err instanceof Error ? err.message : 'Kunde inte spara konfliktlösningen.',
+                }
+              : prev,
+          );
+        }
+      }
+    },
+    [showToast],
+  );
 
   useEffect(() => {
     if (!doc || doc.isDraft || authState !== 'authenticated') return;
@@ -719,7 +995,7 @@ export function App() {
 
       if (key === 's') {
         e.preventDefault();
-        if (docRef.current && !missingOnDisk && !showReloginModal) {
+        if (docRef.current && !missingOnDisk && !showReloginModal && !compareSessionRef.current) {
           void handleSave(false);
         }
       } else if (key === 'b' && viewport !== 'mobile') {
@@ -898,6 +1174,7 @@ export function App() {
       await refreshIndex();
       if (dir) expandDir(dir);
       setConflictActive(false);
+      setCompareSession(null);
       setMissingOnDisk(false);
       setShowSaveAs(false);
       setEditorError(null);
@@ -1056,6 +1333,7 @@ export function App() {
     setDoc(null);
     setMissingOnDisk(false);
     setConflictActive(false);
+    setCompareSession(null);
     setShowSaveAs(false);
     setEditorError(null);
     clearLastOpenFile();
@@ -1093,6 +1371,7 @@ export function App() {
     setSessionExpired(false);
     setShowReloginModal(false);
     setConflictActive(false);
+    setCompareSession(null);
     setMissingOnDisk(false);
     clearLastOpenFile();
     window.history.replaceState(null, '', '/login');
@@ -1324,7 +1603,7 @@ export function App() {
             onToggleTypewriter={() => setTypewriterMode((v) => !v)}
             onToggleFocus={() => setFocusMode((v) => !v)}
             onSaveClick={() => {
-              if (!missingOnDisk && !showReloginModal) {
+              if (!missingOnDisk && !showReloginModal && !compareSession) {
                 void handleSave(false);
               }
             }}
@@ -1357,13 +1636,23 @@ export function App() {
             <div className="paper-card-main">
               {doc ? (
                 <>
-                  {conflictActive && !missingOnDisk && (
+                  {conflictActive && !missingOnDisk && !(compareSession && viewport === 'desktop') && (
                     <div className="banner banner-conflict" role="alert">
                       <span>
                         <strong>Filen har ändrats på disk.</strong> Dina lokala ändringar har inte
                         skrivits över.
                       </span>
                       <div className="banner-actions">
+                        {viewport === 'desktop' && (
+                          <button
+                            type="button"
+                            className="btn btn-primary"
+                            onClick={() => void handleOpenCompare()}
+                            disabled={compareLoading}
+                          >
+                            {compareLoading ? 'Hämtar…' : 'Jämför ändringar'}
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="btn"
@@ -1384,25 +1673,47 @@ export function App() {
 
                   {editorError && <div className="error-inline">{editorError}</div>}
 
-                  <MarkdownEditor
-                    filePath={doc.isDraft ? '__draft__' : doc.path}
-                    docVersion={doc.docVersion}
-                    initialContent={doc.content}
-                    lineWidth={lineWidth}
-                    focusMode={focusMode}
-                    typewriterMode={typewriterMode}
-                    desktopHelpers={desktopHelpers}
-                    onChange={handleEditorChange}
-                    onSave={() => {
-                      if (!missingOnDisk && !showReloginModal) {
-                        void handleSave(false);
-                      }
-                    }}
-                    onStatsChange={setDocStats}
-                    onOpenWikiLink={handleOpenWikiLink}
-                    onFocusChange={setEditorFocused}
-                    editorHandleRef={editorHandleRef}
-                  />
+                  {compareSession && viewport === 'desktop' && compareSession.filePath === doc.path && (
+                    <ConflictCompareView
+                      fileName={doc.name}
+                      mineContent={doc.content}
+                      diskContent={compareSession.diskContent}
+                      diskChangedAgain={compareSession.diskChangedAgain}
+                      busy={compareSession.busy}
+                      error={compareSession.error}
+                      onRefreshDisk={() => void handleRefreshCompare()}
+                      onApply={(merged) => void handleApplyCompare(merged)}
+                      onCancel={() => setCompareSession(null)}
+                    />
+                  )}
+
+                  <div
+                    className={
+                      compareSession && viewport === 'desktop'
+                        ? 'editor-cm-hidden'
+                        : 'editor-cm-wrapper'
+                    }
+                  >
+                    <MarkdownEditor
+                      filePath={doc.isDraft ? '__draft__' : doc.path}
+                      docVersion={doc.docVersion}
+                      initialContent={doc.content}
+                      lineWidth={lineWidth}
+                      focusMode={focusMode}
+                      typewriterMode={typewriterMode}
+                      desktopHelpers={desktopHelpers}
+                      onChange={handleEditorChange}
+                      onSave={() => {
+                        if (!missingOnDisk && !showReloginModal && !compareSession) {
+                          void handleSave(false);
+                        }
+                      }}
+                      onStatsChange={setDocStats}
+                      onOpenWikiLink={handleOpenWikiLink}
+                      onFocusChange={setEditorFocused}
+                      editorHandleRef={editorHandleRef}
+                    />
+                  </div>
                 </>
               ) : (
                 <div className="editor-placeholder">

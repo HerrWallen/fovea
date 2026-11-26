@@ -4,6 +4,11 @@ import { EditorView, keymap, placeholder } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, undo } from '@codemirror/commands';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { computeListIndentTransaction, createAutoPairsExtension } from '../editor/autoPairs';
+import {
+  computeReplaceContentTransaction,
+  externalReloadAnnotation,
+  ReplaceContentOptions,
+} from '../editor/contentSync';
 import { createListHelpersExtension } from '../editor/listHelpers';
 import { createLivePreviewExtension } from '../editor/livePreview';
 import { createTableWidgetExtension } from '../editor/tableWidget';
@@ -22,6 +27,7 @@ export interface MarkdownEditorHandle {
   undo: () => void;
   focus: () => void;
   blur: () => void;
+  replaceContentPreserveView: (nextContent: string, options?: ReplaceContentOptions) => void;
 }
 
 interface MarkdownEditorProps {
@@ -175,7 +181,10 @@ export function MarkdownEditor({
         focusComp.of(createFocusParagraphExtension(focusMode)),
         typewriterComp.of(createTypewriterExtension(typewriterMode)),
         EditorView.updateListener.of((update) => {
-          if (update.docChanged) {
+          const isExternalSync = update.transactions.some((tr) =>
+            tr.annotation(externalReloadAnnotation),
+          );
+          if (update.docChanged && !isExternalSync) {
             onChangeRef.current(update.state.doc.toString());
           }
           if (update.docChanged || update.selectionSet) {
@@ -227,6 +236,23 @@ export function MarkdownEditor({
         blur: () => {
           viewRef.current?.contentDOM.blur();
           onFocusChangeRef.current?.(false);
+        },
+        replaceContentPreserveView: (nextContent, options) => {
+          const v = viewRef.current;
+          if (!v) return;
+          const tr = computeReplaceContentTransaction(v.state, nextContent, options);
+          if (!tr) return;
+          const prevScrollTop = v.scrollDOM.scrollTop;
+          const prevScrollLeft = v.scrollDOM.scrollLeft;
+          v.dispatch(tr);
+          // Restore scroll position synchronously and after CodeMirror's measure cycle
+          v.scrollDOM.scrollTop = prevScrollTop;
+          v.scrollDOM.scrollLeft = prevScrollLeft;
+          requestAnimationFrame(() => {
+            if (!v.dom.isConnected) return;
+            v.scrollDOM.scrollTop = prevScrollTop;
+            v.scrollDOM.scrollLeft = prevScrollLeft;
+          });
         },
       };
     }
