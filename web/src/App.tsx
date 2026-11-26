@@ -210,6 +210,24 @@ export function App() {
   const [pendingJump, setPendingJump] = useState<PendingJumpTarget | null>(null);
   const [lightboxImage, setLightboxImage] = useState<{ src: string; alt: string } | null>(null);
 
+  // Subtle notice (with optional action button such as Undo)
+  const [toast, setToast] = useState<{
+    message: string;
+    actionLabel?: string;
+    onAction?: () => void | Promise<void>;
+  } | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const editorHandleRef = useRef<MarkdownEditorHandle | null>(null);
+  const autosaveRef = useRef<AutosaveController | null>(null);
+  const creatingDraftRef = useRef(false);
+  const bootstrappedAuthRef = useRef(false);
+  const dragDepthRef = useRef(0);
+  const flushingQueueRef = useRef(false);
+  const retryStepRef = useRef(0);
+  const retryTimerRef = useRef<number | null>(null);
+
   useEffect(() => {
     if (!doc || !desktopHelpers || (compareSession && viewport === 'desktop')) {
       dragDepthRef.current = 0;
@@ -232,24 +250,6 @@ export function App() {
       window.removeEventListener('blur', clearDrag);
     };
   }, [editorDragActive]);
-
-  // Subtle notice (with optional action button such as Undo)
-  const [toast, setToast] = useState<{
-    message: string;
-    actionLabel?: string;
-    onAction?: () => void | Promise<void>;
-  } | null>(null);
-  const toastTimerRef = useRef<number | null>(null);
-  const searchInputRef = useRef<HTMLInputElement | null>(null);
-  const menuRef = useRef<HTMLDivElement | null>(null);
-  const editorHandleRef = useRef<MarkdownEditorHandle | null>(null);
-  const autosaveRef = useRef<AutosaveController | null>(null);
-  const creatingDraftRef = useRef(false);
-  const bootstrappedAuthRef = useRef(false);
-  const dragDepthRef = useRef(0);
-  const flushingQueueRef = useRef(false);
-  const retryStepRef = useRef(0);
-  const retryTimerRef = useRef<number | null>(null);
 
   const openQueuedFile = useMemo(
     () => (doc && !doc.isDraft ? findQueuedFile(saveQueue, doc.path) : undefined),
@@ -2115,35 +2115,6 @@ export function App() {
     setAuthState('unauthenticated');
   };
 
-  if (authState === 'checking') {
-    return (
-      <div className="login-page">
-        <div className="empty-state">Laddar…</div>
-      </div>
-    );
-  }
-
-  if (authState === 'unauthenticated') {
-    return (
-      <div className="login-page">
-        <LoginForm
-          onSuccess={() => {
-            try {
-              localStorage.setItem('simp-md:has-session', 'true');
-            } catch {
-              // Ignore
-            }
-            if (window.location.pathname === '/login') {
-              window.history.replaceState(null, '', '/');
-            }
-            setSessionExpired(false);
-            setAuthState('authenticated');
-          }}
-        />
-      </div>
-    );
-  }
-
   const handleTrashFile = useCallback(
     async (filePath: string) => {
       if (viewport !== 'desktop') return;
@@ -2287,6 +2258,35 @@ export function App() {
     },
     [viewport, refreshIndex, showToast, handleUnauthorized],
   );
+
+  if (authState === 'checking') {
+    return (
+      <div className="login-page">
+        <div className="empty-state">Laddar…</div>
+      </div>
+    );
+  }
+
+  if (authState === 'unauthenticated') {
+    return (
+      <div className="login-page">
+        <LoginForm
+          onSuccess={() => {
+            try {
+              localStorage.setItem('simp-md:has-session', 'true');
+            } catch {
+              // Ignore
+            }
+            if (window.location.pathname === '/login') {
+              window.history.replaceState(null, '', '/');
+            }
+            setSessionExpired(false);
+            setAuthState('authenticated');
+          }}
+        />
+      </div>
+    );
+  }
 
   const sidebarElement = (
     <DesktopSidebar
