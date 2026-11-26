@@ -14,6 +14,7 @@ import {
   PanelLeft,
   Quote,
   Sun,
+  Trash2,
 } from 'lucide-react';
 import type { RefObject } from 'react';
 import type { FormatCommand } from '../lib/markdown-format';
@@ -48,6 +49,8 @@ interface EditorToolbarProps {
   onToggleMenu: () => void;
   onOpenRename: () => void;
   onOpenMove: () => void;
+  onTrashFile?: () => void;
+  onOpenTrash?: () => void;
   onChangeTheme: (mode: ThemeMode) => void;
   onLogout: () => void;
 }
@@ -81,6 +84,8 @@ export function EditorToolbar({
   onToggleMenu,
   onOpenRename,
   onOpenMove,
+  onTrashFile,
+  onOpenTrash,
   onChangeTheme,
   onLogout,
 }: EditorToolbarProps) {
@@ -385,6 +390,36 @@ export function EditorToolbar({
                     onClick={onOpenMove}
                   >
                     Flytta till mapp…
+                  </button>
+                  {viewport === 'desktop' && onTrashFile && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="dropdown-item dropdown-item-row dropdown-item-danger"
+                      onClick={onTrashFile}
+                    >
+                      <span className="dropdown-item-left">
+                        <Trash2 size={14} strokeWidth={1.8} />
+                        <span>Flytta till papperskorg</span>
+                      </span>
+                    </button>
+                  )}
+                  <div className="dropdown-separator" />
+                </>
+              )}
+
+              {viewport === 'desktop' && onOpenTrash && (
+                <>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="dropdown-item dropdown-item-row"
+                    onClick={onOpenTrash}
+                  >
+                    <span className="dropdown-item-left">
+                      <Trash2 size={14} strokeWidth={1.8} />
+                      <span>Öppna papperskorg</span>
+                    </span>
                   </button>
                   <div className="dropdown-separator" />
                 </>

@@ -1,0 +1,158 @@
+import { useEffect, useState } from 'react';
+import { RotateCcw, Trash2, X } from 'lucide-react';
+import { ApiError, listTrash, restoreTrashFile, TrashItem, TrashRestoreResponse } from '../api';
+import { getParentDir } from '../lib/storage';
+
+interface TrashModalProps {
+  onRestored: (res: TrashRestoreResponse) => void;
+  onUnauthorized: () => void;
+  onClose: () => void;
+}
+
+function formatTrashDate(iso: string): string {
+  try {
+    const date = new Date(iso);
+    return date.toLocaleString('sv-SE', {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return iso;
+  }
+}
+
+export function TrashModal({ onRestored, onUnauthorized, onClose }: TrashModalProps) {
+  const [items, setItems] = useState<TrashItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [restoringPath, setRestoringPath] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    listTrash()
+      .then((res) => {
+        if (!cancelled) {
+          setItems(res.items);
+        }
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        if (err instanceof ApiError && err.status === 401) {
+          onClose();
+          onUnauthorized();
+          return;
+        }
+        setError(err instanceof Error ? err.message : 'Kunde inte läsa papperskorgen.');
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [onClose, onUnauthorized]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && restoringPath === null) {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose, restoringPath]);
+
+  const handleRestore = async (item: TrashItem) => {
+    if (restoringPath !== null) return;
+    setRestoringPath(item.trashPath);
+    setError(null);
+    try {
+      const res = await restoreTrashFile(item.trashPath);
+      setItems((prev) => prev.filter((x) => x.trashPath !== item.trashPath));
+      onRestored(res);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        onClose();
+        onUnauthorized();
+        return;
+      }
+      setError(err instanceof Error ? err.message : 'Kunde inte återställa filen.');
+    } finally {
+      setRestoringPath(null);
+    }
+  };
+
+  return (
+    <div
+      className="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Papperskorg"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && restoringPath === null) {
+          onClose();
+        }
+      }}
+    >
+      <div className="modal-card trash-modal-card">
+        <div className="modal-header">
+          <h2 className="modal-title trash-modal-title">
+            <Trash2 size={16} strokeWidth={1.9} />
+            <span>Papperskorg</span>
+          </h2>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={onClose}
+            disabled={restoringPath !== null}
+            aria-label="Stäng"
+          >
+            <X size={16} />
+          </button>
+        </div>
+
+        {error && <div className="error-inline">{error}</div>}
+
+        {loading ? (
+          <div className="empty-state">Läser papperskorg…</div>
+        ) : items.length === 0 ? (
+          <div className="empty-state">Papperskorgen är tom.</div>
+        ) : (
+          <ul className="picker-list trash-list">
+            {items.map((item) => {
+              const parent = getParentDir(item.originalPath);
+              const busy = restoringPath === item.trashPath;
+              return (
+                <li key={item.trashPath} className="trash-item-row">
+                  <div className="trash-item-info">
+                    <span className="trash-item-name">{item.name}</span>
+                    <span className="trash-item-meta">
+                      {parent ? `${parent} · ` : ''}
+                      {formatTrashDate(item.mtime)}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={restoringPath !== null}
+                    onClick={() => void handleRestore(item)}
+                  >
+                    <RotateCcw size={13} strokeWidth={2} />
+                    <span>{busy ? 'Återställer…' : 'Återställ'}</span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -5,6 +5,7 @@ import {
   createFile,
   createFolder,
   createInboxFile,
+  deleteEmptyFolder,
   getAuthMe,
   getFileMeta,
   getIndex,
@@ -12,8 +13,10 @@ import {
   moveFile,
   readFile,
   renameFile,
+  restoreTrashFile,
   saveFile,
   saveFileKeepalive,
+  trashFile,
 } from './api';
 import { DesktopSidebar } from './components/DesktopSidebar';
 import { ConflictCompareView } from './components/ConflictCompareView';
@@ -25,6 +28,7 @@ import { MobileFormatBar } from './components/MobileFormatBar';
 import { MobileFileBrowser, MobileStartScreen } from './components/MobileViews';
 import { RenameModal } from './components/RenameModal';
 import { StatusBar } from './components/StatusBar';
+import { TrashModal } from './components/TrashModal';
 import { AutosaveController } from './lib/autosave';
 import { triggerBackgroundSave } from './lib/background-save';
 import { DocumentStats } from './lib/editor-stats';
@@ -67,6 +71,7 @@ import {
   saveExpandedDirs,
   saveLastOpenFile,
   saveLineWidth,
+  saveRecentFiles,
   saveSidebarOpen,
   saveThemeMode,
   saveZoomedDir,
@@ -158,10 +163,11 @@ export function App() {
   const [saveAsName, setSaveAsName] = useState('');
   const [saveAsError, setSaveAsError] = useState<string | null>(null);
 
-  // File menu (⋯) + Rename / Move modals
+  // File menu (⋯) + Rename / Move / Trash modals
   const [menuOpen, setMenuOpen] = useState(false);
   const [showRenameModal, setShowRenameModal] = useState(false);
   const [showMoveModal, setShowMoveModal] = useState(false);
+  const [showTrashModal, setShowTrashModal] = useState(false);
   const [modalBusy, setModalBusy] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
 
@@ -183,8 +189,12 @@ export function App() {
   const [saveQueue, setSaveQueue] = useState<SaveQueueItem[]>(() => loadSaveQueue());
   const [queueStorageWarning, setQueueStorageWarning] = useState<string | null>(null);
 
-  // Subtle notice
-  const [toast, setToast] = useState<string | null>(null);
+  // Subtle notice (with optional action button such as Undo)
+  const [toast, setToast] = useState<{
+    message: string;
+    actionLabel?: string;
+    onAction?: () => void | Promise<void>;
+  } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -333,16 +343,30 @@ export function App() {
     };
   }, [menuOpen]);
 
-  const showToast = useCallback((message: string) => {
-    setToast(message);
-    if (toastTimerRef.current !== null) {
-      window.clearTimeout(toastTimerRef.current);
-    }
-    toastTimerRef.current = window.setTimeout(() => {
-      setToast(null);
-      toastTimerRef.current = null;
-    }, 3000);
-  }, []);
+  const showToast = useCallback(
+    (
+      message: string,
+      options?: {
+        durationMs?: number;
+        actionLabel?: string;
+        onAction?: () => void | Promise<void>;
+      },
+    ) => {
+      setToast({
+        message,
+        actionLabel: options?.actionLabel,
+        onAction: options?.onAction,
+      });
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      toastTimerRef.current = window.setTimeout(() => {
+        setToast(null);
+        toastTimerRef.current = null;
+      }, options?.durationMs ?? 3000);
+    },
+    [],
+  );
 
   const applyQueueWrite = useCallback((res: QueueWriteResult) => {
     setSaveQueue(res.items);
@@ -1949,6 +1973,7 @@ export function App() {
     applyQueueWrite(clearSaveQueue());
     clearZoomedDir();
     setZoomedDir(null);
+    setShowTrashModal(false);
     setDoc(null);
     setSessionExpired(false);
     setShowReloginModal(false);
@@ -1989,6 +2014,150 @@ export function App() {
     );
   }
 
+  const handleTrashFile = useCallback(
+    async (filePath: string) => {
+      if (viewport !== 'desktop') return;
+      const current = docRef.current;
+      const isActive = Boolean(current && !current.isDraft && current.path === filePath);
+
+      if (isActive && current) {
+        if (current.content !== current.savedContent) {
+          if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+            setEditorError('Anslutning krävs för att spara och flytta filen till papperskorgen.');
+            return;
+          }
+          setSaving(true);
+          setEditorError(null);
+          autosaveRef.current?.cancel();
+          try {
+            const saved = await saveFile(current.path, current.content, current.etag, false);
+            applyQueueWrite(removeQueuedFileIfUnchanged(current.path, current.content, saved.etag));
+            setDoc((prev) =>
+              prev && prev.path === current.path
+                ? {
+                    ...prev,
+                    etag: saved.etag,
+                    mtime: saved.mtime,
+                    birthtime: saved.birthtime ?? prev.birthtime,
+                    savedContent: current.content,
+                  }
+                : prev,
+            );
+          } catch (err) {
+            if (err instanceof ApiError && err.status === 401) {
+              setSessionExpired(true);
+              autosaveRef.current?.pause();
+            } else if (err instanceof ApiError && err.status === 409) {
+              setConflictActive(true);
+              autosaveRef.current?.pause();
+            } else if (err instanceof ApiError && err.status === 404) {
+              setMissingOnDisk(true);
+              setConflictActive(false);
+              autosaveRef.current?.pause();
+            } else {
+              setEditorError(err instanceof Error ? err.message : 'Kunde inte spara filen.');
+            }
+            return;
+          } finally {
+            setSaving(false);
+          }
+        }
+      }
+
+      try {
+        const res = await trashFile(filePath);
+        if (isActive) {
+          autosaveRef.current?.cancel();
+          setDoc(null);
+          setConflictActive(false);
+          setCompareSession(null);
+          setMissingOnDisk(false);
+          setShowSaveAs(false);
+          setEditorError(null);
+          clearLastOpenFile();
+          updateFileUrl(null, true);
+        }
+        applyQueueWrite(removeQueuedFile(filePath));
+        setRecentFiles((prev) => saveRecentFiles(prev.filter((p) => p !== filePath)));
+        await refreshIndex();
+
+        showToast(`Flyttad till papperskorgen: ${getBaseName(filePath)}`, {
+          durationMs: 8000,
+          actionLabel: 'Ångra',
+          onAction: async () => {
+            try {
+              const restored = await restoreTrashFile(res.trashedPath);
+              await refreshIndex();
+              if (isActive) {
+                await openFile(restored.restoredPath);
+              }
+              if (restored.renamed) {
+                showToast(`Återställd som ${restored.name}`);
+              } else {
+                showToast(`Återställde ${restored.name}`);
+              }
+            } catch (restoreErr) {
+              if (restoreErr instanceof ApiError && restoreErr.status === 401) {
+                handleUnauthorized();
+                return;
+              }
+              showToast(
+                restoreErr instanceof Error
+                  ? restoreErr.message
+                  : 'Kunde inte ångra borttagningen.',
+              );
+            }
+          },
+        });
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          handleUnauthorized();
+          return;
+        }
+        showToast(err instanceof Error ? err.message : 'Kunde inte flytta filen till papperskorgen.');
+      }
+    },
+    [viewport, applyQueueWrite, refreshIndex, showToast, openFile, handleUnauthorized],
+  );
+
+  const handleDeleteEmptyFolder = useCallback(
+    async (dirPath: string) => {
+      if (viewport !== 'desktop') return;
+      try {
+        await deleteEmptyFolder(dirPath);
+        await refreshIndex();
+        showToast(`Tog bort tom mapp: ${getBaseName(dirPath)}`, {
+          durationMs: 8000,
+          actionLabel: 'Ångra',
+          onAction: async () => {
+            try {
+              await createFolder(getParentDir(dirPath), getBaseName(dirPath));
+              await refreshIndex();
+              showToast(`Återställde mappen ${getBaseName(dirPath)}`);
+            } catch (restoreErr) {
+              if (restoreErr instanceof ApiError && restoreErr.status === 401) {
+                handleUnauthorized();
+                return;
+              }
+              showToast(
+                restoreErr instanceof Error
+                  ? restoreErr.message
+                  : 'Kunde inte återskapa mappen.',
+              );
+            }
+          },
+        });
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          handleUnauthorized();
+          return;
+        }
+        showToast(err instanceof Error ? err.message : 'Kunde inte ta bort mappen.');
+      }
+    },
+    [viewport, refreshIndex, showToast, handleUnauthorized],
+  );
+
   const sidebarElement = (
     <DesktopSidebar
       tree={tree}
@@ -2007,7 +2176,34 @@ export function App() {
       onOpenFile={(p) => void openFile(p)}
       onCreateFile={handleCreateFile}
       onCreateFolder={handleCreateFolder}
+      onTrashFile={viewport === 'desktop' ? (p) => void handleTrashFile(p) : undefined}
+      onDeleteEmptyFolder={
+        viewport === 'desktop' ? (d) => void handleDeleteEmptyFolder(d) : undefined
+      }
     />
+  );
+
+  const toastElement = toast && (
+    <div className="toast" role="status" aria-live="polite">
+      <span>{toast.message}</span>
+      {toast.actionLabel && toast.onAction && (
+        <button
+          type="button"
+          className="toast-action-btn"
+          onClick={() => {
+            const action = toast.onAction!;
+            if (toastTimerRef.current !== null) {
+              window.clearTimeout(toastTimerRef.current);
+              toastTimerRef.current = null;
+            }
+            setToast(null);
+            void action();
+          }}
+        >
+          {toast.actionLabel}
+        </button>
+      )}
+    </div>
   );
 
   // Mobile Start or File Browser full-screen views
@@ -2044,11 +2240,7 @@ export function App() {
           onOpenFile={(p) => void openFile(p)}
           onLogout={() => void handleLogout()}
         />
-        {toast && (
-          <div className="toast" role="status" aria-live="polite">
-            {toast}
-          </div>
-        )}
+        {toastElement}
       </>
     );
   }
@@ -2067,11 +2259,7 @@ export function App() {
           onCreateFile={handleCreateFile}
           onCreateFolder={handleCreateFolder}
         />
-        {toast && (
-          <div className="toast" role="status" aria-live="polite">
-            {toast}
-          </div>
-        )}
+        {toastElement}
       </>
     );
   }
@@ -2261,6 +2449,22 @@ export function App() {
               void refreshIndex();
               setShowMoveModal(true);
             }}
+            onTrashFile={
+              viewport === 'desktop' && doc && !doc.isDraft
+                ? () => {
+                    setMenuOpen(false);
+                    void handleTrashFile(doc.path);
+                  }
+                : undefined
+            }
+            onOpenTrash={
+              viewport === 'desktop'
+                ? () => {
+                    setMenuOpen(false);
+                    setShowTrashModal(true);
+                  }
+                : undefined
+            }
             onChangeTheme={(mode) => {
               handleChangeTheme(mode);
               setMenuOpen(false);
@@ -2417,6 +2621,19 @@ export function App() {
         />
       )}
 
+      {showTrashModal && viewport === 'desktop' && (
+        <TrashModal
+          onRestored={(res) => {
+            void refreshIndex();
+            showToast(
+              res.renamed ? `Återställd som ${res.name}` : `Återställde ${res.name}`,
+            );
+          }}
+          onUnauthorized={handleUnauthorized}
+          onClose={() => setShowTrashModal(false)}
+        />
+      )}
+
       {showReloginModal && (
         <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Logga in igen">
           <LoginForm
@@ -2438,11 +2655,7 @@ export function App() {
         </div>
       )}
 
-      {toast && (
-        <div className="toast" role="status" aria-live="polite">
-          {toast}
-        </div>
-      )}
+      {toastElement}
     </div>
   );
 }

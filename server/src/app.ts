@@ -229,6 +229,25 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     return fsService.moveFile(body.path ?? '', body.targetDir ?? '');
   });
 
+  app.get('/api/trash', async () => {
+    return fsService.listTrash();
+  });
+
+  app.post<{ Body: { path?: string } }>('/api/trash/file', async (request) => {
+    const body = request.body ?? {};
+    return fsService.trashFile(body.path ?? '');
+  });
+
+  app.post<{ Body: { path?: string } }>('/api/trash/folder', async (request) => {
+    const body = request.body ?? {};
+    return fsService.deleteEmptyFolder(body.path ?? '');
+  });
+
+  app.post<{ Body: { trashPath?: string } }>('/api/trash/restore', async (request) => {
+    const body = request.body ?? {};
+    return fsService.restoreTrashFile(body.trashPath ?? '');
+  });
+
   app.post<{ Body: { content?: string } }>('/api/inbox', async (request, reply) => {
     const body = request.body ?? {};
     if (typeof body.content !== 'string') {

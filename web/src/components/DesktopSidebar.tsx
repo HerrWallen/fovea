@@ -8,7 +8,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import { ExternalLink, FilePlus, Folder, FolderPlus, ZoomIn } from 'lucide-react';
+import { ExternalLink, FilePlus, Folder, FolderPlus, Trash2, ZoomIn } from 'lucide-react';
 import {
   type TreeNode,
   buildFileUrl,
@@ -17,6 +17,7 @@ import {
   formatZoomSearchParent,
   getBaseName,
   getSubtreeForZoom,
+  isPathInsideDir,
   matchesSearch,
 } from '../lib/storage';
 import { SimpLogo } from './SimpLogo';
@@ -38,6 +39,8 @@ interface DesktopSidebarProps {
   onOpenFile: (filePath: string) => void;
   onCreateFile: (dir: string, name: string) => Promise<void>;
   onCreateFolder: (dir: string, name: string) => Promise<void>;
+  onTrashFile?: (filePath: string) => void;
+  onDeleteEmptyFolder?: (dirPath: string) => void;
 }
 
 interface SearchResult {
@@ -64,16 +67,18 @@ export function DesktopSidebar({
   onOpenFile,
   onCreateFile,
   onCreateFolder,
+  onTrashFile,
+  onDeleteEmptyFolder,
 }: DesktopSidebarProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedSearchIdx, setSelectedSearchIdx] = useState(0);
 
   // Right-click context menu state (desktop only)
-  const [contextMenu, setContextMenu] = useState<{
-    dirPath: string;
-    x: number;
-    y: number;
-  } | null>(null);
+  const [contextMenu, setContextMenu] = useState<
+    | { kind: 'dir'; path: string; isEmpty: boolean; x: number; y: number }
+    | { kind: 'file'; path: string; x: number; y: number }
+    | null
+  >(null);
   const contextMenuRef = useRef<HTMLDivElement | null>(null);
 
   // Inline create state (file or folder in a specific dir)
@@ -238,6 +243,7 @@ export function DesktopSidebar({
     return nodes.map((node) => {
       if (node.type === 'dir') {
         const isExpanded = expandedDirs.has(node.path);
+        const appearsEmpty = !node.children || node.children.length === 0;
         return (
           <li key={`dir:${node.path}`}>
             <div
@@ -247,7 +253,9 @@ export function DesktopSidebar({
                 if (!enableContextMenu) return;
                 e.preventDefault();
                 setContextMenu({
-                  dirPath: node.path,
+                  kind: 'dir',
+                  path: node.path,
+                  isEmpty: appearsEmpty,
                   x: e.clientX,
                   y: e.clientY,
                 });
@@ -302,6 +310,16 @@ export function DesktopSidebar({
           <div
             className={`tree-row ${isActive ? 'active' : ''}`}
             style={{ paddingLeft: `${22 + depth * 14}px` }}
+            onContextMenu={(e) => {
+              if (!enableContextMenu) return;
+              e.preventDefault();
+              setContextMenu({
+                kind: 'file',
+                path: node.path,
+                x: e.clientX,
+                y: e.clientY,
+              });
+            }}
           >
             <button
               type="button"
@@ -438,6 +456,29 @@ export function DesktopSidebar({
                     className={`tree-row search-result-row ${
                       idx === selectedSearchIdx ? 'selected' : ''
                     } ${item.type === 'file' && activeFilePath === item.path ? 'active' : ''}`}
+                    onContextMenu={(e) => {
+                      if (!enableContextMenu) return;
+                      e.preventDefault();
+                      if (item.type === 'dir') {
+                        const appearsEmpty =
+                          !dirs.some((d) => isPathInsideDir(d, item.path)) &&
+                          !files.some((f) => isPathInsideDir(f, item.path));
+                        setContextMenu({
+                          kind: 'dir',
+                          path: item.path,
+                          isEmpty: appearsEmpty,
+                          x: e.clientX,
+                          y: e.clientY,
+                        });
+                      } else {
+                        setContextMenu({
+                          kind: 'file',
+                          path: item.path,
+                          x: e.clientX,
+                          y: e.clientY,
+                        });
+                      }
+                    }}
                   >
                     <button
                       type="button"
@@ -490,51 +531,109 @@ export function DesktopSidebar({
           ref={contextMenuRef}
           className="sidebar-context-menu"
           role="menu"
-          aria-label={`Val för ${getBaseName(contextMenu.dirPath)}`}
+          aria-label={`Val för ${getBaseName(contextMenu.path)}`}
           style={{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }}
         >
-          <button
-            type="button"
-            role="menuitem"
-            className="dropdown-item dropdown-item-row"
-            onClick={() => {
-              onZoomDir(contextMenu.dirPath);
-              setContextMenu(null);
-            }}
-          >
-            <span className="dropdown-item-left">
-              <ZoomIn size={14} strokeWidth={1.85} />
-              <span>Zooma in</span>
-            </span>
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            className="dropdown-item dropdown-item-row"
-            onClick={() => {
-              openCreateForm('file', contextMenu.dirPath);
-              setContextMenu(null);
-            }}
-          >
-            <span className="dropdown-item-left">
-              <FilePlus size={14} strokeWidth={1.85} />
-              <span>Ny fil</span>
-            </span>
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            className="dropdown-item dropdown-item-row"
-            onClick={() => {
-              openCreateForm('folder', contextMenu.dirPath);
-              setContextMenu(null);
-            }}
-          >
-            <span className="dropdown-item-left">
-              <FolderPlus size={14} strokeWidth={1.85} />
-              <span>Ny mapp</span>
-            </span>
-          </button>
+          {contextMenu.kind === 'dir' ? (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                className="dropdown-item dropdown-item-row"
+                onClick={() => {
+                  onZoomDir(contextMenu.path);
+                  setContextMenu(null);
+                }}
+              >
+                <span className="dropdown-item-left">
+                  <ZoomIn size={14} strokeWidth={1.85} />
+                  <span>Zooma in</span>
+                </span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="dropdown-item dropdown-item-row"
+                onClick={() => {
+                  openCreateForm('file', contextMenu.path);
+                  setContextMenu(null);
+                }}
+              >
+                <span className="dropdown-item-left">
+                  <FilePlus size={14} strokeWidth={1.85} />
+                  <span>Ny fil</span>
+                </span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="dropdown-item dropdown-item-row"
+                onClick={() => {
+                  openCreateForm('folder', contextMenu.path);
+                  setContextMenu(null);
+                }}
+              >
+                <span className="dropdown-item-left">
+                  <FolderPlus size={14} strokeWidth={1.85} />
+                  <span>Ny mapp</span>
+                </span>
+              </button>
+              {contextMenu.isEmpty && onDeleteEmptyFolder && (
+                <>
+                  <div className="dropdown-separator" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="dropdown-item dropdown-item-row dropdown-item-danger"
+                    onClick={() => {
+                      const target = contextMenu.path;
+                      setContextMenu(null);
+                      onDeleteEmptyFolder(target);
+                    }}
+                  >
+                    <span className="dropdown-item-left">
+                      <Trash2 size={14} strokeWidth={1.85} />
+                      <span>Ta bort tom mapp</span>
+                    </span>
+                  </button>
+                </>
+              )}
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                className="dropdown-item dropdown-item-row"
+                onClick={() => {
+                  window.open(buildFileUrl(contextMenu.path), '_blank', 'noopener');
+                  setContextMenu(null);
+                }}
+              >
+                <span className="dropdown-item-left">
+                  <ExternalLink size={14} strokeWidth={1.85} />
+                  <span>Öppna i ny flik</span>
+                </span>
+              </button>
+              {onTrashFile && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="dropdown-item dropdown-item-row dropdown-item-danger"
+                  onClick={() => {
+                    const target = contextMenu.path;
+                    setContextMenu(null);
+                    onTrashFile(target);
+                  }}
+                >
+                  <span className="dropdown-item-left">
+                    <Trash2 size={14} strokeWidth={1.85} />
+                    <span>Flytta till papperskorg</span>
+                  </span>
+                </button>
+              )}
+            </>
+          )}
         </div>
       )}
     </aside>

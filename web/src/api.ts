@@ -39,6 +39,25 @@ export interface MoveRenameResponse extends FileMeta {
   name: string;
 }
 
+export interface TrashFileResponse {
+  trashedPath: string;
+  originalPath: string;
+  name: string;
+}
+
+export interface TrashItem {
+  trashPath: string;
+  originalPath: string;
+  name: string;
+  mtime: string;
+}
+
+export interface TrashRestoreResponse {
+  restoredPath: string;
+  name: string;
+  renamed: boolean;
+}
+
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
@@ -111,6 +130,31 @@ export function moveFile(filePath: string, targetDir: string): Promise<MoveRenam
   return requestJson<MoveRenameResponse>('/api/file/move', {
     method: 'POST',
     body: JSON.stringify({ path: filePath, targetDir }),
+  });
+}
+
+export function trashFile(filePath: string): Promise<TrashFileResponse> {
+  return requestJson<TrashFileResponse>('/api/trash/file', {
+    method: 'POST',
+    body: JSON.stringify({ path: filePath }),
+  });
+}
+
+export function deleteEmptyFolder(dirPath: string): Promise<{ deletedPath: string }> {
+  return requestJson<{ deletedPath: string }>('/api/trash/folder', {
+    method: 'POST',
+    body: JSON.stringify({ path: dirPath }),
+  });
+}
+
+export function listTrash(): Promise<{ items: TrashItem[] }> {
+  return requestJson<{ items: TrashItem[] }>('/api/trash');
+}
+
+export function restoreTrashFile(trashPath: string): Promise<TrashRestoreResponse> {
+  return requestJson<TrashRestoreResponse>('/api/trash/restore', {
+    method: 'POST',
+    body: JSON.stringify({ trashPath }),
   });
 }
 

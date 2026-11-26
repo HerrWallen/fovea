@@ -410,6 +410,14 @@ input {
   background: var(--sm-hover);
 }
 
+.dropdown-item-danger {
+  color: var(--sm-red);
+}
+
+.dropdown-item-danger:hover {
+  background: var(--sm-red-soft);
+}
+
 /* --- Modals (Rename & Folder Picker) --- */
 .modal-card {
   width: 100%;
@@ -1879,6 +1887,9 @@ input {
   position: fixed;
   bottom: 20px;
   right: 20px;
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
   background: var(--sm-text);
   color: var(--sm-paper);
   padding: 8px 14px;
@@ -1886,6 +1897,85 @@ input {
   font-size: 13px;
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.16);
   z-index: 50;
+}
+
+.toast-action-btn {
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: rgba(255, 255, 255, 0.12);
+  color: inherit;
+  padding: 3px 9px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 120ms ease;
+}
+
+.toast-action-btn:hover {
+  background: rgba(255, 255, 255, 0.24);
+}
+
+[data-theme='dark'] .toast-action-btn {
+  border-color: rgba(0, 0, 0, 0.25);
+  background: rgba(0, 0, 0, 0.14);
+}
+
+[data-theme='dark'] .toast-action-btn:hover {
+  background: rgba(0, 0, 0, 0.24);
+}
+
+/* --- Trash modal (desktop) --- */
+.trash-modal-card {
+  max-width: 520px;
+}
+
+.trash-modal-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.trash-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.trash-item-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 6px;
+  border-radius: 8px;
+}
+
+.trash-item-row:hover {
+  background: var(--sm-hover);
+}
+
+.trash-item-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+}
+
+.trash-item-name {
+  font-size: 13.5px;
+  font-weight: 550;
+  color: var(--sm-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.trash-item-meta {
+  font-size: 11.5px;
+  color: var(--sm-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* --- Auth / Login & Logout --- */
