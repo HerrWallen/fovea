@@ -4,7 +4,58 @@ const EXPANDED_DIRS_KEY = 'simp-md:expanded-dirs';
 const THEME_MODE_KEY = 'simp-md:theme-mode';
 const LINE_WIDTH_KEY = 'simp-md:line-width';
 const LAST_OPEN_FILE_KEY = 'simp-md:last-open-file';
+const ZOOMED_DIR_KEY = 'simp-md:zoomed-dir';
 const MAX_RECENT_FILES = 8;
+
+function getDefaultSessionStorage(): Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null {
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      return window.sessionStorage;
+    }
+  } catch {
+    // Ignore restricted sessionStorage access
+  }
+  return null;
+}
+
+export function loadZoomedDir(
+  storage: Pick<Storage, 'getItem'> | null = getDefaultSessionStorage(),
+): string | null {
+  if (!storage) return null;
+  try {
+    const raw = storage.getItem(ZOOMED_DIR_KEY);
+    return raw && raw.trim() ? raw.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveZoomedDir(
+  dirPath: string | null,
+  storage: Pick<Storage, 'setItem' | 'removeItem'> | null = getDefaultSessionStorage(),
+): void {
+  if (!storage) return;
+  try {
+    if (!dirPath || !dirPath.trim()) {
+      storage.removeItem(ZOOMED_DIR_KEY);
+    } else {
+      storage.setItem(ZOOMED_DIR_KEY, dirPath.trim());
+    }
+  } catch {
+    // Ignore
+  }
+}
+
+export function clearZoomedDir(
+  storage: Pick<Storage, 'removeItem'> | null = getDefaultSessionStorage(),
+): void {
+  if (!storage) return;
+  try {
+    storage.removeItem(ZOOMED_DIR_KEY);
+  } catch {
+    // Ignore
+  }
+}
 
 export function loadLastOpenFile(storage: Pick<Storage, 'getItem'> = localStorage): string | null {
   try {
@@ -265,4 +316,48 @@ export function getBaseName(filePath: string): string {
 export function getParentDir(filePath: string): string {
   const idx = filePath.lastIndexOf('/');
   return idx === -1 ? '' : filePath.slice(0, idx);
+}
+
+// --- Folder zoom helpers ---
+
+export function isPathInsideDir(targetPath: string, dirPath: string): boolean {
+  if (!dirPath) return true;
+  return targetPath.startsWith(`${dirPath}/`);
+}
+
+export function filterDirsForZoom(dirs: string[], zoomedDir: string | null): string[] {
+  if (!zoomedDir) return dirs;
+  return dirs.filter((d) => isPathInsideDir(d, zoomedDir));
+}
+
+export function filterFilesForZoom(files: string[], zoomedDir: string | null): string[] {
+  if (!zoomedDir) return files;
+  return files.filter((f) => isPathInsideDir(f, zoomedDir));
+}
+
+export function getSubtreeForZoom(tree: TreeNode[], zoomedDir: string | null): TreeNode[] {
+  if (!zoomedDir) return tree;
+  const parts = zoomedDir.split('/').filter(Boolean);
+  let currentNodes = tree;
+  for (const part of parts) {
+    const match = currentNodes.find((n) => n.type === 'dir' && n.name === part);
+    if (!match) return [];
+    currentNodes = match.children ?? [];
+  }
+  return currentNodes;
+}
+
+export function validateZoomedDir(zoomedDir: string | null, dirs: string[]): string | null {
+  if (!zoomedDir) return null;
+  return dirs.includes(zoomedDir) ? zoomedDir : null;
+}
+
+export function formatZoomSearchParent(fullPath: string, zoomedDir: string | null): string {
+  const parent = getParentDir(fullPath);
+  if (!zoomedDir) return parent;
+  if (parent === zoomedDir) return '';
+  if (isPathInsideDir(parent, zoomedDir)) {
+    return parent.slice(zoomedDir.length + 1);
+  }
+  return parent;
 }

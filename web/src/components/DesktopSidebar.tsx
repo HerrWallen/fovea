@@ -1,10 +1,22 @@
-import { FormEvent, KeyboardEvent, RefObject, useEffect, useMemo, useState } from 'react';
-import { ExternalLink, FilePlus, Folder, FolderPlus } from 'lucide-react';
+import {
+  FormEvent,
+  KeyboardEvent,
+  RefObject,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import { ExternalLink, FilePlus, Folder, FolderPlus, ZoomIn } from 'lucide-react';
 import {
   type TreeNode,
   buildFileUrl,
+  filterDirsForZoom,
+  filterFilesForZoom,
+  formatZoomSearchParent,
   getBaseName,
-  getParentDir,
+  getSubtreeForZoom,
   matchesSearch,
 } from '../lib/storage';
 import { SimpLogo } from './SimpLogo';
@@ -15,11 +27,14 @@ interface DesktopSidebarProps {
   files: string[];
   activeFilePath: string | null;
   expandedDirs: Set<string>;
+  zoomedDir: string | null;
+  enableContextMenu: boolean;
   searchInputRef: RefObject<HTMLInputElement | null>;
   loading: boolean;
   error: string | null;
   onToggleDir: (dirPath: string) => void;
   onExpandDir: (dirPath: string) => void;
+  onZoomDir: (dirPath: string | null) => void;
   onOpenFile: (filePath: string) => void;
   onCreateFile: (dir: string, name: string) => Promise<void>;
   onCreateFolder: (dir: string, name: string) => Promise<void>;
@@ -38,17 +53,28 @@ export function DesktopSidebar({
   files,
   activeFilePath,
   expandedDirs,
+  zoomedDir,
+  enableContextMenu,
   searchInputRef,
   loading,
   error,
   onToggleDir,
   onExpandDir,
+  onZoomDir,
   onOpenFile,
   onCreateFile,
   onCreateFolder,
 }: DesktopSidebarProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedSearchIdx, setSelectedSearchIdx] = useState(0);
+
+  // Right-click context menu state (desktop only)
+  const [contextMenu, setContextMenu] = useState<{
+    dirPath: string;
+    x: number;
+    y: number;
+  } | null>(null);
+  const contextMenuRef = useRef<HTMLDivElement | null>(null);
 
   // Inline create state (file or folder in a specific dir)
   const [createMode, setCreateMode] = useState<{ kind: 'file' | 'folder'; dir: string } | null>(
@@ -58,24 +84,94 @@ export function DesktopSidebar({
   const [createError, setCreateError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
 
+  const visibleTree = useMemo(
+    () => getSubtreeForZoom(tree, zoomedDir),
+    [tree, zoomedDir],
+  );
+  const visibleDirs = useMemo(
+    () => filterDirsForZoom(dirs, zoomedDir),
+    [dirs, zoomedDir],
+  );
+  const visibleFiles = useMemo(
+    () => filterFilesForZoom(files, zoomedDir),
+    [files, zoomedDir],
+  );
+
   const searchResults = useMemo<SearchResult[]>(() => {
     const q = searchQuery.trim();
     if (!q) return [];
 
-    const matchedDirs: SearchResult[] = dirs
-      .filter((d) => matchesSearch(d, q))
-      .map((d) => ({ type: 'dir', path: d, name: getBaseName(d), parent: getParentDir(d) }));
+    const matchTarget = (fullPath: string) =>
+      zoomedDir ? fullPath.slice(zoomedDir.length + 1) : fullPath;
 
-    const matchedFiles: SearchResult[] = files
-      .filter((f) => matchesSearch(f, q))
-      .map((f) => ({ type: 'file', path: f, name: getBaseName(f), parent: getParentDir(f) }));
+    const matchedDirs: SearchResult[] = visibleDirs
+      .filter((d) => matchesSearch(matchTarget(d), q))
+      .map((d) => ({
+        type: 'dir',
+        path: d,
+        name: getBaseName(d),
+        parent: formatZoomSearchParent(d, zoomedDir),
+      }));
+
+    const matchedFiles: SearchResult[] = visibleFiles
+      .filter((f) => matchesSearch(matchTarget(f), q))
+      .map((f) => ({
+        type: 'file',
+        path: f,
+        name: getBaseName(f),
+        parent: formatZoomSearchParent(f, zoomedDir),
+      }));
 
     return [...matchedDirs, ...matchedFiles];
-  }, [dirs, files, searchQuery]);
+  }, [visibleDirs, visibleFiles, zoomedDir, searchQuery]);
 
   useEffect(() => {
     setSelectedSearchIdx(0);
-  }, [searchQuery]);
+  }, [searchQuery, zoomedDir]);
+
+  useEffect(() => {
+    if (!enableContextMenu && contextMenu) {
+      setContextMenu(null);
+    }
+  }, [enableContextMenu, contextMenu]);
+
+  useEffect(() => {
+    if (!contextMenu) return;
+    const close = () => setContextMenu(null);
+    const onMouseDown = (e: MouseEvent) => {
+      if (contextMenuRef.current && !contextMenuRef.current.contains(e.target as Node)) {
+        close();
+      }
+    };
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        close();
+      }
+    };
+    document.addEventListener('mousedown', onMouseDown);
+    document.addEventListener('keydown', onKeyDown);
+    window.addEventListener('scroll', close, true);
+    window.addEventListener('resize', close);
+    return () => {
+      document.removeEventListener('mousedown', onMouseDown);
+      document.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('scroll', close, true);
+      window.removeEventListener('resize', close);
+    };
+  }, [contextMenu]);
+
+  useLayoutEffect(() => {
+    if (!contextMenu || !contextMenuRef.current) return;
+    const rect = contextMenuRef.current.getBoundingClientRect();
+    const maxX = Math.max(8, window.innerWidth - rect.width - 8);
+    const maxY = Math.max(8, window.innerHeight - rect.height - 8);
+    const nextX = Math.max(8, Math.min(contextMenu.x, maxX));
+    const nextY = Math.max(8, Math.min(contextMenu.y, maxY));
+    if (nextX !== contextMenu.x || nextY !== contextMenu.y) {
+      setContextMenu((prev) => (prev ? { ...prev, x: nextX, y: nextY } : prev));
+    }
+  }, [contextMenu]);
 
   const openCreateForm = (kind: 'file' | 'folder', dir: string) => {
     setCreateMode({ kind, dir });
@@ -144,7 +240,19 @@ export function DesktopSidebar({
         const isExpanded = expandedDirs.has(node.path);
         return (
           <li key={`dir:${node.path}`}>
-            <div className="tree-row" style={{ paddingLeft: `${8 + depth * 14}px` }}>
+            <div
+              className="tree-row"
+              style={{ paddingLeft: `${8 + depth * 14}px` }}
+              onContextMenu={(e) => {
+                if (!enableContextMenu) return;
+                e.preventDefault();
+                setContextMenu({
+                  dirPath: node.path,
+                  x: e.clientX,
+                  y: e.clientY,
+                });
+              }}
+            >
               <button
                 type="button"
                 className="tree-row-main"
@@ -227,6 +335,9 @@ export function DesktopSidebar({
     });
   };
 
+  const zoomedName = zoomedDir ? getBaseName(zoomedDir) : '';
+  const rootCreateDir = zoomedDir ?? '';
+
   return (
     <aside className="sidebar" aria-label="Filer och mappar">
       <div className="sidebar-header">
@@ -235,18 +346,18 @@ export function DesktopSidebar({
           <button
             type="button"
             className="icon-btn sidebar-icon-btn"
-            title="Ny fil i rotmappen"
-            aria-label="Ny fil i rotmappen"
-            onClick={() => openCreateForm('file', '')}
+            title={zoomedDir ? `Ny fil i ${zoomedName}` : 'Ny fil i rotmappen'}
+            aria-label={zoomedDir ? `Ny fil i ${zoomedName}` : 'Ny fil i rotmappen'}
+            onClick={() => openCreateForm('file', rootCreateDir)}
           >
             <FilePlus size={16} strokeWidth={1.85} />
           </button>
           <button
             type="button"
             className="icon-btn sidebar-icon-btn"
-            title="Ny mapp i rotmappen"
-            aria-label="Ny mapp i rotmappen"
-            onClick={() => openCreateForm('folder', '')}
+            title={zoomedDir ? `Ny mapp i ${zoomedName}` : 'Ny mapp i rotmappen'}
+            aria-label={zoomedDir ? `Ny mapp i ${zoomedName}` : 'Ny mapp i rotmappen'}
+            onClick={() => openCreateForm('folder', rootCreateDir)}
           >
             <FolderPlus size={16} strokeWidth={1.85} />
           </button>
@@ -258,13 +369,31 @@ export function DesktopSidebar({
           ref={searchInputRef}
           type="search"
           className="text-input search-input"
-          placeholder="Sök filer och mappar… (⌘K)"
+          placeholder={
+            zoomedDir ? `Sök i ${zoomedName}… (⌘K)` : 'Sök filer och mappar… (⌘K)'
+          }
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
           onKeyDown={handleSearchKeyDown}
-          aria-label="Sök filer och mappar"
+          aria-label={zoomedDir ? `Sök i ${zoomedName}` : 'Sök filer och mappar'}
         />
       </div>
+
+      {zoomedDir && (
+        <div className="sidebar-zoom-bar">
+          <span className="sidebar-zoom-name" title={zoomedDir}>
+            <Folder size={13} strokeWidth={1.9} aria-hidden="true" />
+            <span className="sidebar-zoom-name-text">{zoomedName}</span>
+          </span>
+          <button
+            type="button"
+            className="sidebar-zoom-reset"
+            onClick={() => onZoomDir(null)}
+          >
+            Visa alla
+          </button>
+        </div>
+      )}
 
       {createMode && (
         <form className="new-file-form" onSubmit={(e) => void handleCreateSubmit(e)}>
@@ -347,12 +476,67 @@ export function DesktopSidebar({
               ))}
             </ul>
           )
-        ) : tree.length === 0 ? (
-          <div className="empty-state">Tom mapp. Skapa en ny fil för att börja skriva.</div>
+        ) : visibleTree.length === 0 ? (
+          <div className="empty-state">
+            {zoomedDir ? 'Tom mapp.' : 'Tom mapp. Skapa en ny fil för att börja skriva.'}
+          </div>
         ) : (
-          <ul className="tree-list">{renderTreeNodes(tree, 0)}</ul>
+          <ul className="tree-list">{renderTreeNodes(visibleTree, 0)}</ul>
         )}
       </div>
+
+      {contextMenu && (
+        <div
+          ref={contextMenuRef}
+          className="sidebar-context-menu"
+          role="menu"
+          aria-label={`Val för ${getBaseName(contextMenu.dirPath)}`}
+          style={{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            className="dropdown-item dropdown-item-row"
+            onClick={() => {
+              onZoomDir(contextMenu.dirPath);
+              setContextMenu(null);
+            }}
+          >
+            <span className="dropdown-item-left">
+              <ZoomIn size={14} strokeWidth={1.85} />
+              <span>Zooma in</span>
+            </span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="dropdown-item dropdown-item-row"
+            onClick={() => {
+              openCreateForm('file', contextMenu.dirPath);
+              setContextMenu(null);
+            }}
+          >
+            <span className="dropdown-item-left">
+              <FilePlus size={14} strokeWidth={1.85} />
+              <span>Ny fil</span>
+            </span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="dropdown-item dropdown-item-row"
+            onClick={() => {
+              openCreateForm('folder', contextMenu.dirPath);
+              setContextMenu(null);
+            }}
+          >
+            <span className="dropdown-item-left">
+              <FolderPlus size={14} strokeWidth={1.85} />
+              <span>Ny mapp</span>
+            </span>
+          </button>
+        </div>
+      )}
     </aside>
   );
 }

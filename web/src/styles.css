@@ -158,6 +158,64 @@ input {
   border-bottom: 1px solid var(--sm-border);
 }
 
+.sidebar-zoom-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--sm-border);
+  background: var(--sm-accent-soft);
+  font-size: 12.5px;
+}
+
+.sidebar-zoom-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  color: var(--sm-text);
+  font-weight: 600;
+}
+
+.sidebar-zoom-name-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidebar-zoom-reset {
+  border: none;
+  background: transparent;
+  padding: 2px 6px;
+  border-radius: 5px;
+  color: var(--sm-accent);
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 120ms ease;
+}
+
+.sidebar-zoom-reset:hover {
+  background: var(--sm-hover);
+  text-decoration: underline;
+}
+
+.sidebar-context-menu {
+  position: fixed;
+  z-index: 70;
+  min-width: 164px;
+  background: var(--sm-paper);
+  border: 1px solid var(--sm-border);
+  border-radius: 10px;
+  padding: 5px;
+  box-shadow: var(--sm-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
 .search-input {
   font-size: 13px;
   padding: 6px 9px;

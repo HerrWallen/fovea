@@ -49,6 +49,7 @@ import {
 import {
   buildFileTree,
   clearLastOpenFile,
+  clearZoomedDir,
   getBaseName,
   getFileFromUrl,
   getParentDir,
@@ -59,6 +60,7 @@ import {
   loadRecentFiles,
   loadSidebarOpen,
   loadThemeMode,
+  loadZoomedDir,
   pruneRecentFiles,
   pushRecentFile,
   replaceRecentFile,
@@ -67,8 +69,10 @@ import {
   saveLineWidth,
   saveSidebarOpen,
   saveThemeMode,
+  saveZoomedDir,
   ThemeMode,
   updateFileUrl,
+  validateZoomedDir,
 } from './lib/storage';
 
 const POLL_INTERVAL_MS = 4000;
@@ -136,6 +140,7 @@ export function App() {
   const [indexLoading, setIndexLoading] = useState(true);
   const [indexError, setIndexError] = useState<string | null>(null);
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(loadExpandedDirs);
+  const [zoomedDir, setZoomedDir] = useState<string | null>(loadZoomedDir);
   const [recentFiles, setRecentFiles] = useState<string[]>(loadRecentFiles);
 
   // Open document & editor state
@@ -364,12 +369,24 @@ export function App() {
     setAuthState('unauthenticated');
   }, []);
 
+  const handleZoomDir = useCallback((nextDir: string | null) => {
+    setZoomedDir(nextDir);
+    saveZoomedDir(nextDir);
+  }, []);
+
   const refreshIndex = useCallback(async () => {
     setIndexError(null);
     try {
       const data = await getIndex();
       setDirs(data.dirs);
       setFiles(data.files);
+      setZoomedDir((prev) => {
+        const validated = validateZoomedDir(prev, data.dirs);
+        if (validated !== prev) {
+          saveZoomedDir(validated);
+        }
+        return validated;
+      });
       const fileSet = new Set(data.files);
       setRecentFiles((prev) => pruneRecentFiles(prev, fileSet));
     } catch (err) {
@@ -1930,6 +1947,8 @@ export function App() {
       // Ignore
     }
     applyQueueWrite(clearSaveQueue());
+    clearZoomedDir();
+    setZoomedDir(null);
     setDoc(null);
     setSessionExpired(false);
     setShowReloginModal(false);
@@ -1977,11 +1996,14 @@ export function App() {
       files={files}
       activeFilePath={doc && !doc.isDraft ? doc.path : null}
       expandedDirs={expandedDirs}
+      zoomedDir={viewport === 'desktop' ? zoomedDir : null}
+      enableContextMenu={viewport === 'desktop' && finePointer}
       searchInputRef={searchInputRef}
       loading={indexLoading}
       error={indexError}
       onToggleDir={toggleDir}
       onExpandDir={expandDir}
+      onZoomDir={handleZoomDir}
       onOpenFile={(p) => void openFile(p)}
       onCreateFile={handleCreateFile}
       onCreateFolder={handleCreateFolder}
