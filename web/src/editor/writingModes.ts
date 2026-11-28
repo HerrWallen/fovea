@@ -7,33 +7,23 @@ import {
   ViewUpdate,
 } from '@codemirror/view';
 import { externalReloadAnnotation } from './contentSync';
+import { computeFocusParagraphRange } from '../lib/editor-stats';
 
 /**
  * iA Writer-style paragraph focus mode:
- * Keeps the active paragraph (contiguous non-empty lines around cursor) at full contrast
+ * Keeps the active paragraph (contiguous non-empty lines around cursor, plus a single
+ * trailing Enter line before a blank line separates the next paragraph) at full contrast
  * and dims all surrounding lines with `.cm-focus-dim`.
  */
 function buildFocusDecorations(view: EditorView): DecorationSet {
   const { state } = view;
   const doc = state.doc;
   const headLine = doc.lineAt(state.selection.main.head).number;
-
-  // Expand upwards and downwards until an empty/whitespace-only line
-  let paraStart = headLine;
-  while (paraStart > 1 && doc.line(paraStart - 1).text.trim().length > 0) {
-    paraStart -= 1;
-  }
-
-  let paraEnd = headLine;
-  while (paraEnd < doc.lines && doc.line(paraEnd + 1).text.trim().length > 0) {
-    paraEnd += 1;
-  }
-
-  // If cursor is currently on an empty line, keep just that line un-dimmed
-  if (doc.line(headLine).text.trim().length === 0) {
-    paraStart = headLine;
-    paraEnd = headLine;
-  }
+  const { start: paraStart, end: paraEnd } = computeFocusParagraphRange(
+    doc.lines,
+    (ln) => doc.line(ln).text,
+    headLine,
+  );
 
   const decos: Range<Decoration>[] = [];
   for (const { from, to } of view.visibleRanges) {

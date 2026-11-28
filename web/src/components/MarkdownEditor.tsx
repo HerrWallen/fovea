@@ -71,6 +71,8 @@ export interface MarkdownEditorHandle {
   replaceDocSearchAll: (query: string, replacement: string) => number;
   jumpToLine: (line: number, query?: string) => void;
   uploadImageFiles: (files: File[], coords?: { x: number; y: number }) => void;
+  getViewState: () => { scrollTop: number; anchor: number; head: number } | null;
+  restoreViewState: (state: { scrollTop?: number; anchor?: number; head?: number }) => void;
 }
 
 interface MarkdownEditorProps {
@@ -537,6 +539,31 @@ export function MarkdownEditor({
               : { from: v.state.selection.main.from, to: v.state.selection.main.to };
           v.focus();
           void startImageUploadBatch(v, files, range);
+        },
+        getViewState: () => {
+          const v = viewRef.current;
+          if (!v) return null;
+          return {
+            scrollTop: v.scrollDOM.scrollTop,
+            anchor: v.state.selection.main.anchor,
+            head: v.state.selection.main.head,
+          };
+        },
+        restoreViewState: (saved) => {
+          const v = viewRef.current;
+          if (!v) return;
+          const maxPos = v.state.doc.length;
+          if (typeof saved.anchor === 'number' && typeof saved.head === 'number') {
+            v.dispatch({
+              selection: {
+                anchor: Math.max(0, Math.min(saved.anchor, maxPos)),
+                head: Math.max(0, Math.min(saved.head, maxPos)),
+              },
+            });
+          }
+          if (typeof saved.scrollTop === 'number') {
+            v.scrollDOM.scrollTop = saved.scrollTop;
+          }
         },
       };
     }

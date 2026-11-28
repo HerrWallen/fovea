@@ -35,6 +35,12 @@ interface TauriGlobal {
       options?: TauriInvokeOptions,
     ) => Promise<T>;
   };
+  event?: {
+    listen: <T = unknown>(
+      event: string,
+      handler: (event: { payload: T }) => void,
+    ) => Promise<() => void>;
+  };
 }
 
 interface TauriInternals {
@@ -114,4 +120,36 @@ export function pickMainFolder(): Promise<string | null> {
 
 export function setDesktopWindowTheme(theme: 'system' | 'light' | 'dark'): Promise<void> {
   return invokeTauri<void>('set_window_theme', { theme });
+}
+
+export function confirmDesktopClose(): Promise<void> {
+  return invokeTauri<void>('confirm_close_app');
+}
+
+export type DesktopMenuAction = 'new-tab' | 'close-tab' | 'reopen-tab';
+
+export async function listenDesktopCloseRequested(handler: () => void): Promise<() => void> {
+  const listenFn = window.__TAURI__?.event?.listen;
+  if (!listenFn) {
+    return () => {};
+  }
+  return listenFn('simp-md:close-requested', () => handler());
+}
+
+export async function listenDesktopMenuAction(
+  handler: (action: DesktopMenuAction) => void,
+): Promise<() => void> {
+  const listenFn = window.__TAURI__?.event?.listen;
+  if (!listenFn) {
+    return () => {};
+  }
+  return listenFn<DesktopMenuAction>('simp-md:menu-action', (evt) => {
+    if (
+      evt.payload === 'new-tab' ||
+      evt.payload === 'close-tab' ||
+      evt.payload === 'reopen-tab'
+    ) {
+      handler(evt.payload);
+    }
+  });
 }

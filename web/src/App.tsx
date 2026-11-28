@@ -22,6 +22,7 @@ import {
 } from './api';
 import { DesktopSettingsModal } from './components/DesktopSettingsModal';
 import { DesktopSidebar } from './components/DesktopSidebar';
+import { DesktopTabBar } from './components/DesktopTabBar';
 import { ConflictCompareView } from './components/ConflictCompareView';
 import { DocumentSearchBar } from './components/DocumentSearchBar';
 import { EditorToolbar } from './components/EditorToolbar';
@@ -41,14 +42,45 @@ import { TrashModal } from './components/TrashModal';
 import { AutosaveController } from './lib/autosave';
 import { triggerBackgroundSave } from './lib/background-save';
 import {
+  confirmDesktopClose,
   DesktopSettings,
   getDesktopBackendConfig,
   getDesktopSettings,
   isTauriDesktop,
+  listenDesktopCloseRequested,
+  listenDesktopMenuAction,
   pickMainFolder,
   setDesktopWindowTheme,
   updateDesktopSettings,
 } from './lib/desktop';
+import {
+  applyFileRenamedOrMoved,
+  applyFileTrashed,
+  clearPersistedTabs,
+  closeTab,
+  createEmptyTabsState,
+  filterPersistedSnapshot,
+  findTabByPath,
+  generateTabId,
+  getActiveTab,
+  getAdjacentTabId,
+  getTabIdForShortcut,
+  getTabTitle,
+  isTabAttentionNeeded,
+  isTabDirty,
+  loadPersistedTabs,
+  openDraftTab,
+  openFileInActiveTab,
+  openFileInNewTab,
+  promoteDraftTab,
+  removeRecentlyClosed,
+  savePersistedTabs,
+  serializeTabsState,
+  switchTab,
+  TabDocState,
+  TabsState,
+  updateTab,
+} from './lib/tabs';
 import { DocumentStats } from './lib/editor-stats';
 import { isDraftOnlyPlaceholders } from './lib/image-paste';
 import {
@@ -155,12 +187,20 @@ export function App() {
   const [sessionExpired, setSessionExpired] = useState(false);
   const [showReloginModal, setShowReloginModal] = useState(false);
 
-  // Desktop app (Tauri) local settings state
+  // Desktop app (Tauri) local settings & tab engine state
   const [desktopSettings, setDesktopSettings] = useState<DesktopSettings | null>(null);
   const [showDesktopSettings, setShowDesktopSettings] = useState(false);
   const [desktopSettingsBusy, setDesktopSettingsBusy] = useState(false);
   const [desktopSettingsError, setDesktopSettingsError] = useState<string | null>(null);
   const hasMainFolder = !IS_DESKTOP_APP || desktopSettings?.mainFolderStatus === 'ok';
+  const [tabsState, setTabsState] = useState<TabsState>(createEmptyTabsState);
+  const [renameTargetPath, setRenameTargetPath] = useState<string | null>(null);
+  const [moveTargetPath, setMoveTargetPath] = useState<string | null>(null);
+  const [pendingCloseGuard, setPendingCloseGuard] = useState<
+    | { kind: 'tab'; tabId: string; fileNames: string[] }
+    | { kind: 'app'; fileNames: string[] }
+    | null
+  >(null);
 
   // Viewport & layout state
   const [viewport, setViewport] = useState<ViewportMode>(getViewportMode);
@@ -313,6 +353,11 @@ export function App() {
   const docSearchQueryRef = useRef<string>(docSearchQuery);
   const lightboxImageRef = useRef<{ src: string; alt: string } | null>(lightboxImage);
   const hasMainFolderRef = useRef<boolean>(hasMainFolder);
+  const tabsStateRef = useRef<TabsState>(tabsState);
+  const mainFolderRef = useRef<string | null>(desktopSettings?.mainFolder ?? null);
+  const tabsHydratedRef = useRef<boolean>(false);
+  const lastPersistedTabsJsonRef = useRef<string>('');
+  const openCompareForActiveRef = useRef<(() => Promise<void>) | null>(null);
   docRef.current = doc;
   isDirtyRef.current = isDirty;
   savingRef.current = saving;
@@ -323,6 +368,28 @@ export function App() {
   docSearchQueryRef.current = docSearchQuery;
   lightboxImageRef.current = lightboxImage;
   hasMainFolderRef.current = hasMainFolder;
+  mainFolderRef.current = desktopSettings?.mainFolder ?? null;
+
+  // Update tabsStateRef synchronously before queuing React state update so async
+  // callers (create/open/close/switch tab) never read stale tab state under React 18 batching.
+  const commitTabsState = useCallback((updater: (prev: TabsState) => TabsState): TabsState => {
+    const next = updater(tabsStateRef.current);
+    tabsStateRef.current = next;
+    setTabsState(next);
+    return next;
+  }, []);
+
+  // Persist open tabs & recently closed tabs per Huvudmapp in Tauri desktop mode
+  useEffect(() => {
+    if (!IS_DESKTOP_APP || !tabsHydratedRef.current || !hasMainFolder || !desktopSettings?.mainFolder) {
+      return;
+    }
+    const snapshotJson = JSON.stringify(serializeTabsState(tabsState));
+    const cacheKey = `${desktopSettings.mainFolder}::${snapshotJson}`;
+    if (lastPersistedTabsJsonRef.current === cacheKey) return;
+    lastPersistedTabsJsonRef.current = cacheKey;
+    savePersistedTabs(desktopSettings.mainFolder, tabsState);
+  }, [tabsState, hasMainFolder, desktopSettings?.mainFolder]);
 
   // Mark root element in Tauri desktop mode so desktop-only frosted chrome CSS applies cleanly
   useEffect(() => {
@@ -508,13 +575,13 @@ export function App() {
     saveZoomedDir(nextDir);
   }, []);
 
-  const refreshIndex = useCallback(async () => {
+  const refreshIndex = useCallback(async (): Promise<string[] | null> => {
     if (IS_DESKTOP_APP && !hasMainFolderRef.current) {
       setDirs([]);
       setFiles([]);
       setIndexError(null);
       setIndexLoading(false);
-      return;
+      return null;
     }
     setIndexError(null);
     try {
@@ -539,14 +606,16 @@ export function App() {
       });
       const fileSet = new Set(data.files);
       setRecentFiles((prev) => pruneRecentFiles(prev, fileSet));
+      return data.files;
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         if (!IS_DESKTOP_APP) {
           handleUnauthorized();
         }
-        return;
+        return null;
       }
       setIndexError(err instanceof Error ? err.message : 'Kunde inte läsa filindex.');
+      return null;
     } finally {
       setIndexLoading(false);
     }
@@ -639,6 +708,19 @@ export function App() {
                 }
               : prev,
           );
+          if (IS_DESKTOP_APP && tabsStateRef.current.activeTabId) {
+            const activeId = tabsStateRef.current.activeTabId;
+            commitTabsState((prev) =>
+              promoteDraftTab(prev, activeId, {
+                path: created.path,
+                name: created.name,
+                etag: created.etag,
+                mtime: created.mtime,
+                birthtime: created.birthtime,
+                savedContent: contentToSave,
+              }),
+            );
+          }
           updateFileUrl(created.path, true);
           setRecentFiles((prev) => pushRecentFile(prev, created.path));
           saveLastOpenFile(created.path);
@@ -707,6 +789,23 @@ export function App() {
               }
             : prev,
         );
+        if (IS_DESKTOP_APP) {
+          const matchingTab = findTabByPath(tabsStateRef.current, current.path);
+          if (matchingTab) {
+            commitTabsState((prev) =>
+              updateTab(prev, matchingTab.id, (t) => ({
+                ...t,
+                etag: result.etag,
+                mtime: result.mtime,
+                birthtime: result.birthtime ?? t.birthtime,
+                savedContent: contentToSave,
+                hasConflict: false,
+                missingOnDisk: false,
+                saveError: null,
+              })),
+            );
+          }
+        }
         setConflictActive(false);
         setMissingOnDisk(false);
         setSessionExpired(false);
@@ -722,6 +821,14 @@ export function App() {
         } else if (err instanceof ApiError && err.status === 409) {
           setConflictActive(true);
           autosaveRef.current?.pause();
+          if (IS_DESKTOP_APP) {
+            const matchingTab = findTabByPath(tabsStateRef.current, current.path);
+            if (matchingTab) {
+              commitTabsState((prev) =>
+                updateTab(prev, matchingTab.id, (t) => ({ ...t, hasConflict: true })),
+              );
+            }
+          }
           if (!IS_DESKTOP_APP && findQueuedFile(saveQueueRef.current, current.path)) {
             applyQueueWrite(markQueuedFileBlocked(current.path, 'conflict'));
           }
@@ -729,6 +836,18 @@ export function App() {
           setMissingOnDisk(true);
           setConflictActive(false);
           autosaveRef.current?.pause();
+          if (IS_DESKTOP_APP) {
+            const matchingTab = findTabByPath(tabsStateRef.current, current.path);
+            if (matchingTab) {
+              commitTabsState((prev) =>
+                updateTab(prev, matchingTab.id, (t) => ({
+                  ...t,
+                  missingOnDisk: true,
+                  hasConflict: false,
+                })),
+              );
+            }
+          }
           if (!IS_DESKTOP_APP && findQueuedFile(saveQueueRef.current, current.path)) {
             applyQueueWrite(markQueuedFileBlocked(current.path, 'missing'));
           }
@@ -748,14 +867,262 @@ export function App() {
           setEditorError(null);
           return !force;
         } else {
-          setEditorError(err instanceof Error ? err.message : 'Kunde inte spara filen.');
+          const msg = err instanceof Error ? err.message : 'Kunde inte spara filen.';
+          setEditorError(msg);
+          if (IS_DESKTOP_APP) {
+            const matchingTab = findTabByPath(tabsStateRef.current, current.path);
+            if (matchingTab) {
+              commitTabsState((prev) =>
+                updateTab(prev, matchingTab.id, (t) => ({ ...t, saveError: msg })),
+              );
+            }
+          }
         }
         return false;
       } finally {
         setSaving(false);
       }
     },
-    [showToast, refreshIndex, applyQueueWrite],
+    [showToast, refreshIndex, applyQueueWrite, commitTabsState],
+  );
+
+  const hydrateEditorFromTab = useCallback(
+    (
+      tab: TabDocState | null,
+      options: { target?: { line: number; query: string }; focus?: boolean } = {},
+    ) => {
+      autosaveRef.current?.cancel();
+      setCompareSession(null);
+      setDocSearchOpen(false);
+      setDocSearchTotalMatches(0);
+      setDocSearchActiveIndex(-1);
+      setShowSaveAs(false);
+      setMenuOpen(false);
+
+      if (!tab) {
+        setDoc(null);
+        setConflictActive(false);
+        setMissingOnDisk(false);
+        setEditorError(null);
+        setPendingJump(null);
+        clearLastOpenFile();
+        updateFileUrl(null, true);
+        return;
+      }
+
+      if (tab.hasConflict || tab.missingOnDisk) {
+        autosaveRef.current?.pause();
+      } else {
+        autosaveRef.current?.resume();
+      }
+
+      setDoc((prev) => ({
+        path: tab.path,
+        name: tab.name,
+        etag: tab.etag,
+        mtime: tab.mtime,
+        birthtime: tab.birthtime,
+        savedContent: tab.savedContent,
+        content: tab.content,
+        docVersion: (prev?.docVersion ?? 0) + 1,
+        isDraft: tab.isDraft,
+      }));
+      setConflictActive(tab.hasConflict);
+      setMissingOnDisk(tab.missingOnDisk);
+      setEditorError(tab.saveError);
+      setPendingJump(
+        options.target
+          ? { line: options.target.line, query: options.target.query, key: Date.now() + Math.random() }
+          : null,
+      );
+
+      if (!tab.isDraft && tab.path) {
+        setRecentFiles((prev) => pushRecentFile(prev, tab.path));
+        saveLastOpenFile(tab.path);
+        const parent = getParentDir(tab.path);
+        if (parent) expandDir(parent);
+        updateFileUrl(tab.path, true);
+      } else {
+        updateFileUrl(null, true);
+      }
+
+      if (!options.target) {
+        const savedScroll = tab.scrollTop;
+        const savedAnchor = tab.selectionAnchor;
+        const savedHead = tab.selectionHead;
+        const shouldFocus = Boolean(options.focus);
+        requestAnimationFrame(() => {
+          if (
+            typeof savedScroll === 'number' ||
+            (typeof savedAnchor === 'number' && typeof savedHead === 'number')
+          ) {
+            editorHandleRef.current?.restoreViewState({
+              scrollTop: savedScroll,
+              anchor: savedAnchor,
+              head: savedHead,
+            });
+          }
+          if (shouldFocus) {
+            editorHandleRef.current?.focus();
+          }
+        });
+      }
+    },
+    [expandDir],
+  );
+
+  const snapshotActiveTabView = useCallback(() => {
+    if (!IS_DESKTOP_APP) return;
+    const activeId = tabsStateRef.current.activeTabId;
+    const currentDoc = docRef.current;
+    if (!activeId || !currentDoc) return;
+    const viewState = editorHandleRef.current?.getViewState();
+    commitTabsState((prev) =>
+      updateTab(prev, activeId, (t) => {
+        const matchesDoc =
+          (Boolean(t.isDraft) && Boolean(currentDoc.isDraft)) ||
+          (!t.isDraft && !currentDoc.isDraft && t.path === currentDoc.path);
+        if (!matchesDoc) return t;
+        return {
+          ...t,
+          content: currentDoc.content,
+          scrollTop: viewState?.scrollTop ?? t.scrollTop,
+          selectionAnchor: viewState?.anchor ?? t.selectionAnchor,
+          selectionHead: viewState?.head ?? t.selectionHead,
+        };
+      }),
+    );
+  }, [commitTabsState]);
+
+  const saveTabRecord = useCallback(
+    async (tabId: string): Promise<'ok' | 'conflict' | 'missing' | 'error'> => {
+      if (!IS_DESKTOP_APP) return 'ok';
+      const isActive = tabsStateRef.current.activeTabId === tabId;
+      if (isActive) {
+        snapshotActiveTabView();
+      }
+      const tab = tabsStateRef.current.tabs.find((t) => t.id === tabId);
+      if (!tab) return 'ok';
+
+      if (tab.isDraft) {
+        if (tab.content.length === 0) return 'ok';
+        try {
+          const contentToSave = tab.content;
+          const created = await createInboxFile(contentToSave);
+          commitTabsState((prev) =>
+            promoteDraftTab(prev, tabId, {
+              path: created.path,
+              name: created.name,
+              etag: created.etag,
+              mtime: created.mtime,
+              birthtime: created.birthtime,
+              savedContent: contentToSave,
+            }),
+          );
+          if (tabsStateRef.current.activeTabId === tabId) {
+            setDoc((prev) =>
+              prev && prev.isDraft
+                ? {
+                    ...prev,
+                    path: created.path,
+                    name: created.name,
+                    etag: created.etag,
+                    mtime: created.mtime,
+                    birthtime: created.birthtime,
+                    savedContent: contentToSave,
+                    isDraft: false,
+                  }
+                : prev,
+            );
+            saveLastOpenFile(created.path);
+          }
+          void refreshIndex();
+          return 'ok';
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Kunde inte spara i inbox.';
+          commitTabsState((prev) =>
+            updateTab(prev, tabId, (t) => ({ ...t, saveError: msg })),
+          );
+          if (tabsStateRef.current.activeTabId === tabId) {
+            setEditorError(msg);
+          }
+          return 'error';
+        }
+      }
+
+      if (tab.missingOnDisk) return 'missing';
+      if (tab.hasConflict) return 'conflict';
+      if (tab.content === tab.savedContent && !tab.saveError) return 'ok';
+
+      try {
+        const contentToSave = tab.content;
+        const result = await saveFile(tab.path, contentToSave, tab.etag, false);
+        commitTabsState((prev) =>
+          updateTab(prev, tabId, (t) => ({
+            ...t,
+            etag: result.etag,
+            mtime: result.mtime,
+            birthtime: result.birthtime ?? t.birthtime,
+            savedContent: contentToSave,
+            hasConflict: false,
+            missingOnDisk: false,
+            saveError: null,
+          })),
+        );
+        if (tabsStateRef.current.activeTabId === tabId) {
+          setDoc((prev) =>
+            prev && prev.path === tab.path
+              ? {
+                  ...prev,
+                  etag: result.etag,
+                  mtime: result.mtime,
+                  birthtime: result.birthtime ?? prev.birthtime,
+                  savedContent: contentToSave,
+                }
+              : prev,
+          );
+          setConflictActive(false);
+          setMissingOnDisk(false);
+          setEditorError(null);
+        }
+        return 'ok';
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 409) {
+          commitTabsState((prev) =>
+            updateTab(prev, tabId, (t) => ({ ...t, hasConflict: true })),
+          );
+          if (tabsStateRef.current.activeTabId === tabId) {
+            setConflictActive(true);
+            autosaveRef.current?.pause();
+          }
+          return 'conflict';
+        }
+        if (err instanceof ApiError && err.status === 404) {
+          commitTabsState((prev) =>
+            updateTab(prev, tabId, (t) => ({
+              ...t,
+              missingOnDisk: true,
+              hasConflict: false,
+            })),
+          );
+          if (tabsStateRef.current.activeTabId === tabId) {
+            setMissingOnDisk(true);
+            setConflictActive(false);
+            autosaveRef.current?.pause();
+          }
+          return 'missing';
+        }
+        const msg = err instanceof Error ? err.message : 'Kunde inte spara filen.';
+        commitTabsState((prev) =>
+          updateTab(prev, tabId, (t) => ({ ...t, saveError: msg })),
+        );
+        if (tabsStateRef.current.activeTabId === tabId) {
+          setEditorError(msg);
+        }
+        return 'error';
+      }
+    },
+    [snapshotActiveTabView, commitTabsState, refreshIndex],
   );
 
   // Auto-save current file before switching/renaming/moving; returns false if aborted (e.g. 409 conflict)
@@ -773,12 +1140,188 @@ export function App() {
     return handleSave(false);
   }, [handleSave]);
 
+  const switchToDesktopTab = useCallback(
+    async (
+      targetTabId: string,
+      options: { target?: { line: number; query: string }; openCompareIfConflict?: boolean } = {},
+    ) => {
+      if (!IS_DESKTOP_APP) return;
+      const prevActiveId = tabsStateRef.current.activeTabId;
+      if (prevActiveId === targetTabId) {
+        if (options.target) {
+          setCompareSession(null);
+          setPendingJump({
+            line: options.target.line,
+            query: options.target.query,
+            key: Date.now() + Math.random(),
+          });
+        }
+        return;
+      }
+
+      if (prevActiveId) {
+        snapshotActiveTabView();
+        await saveTabRecord(prevActiveId);
+      }
+
+      const targetTab = tabsStateRef.current.tabs.find((t) => t.id === targetTabId);
+      if (!targetTab) return;
+
+      commitTabsState((prev) => switchTab(prev, targetTabId));
+      hydrateEditorFromTab(targetTab, { target: options.target });
+
+      if (targetTab.isDraft || !targetTab.path) return;
+
+      // Immediately verify target tab against disk on switch
+      if (targetTab.hasConflict) {
+        // Defer opening compare view until doc state updates
+        window.setTimeout(() => {
+          if (tabsStateRef.current.activeTabId === targetTabId) {
+            void openCompareForActiveRef.current?.();
+          }
+        }, 0);
+        return;
+      }
+
+      try {
+        const meta = await getFileMeta(targetTab.path);
+        if (tabsStateRef.current.activeTabId !== targetTabId) return;
+        const latestTab = tabsStateRef.current.tabs.find((t) => t.id === targetTabId);
+        if (!latestTab || latestTab.path !== targetTab.path) return;
+
+        if (meta.etag !== latestTab.etag) {
+          if (!isTabDirty(latestTab)) {
+            const fresh = await readFile(targetTab.path);
+            if (tabsStateRef.current.activeTabId !== targetTabId) return;
+            commitTabsState((prev) =>
+              updateTab(prev, targetTabId, (t) => ({
+                ...t,
+                etag: fresh.etag,
+                mtime: fresh.mtime,
+                birthtime: fresh.birthtime ?? t.birthtime,
+                savedContent: fresh.content,
+                content: fresh.content,
+                hasConflict: false,
+                missingOnDisk: false,
+                saveError: null,
+              })),
+            );
+            setDoc((prev) =>
+              prev && prev.path === fresh.path
+                ? {
+                    ...prev,
+                    etag: fresh.etag,
+                    mtime: fresh.mtime,
+                    birthtime: fresh.birthtime ?? prev.birthtime,
+                    savedContent: fresh.content,
+                    content: fresh.content,
+                    docVersion: prev.docVersion + 1,
+                  }
+                : prev,
+            );
+            showToast('Uppdaterad från disk');
+          } else {
+            commitTabsState((prev) =>
+              updateTab(prev, targetTabId, (t) => ({ ...t, hasConflict: true })),
+            );
+            setConflictActive(true);
+            autosaveRef.current?.pause();
+            window.setTimeout(() => {
+              if (tabsStateRef.current.activeTabId === targetTabId) {
+                void openCompareForActiveRef.current?.();
+              }
+            }, 0);
+          }
+        }
+      } catch (err) {
+        if (tabsStateRef.current.activeTabId !== targetTabId) return;
+        if (err instanceof ApiError && err.status === 404) {
+          commitTabsState((prev) =>
+            updateTab(prev, targetTabId, (t) => ({
+              ...t,
+              missingOnDisk: true,
+              hasConflict: false,
+            })),
+          );
+          setMissingOnDisk(true);
+          setConflictActive(false);
+          autosaveRef.current?.pause();
+        }
+      }
+    },
+    [snapshotActiveTabView, saveTabRecord, commitTabsState, hydrateEditorFromTab, showToast],
+  );
+
   const openFile = useCallback(
     async (
       filePath: string,
-      options: { updateHistory?: boolean; target?: { line: number; query: string } } = {},
+      options: {
+        updateHistory?: boolean;
+        target?: { line: number; query: string };
+        mode?: 'active' | 'new-tab';
+      } = {},
     ) => {
-      const { updateHistory = true, target } = options;
+      const { updateHistory = true, target, mode = 'active' } = options;
+
+      if (IS_DESKTOP_APP) {
+        if (!hasMainFolderRef.current) return;
+
+        // Deduplicate: if file is already open in any tab, switch to it instead
+        const existingTab = findTabByPath(tabsStateRef.current, filePath);
+        if (existingTab) {
+          await switchToDesktopTab(existingTab.id, { target });
+          return;
+        }
+
+        const activeId = tabsStateRef.current.activeTabId;
+        let effectiveMode = mode;
+        if (activeId) {
+          snapshotActiveTabView();
+          const saveRes = await saveTabRecord(activeId);
+          // If active tab has an unresolved conflict/error, preserve its buffer in its tab and open clicked file in a new tab
+          if (saveRes !== 'ok' && effectiveMode === 'active') {
+            effectiveMode = 'new-tab';
+          }
+        }
+
+        try {
+          const file = await readFile(filePath);
+          const nextId = generateTabId();
+          const docInput = {
+            path: file.path,
+            name: file.name,
+            etag: file.etag,
+            mtime: file.mtime,
+            birthtime: file.birthtime,
+            savedContent: file.content,
+            content: file.content,
+          };
+          let openedTabId = nextId;
+          commitTabsState((prev) => {
+            const res =
+              effectiveMode === 'new-tab'
+                ? openFileInNewTab(prev, docInput, nextId)
+                : openFileInActiveTab(prev, docInput, nextId);
+            openedTabId = res.tabId;
+            return res.state;
+          });
+          const openedTab = tabsStateRef.current.tabs.find((t) => t.id === openedTabId) ?? null;
+          hydrateEditorFromTab(openedTab, { target });
+        } catch (err) {
+          if (err instanceof ApiError && err.status === 404) {
+            commitTabsState((prev) => removeRecentlyClosed(prev, filePath));
+            setRecentFiles((prev) => prev.filter((p) => p !== filePath));
+            if (loadLastOpenFile() === filePath) {
+              clearLastOpenFile();
+            }
+            void refreshIndex();
+            showToast('Filen hittades inte längre på disk.');
+            return;
+          }
+          setEditorError(err instanceof Error ? err.message : 'Kunde inte öppna filen.');
+        }
+        return;
+      }
 
       if (docRef.current && !docRef.current.isDraft && docRef.current.path === filePath && target) {
         setCompareSession(null);
@@ -966,11 +1509,46 @@ export function App() {
         setEditorError(err instanceof Error ? err.message : 'Kunde inte öppna filen.');
       }
     },
-    [ensureCurrentSaved, expandDir, handleUnauthorized, refreshIndex, showToast, applyQueueWrite],
+    [
+      ensureCurrentSaved,
+      expandDir,
+      handleUnauthorized,
+      refreshIndex,
+      showToast,
+      applyQueueWrite,
+      switchToDesktopTab,
+      snapshotActiveTabView,
+      saveTabRecord,
+      commitTabsState,
+      hydrateEditorFromTab,
+    ],
   );
 
   // Open quick-inbox empty draft (file is NOT created on disk until >= 1 character is typed!)
   const startQuickInbox = useCallback(async () => {
+    if (IS_DESKTOP_APP) {
+      if (!hasMainFolderRef.current) return;
+      const active = getActiveTab(tabsStateRef.current);
+      if (active && active.isDraft && active.content.length === 0) {
+        editorHandleRef.current?.focus();
+        return;
+      }
+      if (active) {
+        snapshotActiveTabView();
+        await saveTabRecord(active.id);
+      }
+      const nextId = generateTabId();
+      let draftTabId = nextId;
+      commitTabsState((prev) => {
+        const res = openDraftTab(prev, nextId);
+        draftTabId = res.tabId;
+        return res.state;
+      });
+      const draftTab = tabsStateRef.current.tabs.find((t) => t.id === draftTabId) ?? null;
+      hydrateEditorFromTab(draftTab, { focus: true });
+      return;
+    }
+
     const savedOk = await ensureCurrentSaved();
     if (!savedOk) return;
 
@@ -991,7 +1569,129 @@ export function App() {
     }));
     updateFileUrl(null, false);
     setMobileScreen('editor');
-  }, [ensureCurrentSaved]);
+  }, [
+    ensureCurrentSaved,
+    snapshotActiveTabView,
+    saveTabRecord,
+    commitTabsState,
+    hydrateEditorFromTab,
+  ]);
+
+  const handleCloseDesktopTab = useCallback(
+    async (tabId: string, forceDiscard = false) => {
+      if (!IS_DESKTOP_APP) return;
+      const tab = tabsStateRef.current.tabs.find((t) => t.id === tabId);
+      if (!tab) return;
+
+      if (!forceDiscard) {
+        if (tabsStateRef.current.activeTabId === tabId) {
+          snapshotActiveTabView();
+        }
+        const latest = tabsStateRef.current.tabs.find((t) => t.id === tabId);
+        if (latest && (!latest.isDraft || latest.content.length > 0)) {
+          const res = await saveTabRecord(tabId);
+          if (res !== 'ok') {
+            if (tabsStateRef.current.activeTabId !== tabId) {
+              await switchToDesktopTab(tabId);
+            }
+            setPendingCloseGuard({
+              kind: 'tab',
+              tabId,
+              fileNames: [getTabTitle(latest)],
+            });
+            return;
+          }
+        }
+      }
+
+      const wasActive = tabsStateRef.current.activeTabId === tabId;
+      commitTabsState((prev) => closeTab(prev, tabId));
+      if (wasActive) {
+        const nextActive = getActiveTab(tabsStateRef.current);
+        hydrateEditorFromTab(nextActive);
+      }
+    },
+    [snapshotActiveTabView, saveTabRecord, switchToDesktopTab, commitTabsState, hydrateEditorFromTab],
+  );
+
+  const handleReopenClosedTab = useCallback(
+    async (filePath?: string) => {
+      if (!IS_DESKTOP_APP || !hasMainFolderRef.current) return;
+      const targetPath = filePath ?? tabsStateRef.current.recentlyClosed[0]?.path;
+      if (!targetPath) return;
+
+      const existing = findTabByPath(tabsStateRef.current, targetPath);
+      if (existing) {
+        await switchToDesktopTab(existing.id);
+        return;
+      }
+
+      const activeId = tabsStateRef.current.activeTabId;
+      if (activeId) {
+        snapshotActiveTabView();
+        await saveTabRecord(activeId);
+      }
+
+      try {
+        const file = await readFile(targetPath);
+        const nextId = generateTabId();
+        let openedTabId = nextId;
+        commitTabsState((prev) => {
+          const res = openFileInNewTab(
+            prev,
+            {
+              path: file.path,
+              name: file.name,
+              etag: file.etag,
+              mtime: file.mtime,
+              birthtime: file.birthtime,
+              savedContent: file.content,
+              content: file.content,
+            },
+            nextId,
+          );
+          openedTabId = res.tabId;
+          return res.state;
+        });
+        const openedTab = tabsStateRef.current.tabs.find((t) => t.id === openedTabId) ?? null;
+        hydrateEditorFromTab(openedTab);
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 404) {
+          commitTabsState((prev) => removeRecentlyClosed(prev, targetPath));
+          showToast('Filen finns inte längre på disk och togs bort från listan.');
+          return;
+        }
+        showToast(err instanceof Error ? err.message : 'Kunde inte återöppna fliken.');
+      }
+    },
+    [snapshotActiveTabView, saveTabRecord, switchToDesktopTab, commitTabsState, hydrateEditorFromTab, showToast],
+  );
+
+  const handleDesktopAppCloseRequested = useCallback(async () => {
+    if (!IS_DESKTOP_APP) return;
+    snapshotActiveTabView();
+
+    const tabIds = tabsStateRef.current.tabs.map((t) => t.id);
+    for (const id of tabIds) {
+      await saveTabRecord(id);
+    }
+
+    const blockedTabs = tabsStateRef.current.tabs.filter((t) => isTabAttentionNeeded(t));
+    if (blockedTabs.length === 0) {
+      await confirmDesktopClose();
+      return;
+    }
+
+    const firstBlocked = blockedTabs[0];
+    if (tabsStateRef.current.activeTabId !== firstBlocked.id) {
+      commitTabsState((prev) => switchTab(prev, firstBlocked.id));
+      hydrateEditorFromTab(firstBlocked);
+    }
+    setPendingCloseGuard({
+      kind: 'app',
+      fileNames: blockedTabs.map((t) => getTabTitle(t)),
+    });
+  }, [snapshotActiveTabView, saveTabRecord, commitTabsState, hydrateEditorFromTab]);
 
   // Verify session on initial load (or initialize local Tauri backend & settings in desktop mode)
   useEffect(() => {
@@ -1066,7 +1766,7 @@ export function App() {
     };
   }, [authState]);
 
-  // Bootstrap file index and open ?file=... (or last open file) once authenticated
+  // Bootstrap file index and open ?file=... (or restored desktop tabs / last open file) once authenticated
   useEffect(() => {
     if (authState !== 'authenticated') {
       bootstrappedAuthRef.current = false;
@@ -1083,8 +1783,71 @@ export function App() {
 
     let cancelled = false;
     void (async () => {
-      await refreshIndex();
+      const existingFiles = await refreshIndex();
       if (cancelled) return;
+
+      if (IS_DESKTOP_APP) {
+        const folder = mainFolderRef.current;
+        const persisted = folder ? loadPersistedTabs(folder) : null;
+        const existingSet = new Set(existingFiles ?? []);
+        const filtered = persisted
+          ? filterPersistedSnapshot(persisted, existingSet)
+          : { openPaths: [], activePath: null, recentlyClosed: [] };
+
+        if (filtered.openPaths.length > 0) {
+          const settled = await Promise.allSettled(filtered.openPaths.map((p) => readFile(p)));
+          if (cancelled) return;
+          const restoredTabs: TabDocState[] = [];
+          for (const item of settled) {
+            if (item.status === 'fulfilled') {
+              const file = item.value;
+              restoredTabs.push({
+                id: generateTabId(),
+                path: file.path,
+                name: file.name,
+                etag: file.etag,
+                mtime: file.mtime,
+                birthtime: file.birthtime,
+                savedContent: file.content,
+                content: file.content,
+                isDraft: false,
+                hasConflict: false,
+                missingOnDisk: false,
+                saveError: null,
+              });
+            }
+          }
+          if (restoredTabs.length > 0) {
+            const activeTab =
+              restoredTabs.find((t) => t.path === filtered.activePath) ?? restoredTabs[0];
+            commitTabsState(() => ({
+              tabs: restoredTabs,
+              activeTabId: activeTab.id,
+              recentlyClosed: filtered.recentlyClosed,
+            }));
+            tabsHydratedRef.current = true;
+            hydrateEditorFromTab(activeTab);
+            return;
+          }
+        }
+
+        commitTabsState(() => ({
+          tabs: [],
+          activeTabId: null,
+          recentlyClosed: filtered.recentlyClosed,
+        }));
+        tabsHydratedRef.current = true;
+
+        // First upgrade from single-document mode (no tab snapshot saved yet): restore last open file
+        if (persisted === null) {
+          const lastOpen = loadLastOpenFile();
+          if (lastOpen && existingSet.has(lastOpen) && !cancelled) {
+            await openFile(lastOpen, { updateHistory: false });
+          }
+        }
+        return;
+      }
+
       const urlFile = getFileFromUrl();
       const fileToRestore = urlFile ?? loadLastOpenFile();
       if (fileToRestore && !cancelled) {
@@ -1095,10 +1858,54 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [authState, hasMainFolder, refreshIndex, openFile]);
+  }, [authState, hasMainFolder, refreshIndex, openFile, commitTabsState, hydrateEditorFromTab]);
 
-  // Handle browser Back / Forward buttons
+  // Listen to native macOS window close / Cmd+Q and File menu tab actions in Tauri desktop app
   useEffect(() => {
+    if (!IS_DESKTOP_APP) return;
+    let cancelled = false;
+    let unlistenClose: (() => void) | null = null;
+    let unlistenMenu: (() => void) | null = null;
+
+    void listenDesktopCloseRequested(() => {
+      void handleDesktopAppCloseRequested();
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unlistenClose = fn;
+    });
+
+    void listenDesktopMenuAction((action) => {
+      if (!hasMainFolderRef.current) return;
+      if (action === 'new-tab') {
+        void startQuickInbox();
+      } else if (action === 'close-tab') {
+        const activeId = tabsStateRef.current.activeTabId;
+        if (activeId) {
+          void handleCloseDesktopTab(activeId);
+        }
+      } else if (action === 'reopen-tab') {
+        void handleReopenClosedTab();
+      }
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unlistenMenu = fn;
+    });
+
+    return () => {
+      cancelled = true;
+      unlistenClose?.();
+      unlistenMenu?.();
+    };
+  }, [
+    handleDesktopAppCloseRequested,
+    startQuickInbox,
+    handleCloseDesktopTab,
+    handleReopenClosedTab,
+  ]);
+
+  // Handle browser Back / Forward buttons (web only)
+  useEffect(() => {
+    if (IS_DESKTOP_APP) return;
     if (authState !== 'authenticated') return;
     const onPopState = () => {
       const urlFile = getFileFromUrl();
@@ -1142,8 +1949,9 @@ export function App() {
     };
   }, [authState, hasMainFolder, refreshIndex]);
 
-  // Warn before closing tab with unsaved changes
+  // Warn before closing browser tab with unsaved changes (web only; desktop uses CloseRequested guard)
   useEffect(() => {
+    if (IS_DESKTOP_APP) return;
     const handleBeforeUnload = (e: BeforeUnloadEvent) => {
       if (isDirtyRef.current) {
         e.preventDefault();
@@ -1166,6 +1974,14 @@ export function App() {
           docRef.current.content !== docRef.current.savedContent
         ) {
           setConflictActive(true);
+          if (IS_DESKTOP_APP) {
+            const matchingTab = findTabByPath(tabsStateRef.current, current.path);
+            if (matchingTab) {
+              commitTabsState((prev) =>
+                updateTab(prev, matchingTab.id, (t) => ({ ...t, hasConflict: true })),
+              );
+            }
+          }
           return;
         }
         const canPreserveView = Boolean(options.preserveView && editorHandleRef.current);
@@ -1188,8 +2004,28 @@ export function App() {
               }
             : prev,
         );
+        if (IS_DESKTOP_APP) {
+          const matchingTab = findTabByPath(tabsStateRef.current, file.path);
+          if (matchingTab) {
+            commitTabsState((prev) =>
+              updateTab(prev, matchingTab.id, (t) => ({
+                ...t,
+                etag: file.etag,
+                mtime: file.mtime,
+                birthtime: file.birthtime ?? t.birthtime,
+                savedContent: file.content,
+                content: file.content,
+                hasConflict: false,
+                missingOnDisk: false,
+                saveError: null,
+              })),
+            );
+          }
+        }
         autosaveRef.current?.resume();
-        applyQueueWrite(removeQueuedFile(current.path));
+        if (!IS_DESKTOP_APP) {
+          applyQueueWrite(removeQueuedFile(current.path));
+        }
         setConflictActive(false);
         setCompareSession(null);
         setMissingOnDisk(false);
@@ -1199,18 +2035,30 @@ export function App() {
           showToast(silentNotice);
         }
       } catch (err) {
-        if (err instanceof ApiError && err.status === 401) {
+        if (!IS_DESKTOP_APP && err instanceof ApiError && err.status === 401) {
           handleUnauthorized();
         } else if (err instanceof ApiError && err.status === 404) {
           setMissingOnDisk(true);
           setConflictActive(false);
           setCompareSession(null);
+          if (IS_DESKTOP_APP) {
+            const matchingTab = findTabByPath(tabsStateRef.current, current.path);
+            if (matchingTab) {
+              commitTabsState((prev) =>
+                updateTab(prev, matchingTab.id, (t) => ({
+                  ...t,
+                  missingOnDisk: true,
+                  hasConflict: false,
+                })),
+              );
+            }
+          }
         } else {
           setEditorError(err instanceof Error ? err.message : 'Kunde inte ladda om filen.');
         }
       }
     },
-    [showToast, handleUnauthorized, applyQueueWrite],
+    [showToast, handleUnauthorized, applyQueueWrite, commitTabsState],
   );
 
   // Poll for external changes while tab is visible and a saved file is open
@@ -1240,20 +2088,40 @@ export function App() {
           await reloadFromDisk('Uppdaterad från disk', { preserveView: true });
         } else {
           setConflictActive(true);
+          if (IS_DESKTOP_APP) {
+            const matchingTab = findTabByPath(tabsStateRef.current, current.path);
+            if (matchingTab) {
+              commitTabsState((prev) =>
+                updateTab(prev, matchingTab.id, (t) => ({ ...t, hasConflict: true })),
+              );
+            }
+          }
         }
       }
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
+      if (!IS_DESKTOP_APP && err instanceof ApiError && err.status === 401) {
         handleUnauthorized();
       } else if (err instanceof ApiError && err.status === 404) {
         if (docRef.current?.path === current.path) {
           setMissingOnDisk(true);
           setConflictActive(false);
           setCompareSession(null);
+          if (IS_DESKTOP_APP) {
+            const matchingTab = findTabByPath(tabsStateRef.current, current.path);
+            if (matchingTab) {
+              commitTabsState((prev) =>
+                updateTab(prev, matchingTab.id, (t) => ({
+                  ...t,
+                  missingOnDisk: true,
+                  hasConflict: false,
+                })),
+              );
+            }
+          }
         }
       }
     }
-  }, [reloadFromDisk, handleUnauthorized, sessionExpired]);
+  }, [reloadFromDisk, handleUnauthorized, sessionExpired, commitTabsState]);
 
   const handleOpenCompare = useCallback(async () => {
     const current = docRef.current;
@@ -1275,6 +2143,24 @@ export function App() {
               }
             : prev,
         );
+        if (IS_DESKTOP_APP) {
+          const matchingTab = findTabByPath(tabsStateRef.current, file.path);
+          if (matchingTab) {
+            commitTabsState((prev) =>
+              updateTab(prev, matchingTab.id, (t) => ({
+                ...t,
+                etag: file.etag,
+                mtime: file.mtime,
+                birthtime: file.birthtime ?? t.birthtime,
+                savedContent: file.content,
+                content: file.content,
+                hasConflict: false,
+                missingOnDisk: false,
+                saveError: null,
+              })),
+            );
+          }
+        }
         setConflictActive(false);
         setMissingOnDisk(false);
         setCompareSession(null);
@@ -1294,20 +2180,33 @@ export function App() {
         error: null,
       });
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
+      if (!IS_DESKTOP_APP && err instanceof ApiError && err.status === 401) {
         setSessionExpired(true);
         autosaveRef.current?.pause();
       } else if (err instanceof ApiError && err.status === 404) {
         setMissingOnDisk(true);
         setConflictActive(false);
         setCompareSession(null);
+        if (IS_DESKTOP_APP) {
+          const matchingTab = findTabByPath(tabsStateRef.current, current.path);
+          if (matchingTab) {
+            commitTabsState((prev) =>
+              updateTab(prev, matchingTab.id, (t) => ({
+                ...t,
+                missingOnDisk: true,
+                hasConflict: false,
+              })),
+            );
+          }
+        }
       } else {
         setEditorError(err instanceof Error ? err.message : 'Kunde inte hämta diskversionen.');
       }
     } finally {
       setCompareLoading(false);
     }
-  }, [compareLoading, showToast]);
+  }, [compareLoading, showToast, commitTabsState]);
+  openCompareForActiveRef.current = handleOpenCompare;
 
   const handleRefreshCompare = useCallback(async () => {
     const current = docRef.current;
@@ -1329,6 +2228,24 @@ export function App() {
               }
             : prev,
         );
+        if (IS_DESKTOP_APP) {
+          const matchingTab = findTabByPath(tabsStateRef.current, file.path);
+          if (matchingTab) {
+            commitTabsState((prev) =>
+              updateTab(prev, matchingTab.id, (t) => ({
+                ...t,
+                etag: file.etag,
+                mtime: file.mtime,
+                birthtime: file.birthtime ?? t.birthtime,
+                savedContent: file.content,
+                content: file.content,
+                hasConflict: false,
+                missingOnDisk: false,
+                saveError: null,
+              })),
+            );
+          }
+        }
         setConflictActive(false);
         setMissingOnDisk(false);
         setCompareSession(null);
@@ -1347,7 +2264,7 @@ export function App() {
         error: null,
       });
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
+      if (!IS_DESKTOP_APP && err instanceof ApiError && err.status === 401) {
         setSessionExpired(true);
         autosaveRef.current?.pause();
         setCompareSession((prev) => (prev ? { ...prev, busy: false } : prev));
@@ -1355,6 +2272,18 @@ export function App() {
         setMissingOnDisk(true);
         setConflictActive(false);
         setCompareSession(null);
+        if (IS_DESKTOP_APP) {
+          const matchingTab = findTabByPath(tabsStateRef.current, current.path);
+          if (matchingTab) {
+            commitTabsState((prev) =>
+              updateTab(prev, matchingTab.id, (t) => ({
+                ...t,
+                missingOnDisk: true,
+                hasConflict: false,
+              })),
+            );
+          }
+        }
       } else {
         setCompareSession((prev) =>
           prev
@@ -1367,7 +2296,7 @@ export function App() {
         );
       }
     }
-  }, [showToast]);
+  }, [showToast, commitTabsState]);
 
   const handleApplyCompare = useCallback(
     async (mergedContent: string) => {
@@ -1396,17 +2325,37 @@ export function App() {
               }
             : prev,
         );
+        if (IS_DESKTOP_APP) {
+          const matchingTab = findTabByPath(tabsStateRef.current, current.path);
+          if (matchingTab) {
+            commitTabsState((prev) =>
+              updateTab(prev, matchingTab.id, (t) => ({
+                ...t,
+                etag: result.etag,
+                mtime: result.mtime,
+                birthtime: result.birthtime ?? t.birthtime,
+                savedContent: mergedContent,
+                content: mergedContent,
+                hasConflict: false,
+                missingOnDisk: false,
+                saveError: null,
+              })),
+            );
+          }
+        }
         setCompareSession(null);
         setConflictActive(false);
         setMissingOnDisk(false);
         setSessionExpired(false);
-        applyQueueWrite(
-          removeQueuedFileIfUnchanged(current.path, mergedContent, result.etag),
-        );
+        if (!IS_DESKTOP_APP) {
+          applyQueueWrite(
+            removeQueuedFileIfUnchanged(current.path, mergedContent, result.etag),
+          );
+        }
         autosaveRef.current?.resume();
         showToast('Konflikt löst och sparad');
       } catch (err) {
-        if (err instanceof ApiError && err.status === 401) {
+        if (!IS_DESKTOP_APP && err instanceof ApiError && err.status === 401) {
           setSessionExpired(true);
           autosaveRef.current?.pause();
           setCompareSession((prev) => (prev ? { ...prev, busy: false } : prev));
@@ -1426,6 +2375,24 @@ export function App() {
                     }
                   : prev,
               );
+              if (IS_DESKTOP_APP) {
+                const matchingTab = findTabByPath(tabsStateRef.current, latest.path);
+                if (matchingTab) {
+                  commitTabsState((prev) =>
+                    updateTab(prev, matchingTab.id, (t) => ({
+                      ...t,
+                      etag: latest.etag,
+                      mtime: latest.mtime,
+                      birthtime: latest.birthtime ?? t.birthtime,
+                      savedContent: latest.content,
+                      content: latest.content,
+                      hasConflict: false,
+                      missingOnDisk: false,
+                      saveError: null,
+                    })),
+                  );
+                }
+              }
               setCompareSession(null);
               setConflictActive(false);
               autosaveRef.current?.resume();
@@ -1447,6 +2414,18 @@ export function App() {
               setMissingOnDisk(true);
               setConflictActive(false);
               setCompareSession(null);
+              if (IS_DESKTOP_APP) {
+                const matchingTab = findTabByPath(tabsStateRef.current, current.path);
+                if (matchingTab) {
+                  commitTabsState((prev) =>
+                    updateTab(prev, matchingTab.id, (t) => ({
+                      ...t,
+                      missingOnDisk: true,
+                      hasConflict: false,
+                    })),
+                  );
+                }
+              }
             } else {
               setCompareSession((prev) =>
                 prev
@@ -1463,6 +2442,18 @@ export function App() {
           setMissingOnDisk(true);
           setConflictActive(false);
           setCompareSession(null);
+          if (IS_DESKTOP_APP) {
+            const matchingTab = findTabByPath(tabsStateRef.current, current.path);
+            if (matchingTab) {
+              commitTabsState((prev) =>
+                updateTab(prev, matchingTab.id, (t) => ({
+                  ...t,
+                  missingOnDisk: true,
+                  hasConflict: false,
+                })),
+              );
+            }
+          }
         } else {
           setCompareSession((prev) =>
             prev
@@ -1476,7 +2467,7 @@ export function App() {
         }
       }
     },
-    [showToast, applyQueueWrite],
+    [showToast, applyQueueWrite, commitTabsState],
   );
 
   const flushSaveQueueRunner = useCallback(
@@ -1678,10 +2669,52 @@ export function App() {
     };
   }, [doc?.path, doc?.isDraft, authState, checkExternalChanges]);
 
-  // Global keyboard shortcuts: Cmd/Ctrl+S, Cmd/Ctrl+B (toggle panel), Cmd/Ctrl+K (quick search), Cmd/Ctrl+F & Cmd+Alt+F/Ctrl+H (document search)
+  // Global keyboard shortcuts: Cmd/Ctrl+S, Cmd/Ctrl+B (toggle panel), Cmd/Ctrl+K (quick search),
+  // Cmd/Ctrl+F & Cmd+Alt+F/Ctrl+H (document search), and desktop-only tab shortcuts
   useEffect(() => {
     if (authState !== 'authenticated') return;
     const onKeyDown = (e: KeyboardEvent) => {
+      // Desktop-only tab navigation & management shortcuts
+      if (IS_DESKTOP_APP && hasMainFolderRef.current) {
+        if (e.ctrlKey && !e.metaKey && !e.altKey && e.key === 'Tab') {
+          e.preventDefault();
+          const targetId = getAdjacentTabId(tabsStateRef.current, e.shiftKey ? -1 : 1);
+          if (targetId) {
+            void switchToDesktopTab(targetId);
+          }
+          return;
+        }
+        if (e.metaKey && !e.ctrlKey && !e.altKey) {
+          const lower = e.key.toLowerCase();
+          if (!e.shiftKey && lower === 't') {
+            e.preventDefault();
+            void startQuickInbox();
+            return;
+          }
+          if (e.shiftKey && lower === 't') {
+            e.preventDefault();
+            void handleReopenClosedTab();
+            return;
+          }
+          if (!e.shiftKey && lower === 'w') {
+            e.preventDefault();
+            const activeId = tabsStateRef.current.activeTabId;
+            if (activeId) {
+              void handleCloseDesktopTab(activeId);
+            }
+            return;
+          }
+          if (!e.shiftKey && lower >= '1' && lower <= '9') {
+            e.preventDefault();
+            const targetId = getTabIdForShortcut(tabsStateRef.current, Number(lower));
+            if (targetId) {
+              void switchToDesktopTab(targetId);
+            }
+            return;
+          }
+        }
+      }
+
       const mod = e.metaKey || e.ctrlKey;
       if (!mod) return;
       const key = e.key.toLowerCase();
@@ -1752,6 +2785,10 @@ export function App() {
     finePointer,
     toggleSidebar,
     refreshIndex,
+    switchToDesktopTab,
+    startQuickInbox,
+    handleCloseDesktopTab,
+    handleReopenClosedTab,
   ]);
 
   // Debounced autosave controller + flush on tab switch / window blur
@@ -1919,31 +2956,59 @@ export function App() {
           return;
         }
         if (!creatingDraftRef.current) {
+          const draftTabId = IS_DESKTOP_APP ? tabsStateRef.current.activeTabId : null;
           creatingDraftRef.current = true;
           setSaving(true);
           createInboxFile(nextContent)
             .then((created) => {
-              setDoc((prev) =>
-                prev && prev.isDraft
-                  ? {
-                      ...prev,
-                      path: created.path,
-                      name: created.name,
-                      etag: created.etag,
-                      mtime: created.mtime,
-                      birthtime: created.birthtime,
-                      savedContent: nextContent,
-                      isDraft: false,
-                      draftQueueId: undefined,
-                    }
-                  : prev,
-              );
-              updateFileUrl(created.path, true);
+              const latestContent =
+                docRef.current && docRef.current.isDraft ? docRef.current.content : nextContent;
+              if (!IS_DESKTOP_APP || !draftTabId || tabsStateRef.current.activeTabId === draftTabId) {
+                setDoc((prev) =>
+                  prev && prev.isDraft
+                    ? {
+                        ...prev,
+                        path: created.path,
+                        name: created.name,
+                        etag: created.etag,
+                        mtime: created.mtime,
+                        birthtime: created.birthtime,
+                        savedContent: nextContent,
+                        isDraft: false,
+                        draftQueueId: undefined,
+                      }
+                    : prev,
+                );
+                updateFileUrl(created.path, true);
+                saveLastOpenFile(created.path);
+              }
+              if (IS_DESKTOP_APP && draftTabId) {
+                commitTabsState((prev) => {
+                  const promoted = promoteDraftTab(prev, draftTabId, {
+                    path: created.path,
+                    name: created.name,
+                    etag: created.etag,
+                    mtime: created.mtime,
+                    birthtime: created.birthtime,
+                    savedContent: nextContent,
+                  });
+                  return updateTab(promoted, draftTabId, (t) => ({
+                    ...t,
+                    content:
+                      tabsStateRef.current.activeTabId === draftTabId
+                        ? latestContent
+                        : t.content || nextContent,
+                  }));
+                });
+              }
               setRecentFiles((prev) => pushRecentFile(prev, created.path));
-              saveLastOpenFile(created.path);
               void refreshIndex();
               // If user already typed more characters while inbox file was being created, schedule autosave
-              if (docRef.current && docRef.current.content !== nextContent) {
+              if (
+                (!IS_DESKTOP_APP || tabsStateRef.current.activeTabId === draftTabId) &&
+                docRef.current &&
+                docRef.current.content !== nextContent
+              ) {
                 autosaveRef.current?.schedule();
               }
             })
@@ -1963,7 +3028,13 @@ export function App() {
                 retryStepRef.current = 0;
                 setEditorError(null);
               } else {
-                setEditorError(err instanceof Error ? err.message : 'Kunde inte skapa snabbfil.');
+                const msg = err instanceof Error ? err.message : 'Kunde inte skapa snabbfil.';
+                setEditorError(msg);
+                if (IS_DESKTOP_APP && draftTabId) {
+                  commitTabsState((prev) =>
+                    updateTab(prev, draftTabId, (t) => ({ ...t, saveError: msg })),
+                  );
+                }
               }
             })
             .finally(() => {
@@ -1988,11 +3059,44 @@ export function App() {
         autosaveRef.current?.schedule();
       }
     },
-    [refreshIndex, applyQueueWrite],
+    [refreshIndex, applyQueueWrite, commitTabsState],
   );
 
   const handleCreateFile = useCallback(
     async (dir: string, name: string) => {
+      if (IS_DESKTOP_APP) {
+        const activeId = tabsStateRef.current.activeTabId;
+        if (activeId) {
+          snapshotActiveTabView();
+          await saveTabRecord(activeId);
+        }
+        const created = await createFile(dir, name, '');
+        await refreshIndex();
+        if (dir) expandDir(dir);
+        const nextId = generateTabId();
+        let openedTabId = nextId;
+        commitTabsState((prev) => {
+          const res = openFileInNewTab(
+            prev,
+            {
+              path: created.path,
+              name: created.name,
+              etag: created.etag,
+              mtime: created.mtime,
+              birthtime: created.birthtime,
+              savedContent: created.content,
+              content: created.content,
+            },
+            nextId,
+          );
+          openedTabId = res.tabId;
+          return res.state;
+        });
+        const openedTab = tabsStateRef.current.tabs.find((t) => t.id === openedTabId) ?? null;
+        hydrateEditorFromTab(openedTab, { focus: true });
+        return;
+      }
+
       const savedOk = await ensureCurrentSaved();
       if (!savedOk) {
         throw new Error('Lös sparningskonflikten i nuvarande fil först.');
@@ -2022,7 +3126,15 @@ export function App() {
       setTabletDrawerOpen(false);
       setMobileScreen('editor');
     },
-    [ensureCurrentSaved, refreshIndex, expandDir],
+    [
+      ensureCurrentSaved,
+      refreshIndex,
+      expandDir,
+      snapshotActiveTabView,
+      saveTabRecord,
+      commitTabsState,
+      hydrateEditorFromTab,
+    ],
   );
 
   const handleCreateFolder = useCallback(
@@ -2035,31 +3147,63 @@ export function App() {
   );
 
   const handleRenameSubmit = async (newName: string) => {
-    const current = docRef.current;
-    if (!current || current.isDraft) return;
+    const targetPath =
+      renameTargetPath ?? (docRef.current && !docRef.current.isDraft ? docRef.current.path : null);
+    if (!targetPath) return;
 
     setModalBusy(true);
     setModalError(null);
     try {
-      const savedOk = await ensureCurrentSaved();
-      if (!savedOk) {
-        setShowRenameModal(false);
-        return;
+      if (IS_DESKTOP_APP) {
+        const openTab = findTabByPath(tabsStateRef.current, targetPath);
+        if (openTab) {
+          const saveRes = await saveTabRecord(openTab.id);
+          if (saveRes !== 'ok') {
+            setShowRenameModal(false);
+            setRenameTargetPath(null);
+            if (tabsStateRef.current.activeTabId !== openTab.id) {
+              await switchToDesktopTab(openTab.id);
+            }
+            showToast('Lös sparningskonflikten i filen innan du döper om den.');
+            return;
+          }
+        }
+      } else if (docRef.current && docRef.current.path === targetPath) {
+        const savedOk = await ensureCurrentSaved();
+        if (!savedOk) {
+          setShowRenameModal(false);
+          setRenameTargetPath(null);
+          return;
+        }
       }
-      const res = await renameFile(current.path, newName);
+      const res = await renameFile(targetPath, newName);
+      if (IS_DESKTOP_APP) {
+        commitTabsState((prev) =>
+          applyFileRenamedOrMoved(prev, res.oldPath, {
+            path: res.path,
+            name: res.name,
+            etag: res.etag,
+          }),
+        );
+      }
       setDoc((prev) =>
         prev && prev.path === res.oldPath
           ? { ...prev, path: res.path, name: res.name, etag: res.etag }
           : prev,
       );
       setRecentFiles((prev) => replaceRecentFile(prev, res.oldPath, res.path));
-      updateFileUrl(res.path, true);
+      if (docRef.current?.path === res.oldPath || docRef.current?.path === res.path) {
+        saveLastOpenFile(res.path);
+        updateFileUrl(res.path, true);
+      }
       setShowRenameModal(false);
+      setRenameTargetPath(null);
       showToast(`Omdöpt till ${res.name}`);
       void refreshIndex();
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
+      if (!IS_DESKTOP_APP && err instanceof ApiError && err.status === 401) {
         setShowRenameModal(false);
+        setRenameTargetPath(null);
         setSessionExpired(true);
         return;
       }
@@ -2070,18 +3214,45 @@ export function App() {
   };
 
   const handleMoveSelect = async (targetDir: string) => {
-    const current = docRef.current;
-    if (!current || current.isDraft) return;
+    const targetPath =
+      moveTargetPath ?? (docRef.current && !docRef.current.isDraft ? docRef.current.path : null);
+    if (!targetPath) return;
 
     setModalBusy(true);
     setModalError(null);
     try {
-      const savedOk = await ensureCurrentSaved();
-      if (!savedOk) {
-        setShowMoveModal(false);
-        return;
+      if (IS_DESKTOP_APP) {
+        const openTab = findTabByPath(tabsStateRef.current, targetPath);
+        if (openTab) {
+          const saveRes = await saveTabRecord(openTab.id);
+          if (saveRes !== 'ok') {
+            setShowMoveModal(false);
+            setMoveTargetPath(null);
+            if (tabsStateRef.current.activeTabId !== openTab.id) {
+              await switchToDesktopTab(openTab.id);
+            }
+            showToast('Lös sparningskonflikten i filen innan du flyttar den.');
+            return;
+          }
+        }
+      } else if (docRef.current && docRef.current.path === targetPath) {
+        const savedOk = await ensureCurrentSaved();
+        if (!savedOk) {
+          setShowMoveModal(false);
+          setMoveTargetPath(null);
+          return;
+        }
       }
-      const res = await moveFile(current.path, targetDir);
+      const res = await moveFile(targetPath, targetDir);
+      if (IS_DESKTOP_APP) {
+        commitTabsState((prev) =>
+          applyFileRenamedOrMoved(prev, res.oldPath, {
+            path: res.path,
+            name: res.name,
+            etag: res.etag,
+          }),
+        );
+      }
       setDoc((prev) =>
         prev && prev.path === res.oldPath
           ? { ...prev, path: res.path, name: res.name, etag: res.etag }
@@ -2089,13 +3260,18 @@ export function App() {
       );
       setRecentFiles((prev) => replaceRecentFile(prev, res.oldPath, res.path));
       if (targetDir) expandDir(targetDir);
-      updateFileUrl(res.path, true);
+      if (docRef.current?.path === res.oldPath || docRef.current?.path === res.path) {
+        saveLastOpenFile(res.path);
+        updateFileUrl(res.path, true);
+      }
       setShowMoveModal(false);
+      setMoveTargetPath(null);
       showToast(targetDir ? `Flyttad till ${targetDir}` : 'Flyttad till Hem');
       void refreshIndex();
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
+      if (!IS_DESKTOP_APP && err instanceof ApiError && err.status === 401) {
         setShowMoveModal(false);
+        setMoveTargetPath(null);
         setSessionExpired(true);
         return;
       }
@@ -2137,8 +3313,27 @@ export function App() {
         docVersion: (prev?.docVersion ?? 0) + 1,
         isDraft: false,
       }));
+      if (IS_DESKTOP_APP && tabsStateRef.current.activeTabId) {
+        const activeId = tabsStateRef.current.activeTabId;
+        commitTabsState((prev) =>
+          updateTab(prev, activeId, (t) => ({
+            ...t,
+            path: created.path,
+            name: created.name,
+            etag: created.etag,
+            mtime: created.mtime,
+            birthtime: created.birthtime,
+            savedContent: created.content,
+            content: created.content,
+            isDraft: false,
+            missingOnDisk: false,
+            hasConflict: false,
+            saveError: null,
+          })),
+        );
+      }
       autosaveRef.current?.resume();
-      if (previousPath) {
+      if (!IS_DESKTOP_APP && previousPath) {
         applyQueueWrite(removeQueuedFile(previousPath));
       }
       setRecentFiles((prev) => pushRecentFile(prev, created.path));
@@ -2150,7 +3345,7 @@ export function App() {
       showToast(`Sparad som ${created.path}`);
       await refreshIndex();
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
+      if (!IS_DESKTOP_APP && err instanceof ApiError && err.status === 401) {
         setSessionExpired(true);
         return;
       }
@@ -2161,6 +3356,16 @@ export function App() {
   };
 
   const handleCloseMissingDoc = () => {
+    if (IS_DESKTOP_APP && tabsStateRef.current.activeTabId) {
+      const activeId = tabsStateRef.current.activeTabId;
+      commitTabsState((prev) =>
+        closeTab(prev, activeId, Date.now(), { recordInHistory: false }),
+      );
+      const nextActive = getActiveTab(tabsStateRef.current);
+      hydrateEditorFromTab(nextActive);
+      void refreshIndex();
+      return;
+    }
     if (doc?.path) {
       applyQueueWrite(removeQueuedFile(doc.path));
     }
@@ -2235,15 +3440,23 @@ export function App() {
     setMenuOpen(false);
     setDesktopSettingsError(null);
 
-    if (docRef.current) {
-      const savedOk = await ensureCurrentSaved();
-      if (!savedOk) {
-        showToast(
-          'Kunde inte byta huvudmapp — lös sparningskonflikten eller spara dokumentet först.',
-          { durationMs: 5000 },
-        );
-        return;
+    // Save all open tabs before switching Huvudmapp
+    snapshotActiveTabView();
+    const tabIds = tabsStateRef.current.tabs.map((t) => t.id);
+    for (const id of tabIds) {
+      await saveTabRecord(id);
+    }
+    const blockedTab = tabsStateRef.current.tabs.find((t) => isTabAttentionNeeded(t));
+    if (blockedTab) {
+      if (tabsStateRef.current.activeTabId !== blockedTab.id) {
+        commitTabsState((prev) => switchTab(prev, blockedTab.id));
+        hydrateEditorFromTab(blockedTab);
       }
+      showToast(
+        'Kunde inte byta huvudmapp — lös sparningskonflikten i öppna flikar först.',
+        { durationMs: 5000 },
+      );
+      return;
     }
 
     let picked: string | null = null;
@@ -2255,12 +3468,19 @@ export function App() {
     }
     if (!picked) return;
 
+    const previousMainFolder = mainFolderRef.current;
     setDesktopSettingsBusy(true);
     try {
       const updated = await updateDesktopSettings({ mainFolder: picked });
 
-      // Close open document and reset folder-bound state cleanly
+      // Close open tabs & document and reset folder-bound state cleanly
       autosaveRef.current?.cancel();
+      if (previousMainFolder) {
+        clearPersistedTabs(previousMainFolder);
+      }
+      lastPersistedTabsJsonRef.current = '';
+      commitTabsState(() => createEmptyTabsState());
+      tabsHydratedRef.current = true;
       setDoc(null);
       setConflictActive(false);
       setCompareSession(null);
@@ -2306,7 +3526,15 @@ export function App() {
     } finally {
       setDesktopSettingsBusy(false);
     }
-  }, [ensureCurrentSaved, applyQueueWrite, refreshIndex, showToast]);
+  }, [
+    snapshotActiveTabView,
+    saveTabRecord,
+    commitTabsState,
+    hydrateEditorFromTab,
+    applyQueueWrite,
+    refreshIndex,
+    showToast,
+  ]);
 
   const handleSaveDesktopDirs = useCallback(
     async (nextInboxDir: string, nextAssetsDir: string) => {
@@ -2344,8 +3572,20 @@ export function App() {
       if (viewport !== 'desktop') return;
       const current = docRef.current;
       const isActive = Boolean(current && !current.isDraft && current.path === filePath);
+      const openDesktopTab = IS_DESKTOP_APP
+        ? findTabByPath(tabsStateRef.current, filePath)
+        : undefined;
 
-      if (isActive && current) {
+      if (IS_DESKTOP_APP && openDesktopTab) {
+        const saveRes = await saveTabRecord(openDesktopTab.id);
+        if (saveRes !== 'ok') {
+          if (tabsStateRef.current.activeTabId !== openDesktopTab.id) {
+            await switchToDesktopTab(openDesktopTab.id);
+          }
+          showToast('Lös sparningskonflikten i filen innan du flyttar den till papperskorgen.');
+          return;
+        }
+      } else if (isActive && current) {
         if (current.content !== current.savedContent) {
           if (!IS_DESKTOP_APP && typeof navigator !== 'undefined' && navigator.onLine === false) {
             setEditorError('Anslutning krävs för att spara och flytta filen till papperskorgen.');
@@ -2391,7 +3631,16 @@ export function App() {
 
       try {
         const res = await trashFile(filePath);
-        if (isActive) {
+        if (IS_DESKTOP_APP) {
+          const wasActiveTab = Boolean(
+            openDesktopTab && tabsStateRef.current.activeTabId === openDesktopTab.id,
+          );
+          commitTabsState((prev) => applyFileTrashed(prev, filePath));
+          if (wasActiveTab) {
+            const nextActive = getActiveTab(tabsStateRef.current);
+            hydrateEditorFromTab(nextActive);
+          }
+        } else if (isActive) {
           autosaveRef.current?.cancel();
           setDoc(null);
           setConflictActive(false);
@@ -2402,7 +3651,9 @@ export function App() {
           clearLastOpenFile();
           updateFileUrl(null, true);
         }
-        applyQueueWrite(removeQueuedFile(filePath));
+        if (!IS_DESKTOP_APP) {
+          applyQueueWrite(removeQueuedFile(filePath));
+        }
         setRecentFiles((prev) => saveRecentFiles(prev.filter((p) => p !== filePath)));
         await refreshIndex();
 
@@ -2413,8 +3664,10 @@ export function App() {
             try {
               const restored = await restoreTrashFile(res.trashedPath);
               await refreshIndex();
-              if (isActive) {
-                await openFile(restored.restoredPath);
+              if (isActive || openDesktopTab) {
+                await openFile(restored.restoredPath, {
+                  mode: IS_DESKTOP_APP ? 'new-tab' : 'active',
+                });
               }
               if (restored.renamed) {
                 showToast(`Återställd som ${restored.name}`);
@@ -2422,7 +3675,7 @@ export function App() {
                 showToast(`Återställde ${restored.name}`);
               }
             } catch (restoreErr) {
-              if (restoreErr instanceof ApiError && restoreErr.status === 401) {
+              if (!IS_DESKTOP_APP && restoreErr instanceof ApiError && restoreErr.status === 401) {
                 handleUnauthorized();
                 return;
               }
@@ -2435,14 +3688,25 @@ export function App() {
           },
         });
       } catch (err) {
-        if (err instanceof ApiError && err.status === 401) {
+        if (!IS_DESKTOP_APP && err instanceof ApiError && err.status === 401) {
           handleUnauthorized();
           return;
         }
         showToast(err instanceof Error ? err.message : 'Kunde inte flytta filen till papperskorgen.');
       }
     },
-    [viewport, applyQueueWrite, refreshIndex, showToast, openFile, handleUnauthorized],
+    [
+      viewport,
+      applyQueueWrite,
+      refreshIndex,
+      showToast,
+      openFile,
+      handleUnauthorized,
+      saveTabRecord,
+      switchToDesktopTab,
+      commitTabsState,
+      hydrateEditorFromTab,
+    ],
   );
 
   const handleDeleteEmptyFolder = useCallback(
@@ -2531,8 +3795,30 @@ export function App() {
       onExpandDir={expandDir}
       onZoomDir={handleZoomDir}
       onOpenFile={(p, target) => void openFile(p, { target })}
+      onOpenFileInNewTab={
+        IS_DESKTOP_APP ? (p, target) => void openFile(p, { target, mode: 'new-tab' }) : undefined
+      }
       onCreateFile={handleCreateFile}
       onCreateFolder={handleCreateFolder}
+      onRenameFile={
+        viewport === 'desktop' && hasMainFolder
+          ? (p) => {
+              setModalError(null);
+              setRenameTargetPath(p);
+              setShowRenameModal(true);
+            }
+          : undefined
+      }
+      onMoveFile={
+        viewport === 'desktop' && hasMainFolder
+          ? (p) => {
+              setModalError(null);
+              setMoveTargetPath(p);
+              void refreshIndex();
+              setShowMoveModal(true);
+            }
+          : undefined
+      }
       onTrashFile={viewport === 'desktop' && hasMainFolder ? (p) => void handleTrashFile(p) : undefined}
       onDeleteEmptyFolder={
         viewport === 'desktop' && hasMainFolder ? (d) => void handleDeleteEmptyFolder(d) : undefined
@@ -2629,19 +3915,6 @@ export function App() {
         focusMode ? ' focus-active' : ''
       }`}
     >
-      {/* Ensam diskret fokusknapp i övre högra hörnet (visas bara i fokusläge) */}
-      {focusMode && (
-        <button
-          type="button"
-          className="focus-exit-btn"
-          title="Avsluta fokusläge (Esc)"
-          aria-label="Avsluta fokusläge"
-          onClick={() => setFocusMode(false)}
-        >
-          <Minimize2 size={15} strokeWidth={1.9} />
-        </button>
-      )}
-
       {/* Portrait tablet overlay drawer */}
       {viewport === 'tablet' && tabletDrawerOpen && (
         <div
@@ -2656,9 +3929,18 @@ export function App() {
 
       {/* Main pane: toolbar + floating paper card + status bar */}
       <main className="editor-pane">
-        {/* macOS Overlay titlebar drag region (bara i Tauri-datorappen) */}
+        {/* macOS Overlay titlebar med flikrad, snabbnotering och Fliköversikt (bara i Tauri-datorappen) */}
         {IS_DESKTOP_APP && !focusMode && (
-          <div className="desktop-titlebar" data-tauri-drag-region />
+          <DesktopTabBar
+            tabs={tabsState.tabs}
+            activeTabId={tabsState.activeTabId}
+            recentlyClosed={tabsState.recentlyClosed}
+            hasMainFolder={hasMainFolder}
+            onSelectTab={(id) => void switchToDesktopTab(id)}
+            onCloseTab={(id) => void handleCloseDesktopTab(id)}
+            onNewDraftTab={() => void startQuickInbox()}
+            onReopenClosedTab={(p) => void handleReopenClosedTab(p)}
+          />
         )}
         {IS_DESKTOP_APP && focusMode && (
           <div className="desktop-titlebar-focus" data-tauri-drag-region />
@@ -2808,11 +4090,13 @@ export function App() {
             onOpenRename={() => {
               setMenuOpen(false);
               setModalError(null);
+              setRenameTargetPath(null);
               setShowRenameModal(true);
             }}
             onOpenMove={() => {
               setMenuOpen(false);
               setModalError(null);
+              setMoveTargetPath(null);
               void refreshIndex();
               setShowMoveModal(true);
             }}
@@ -2868,6 +4152,18 @@ export function App() {
                 : 'paper-card'
             }
           >
+            {/* Diskret fokus-avslutsknapp integrerad i kortets övre högra hörn (visas bara i fokusläge) */}
+            {focusMode && (
+              <button
+                type="button"
+                className="focus-exit-btn"
+                title="Avsluta fokusläge (Esc)"
+                aria-label="Avsluta fokusläge"
+                onClick={() => setFocusMode(false)}
+              >
+                <Minimize2 size={15} strokeWidth={1.9} />
+              </button>
+            )}
             {showDesktopSidebar && sidebarElement}
             <div
               className="paper-card-main"
@@ -3133,26 +4429,100 @@ export function App() {
         )}
       </main>
 
-      {showRenameModal && doc && !doc.isDraft && (
+      {showRenameModal && (renameTargetPath || (doc && !doc.isDraft)) && (
         <RenameModal
-          currentName={doc.name}
+          currentName={renameTargetPath ? getBaseName(renameTargetPath) : doc!.name}
           busy={modalBusy}
           error={modalError}
           onSubmit={(newName) => void handleRenameSubmit(newName)}
-          onCancel={() => setShowRenameModal(false)}
+          onCancel={() => {
+            setShowRenameModal(false);
+            setRenameTargetPath(null);
+          }}
         />
       )}
 
-      {showMoveModal && doc && !doc.isDraft && (
+      {showMoveModal && (moveTargetPath || (doc && !doc.isDraft)) && (
         <FolderPickerModal
-          fileName={doc.name}
-          currentDir={getParentDir(doc.path)}
+          fileName={moveTargetPath ? getBaseName(moveTargetPath) : doc!.name}
+          currentDir={getParentDir(moveTargetPath ?? doc!.path)}
           dirs={dirs}
           busy={modalBusy}
           error={modalError}
           onSelect={(targetDir) => void handleMoveSelect(targetDir)}
-          onCancel={() => setShowMoveModal(false)}
+          onCancel={() => {
+            setShowMoveModal(false);
+            setMoveTargetPath(null);
+          }}
         />
+      )}
+
+      {IS_DESKTOP_APP && pendingCloseGuard && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Osparade ändringar eller konflikt"
+        >
+          <div className="modal-card">
+            <h3>
+              {pendingCloseGuard.kind === 'app'
+                ? 'Osparade ändringar innan avslut'
+                : 'Kunde inte spara fliken'}
+            </h3>
+            <p className="modal-body-text">
+              {pendingCloseGuard.fileNames.length === 1 ? (
+                <>
+                  <strong>{pendingCloseGuard.fileNames[0]}</strong> har en olöst
+                  sparningskonflikt eller ett sparningsfel.
+                </>
+              ) : (
+                <>
+                  Följande flikar har olösta sparningskonflikter eller sparningsfel:{' '}
+                  <strong>{pendingCloseGuard.fileNames.join(', ')}</strong>.
+                </>
+              )}
+            </p>
+            <div className="modal-actions">
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setPendingCloseGuard(null)}
+              >
+                Avbryt
+              </button>
+              {conflictActive && (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => {
+                    setPendingCloseGuard(null);
+                    void handleOpenCompare();
+                  }}
+                >
+                  Lös konflikt
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-danger"
+                onClick={() => {
+                  const guard = pendingCloseGuard;
+                  setPendingCloseGuard(null);
+                  if (guard.kind === 'tab') {
+                    void handleCloseDesktopTab(guard.tabId, true);
+                  } else {
+                    void confirmDesktopClose();
+                  }
+                }}
+              >
+                {pendingCloseGuard.kind === 'app'
+                  ? 'Avsluta utan att spara'
+                  : 'Stäng utan att spara'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {IS_DESKTOP_APP && showDesktopSettings && desktopSettings && (

@@ -1,0 +1,250 @@
+import { describe, expect, it } from 'vitest';
+import {
+  applyFileRenamedOrMoved,
+  applyFileTrashed,
+  clearPersistedTabs,
+  closeTab,
+  createEmptyTabsState,
+  filterPersistedSnapshot,
+  getActiveTab,
+  getAdjacentTabId,
+  getTabIdForShortcut,
+  getTabTitle,
+  isTabAttentionNeeded,
+  isTabDirty,
+  loadPersistedTabs,
+  MAX_RECENTLY_CLOSED_TABS,
+  NewTabDocInput,
+  openDraftTab,
+  openFileInActiveTab,
+  openFileInNewTab,
+  promoteDraftTab,
+  savePersistedTabs,
+  serializeTabsState,
+  switchTab,
+  updateTab,
+} from '../../web/src/lib/tabs.js';
+
+function makeDoc(path: string, content = 'text'): NewTabDocInput {
+  const parts = path.split('/');
+  return {
+    path,
+    name: parts[parts.length - 1],
+    etag: `etag-${path}`,
+    savedContent: content,
+    content,
+  };
+}
+
+function makeMemoryStorage() {
+  const map = new Map<string, string>();
+  return {
+    getItem: (key: string) => map.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      map.set(key, value);
+    },
+    removeItem: (key: string) => {
+      map.delete(key);
+    },
+  };
+}
+
+describe('desktop tab engine (web/src/lib/tabs.ts)', () => {
+  it('opens in active tab, opens in new tab, and deduplicates existing files', () => {
+    let state = createEmptyTabsState();
+
+    // Opening first file in empty workspace creates first tab
+    const r1 = openFileInActiveTab(state, makeDoc('a.md'), 't1');
+    state = r1.state;
+    expect(state.tabs).toHaveLength(1);
+    expect(state.activeTabId).toBe('t1');
+    expect(r1.reusedExisting).toBe(false);
+
+    // Single-click another file replaces active tab in place
+    const r2 = openFileInActiveTab(state, makeDoc('b.md'), 't2');
+    state = r2.state;
+    expect(state.tabs).toHaveLength(1);
+    expect(state.tabs[0].path).toBe('b.md');
+    expect(state.activeTabId).toBe('t1');
+
+    // Cmd+click opens in a new tab
+    const r3 = openFileInNewTab(state, makeDoc('c.md'), 't3');
+    state = r3.state;
+    expect(state.tabs.map((t) => t.path)).toEqual(['b.md', 'c.md']);
+    expect(state.activeTabId).toBe('t3');
+
+    // Clicking or Cmd+clicking already open file b.md switches to existing tab without duplicate
+    const r4 = openFileInActiveTab(state, makeDoc('b.md'), 't4');
+    expect(r4.reusedExisting).toBe(true);
+    expect(r4.tabId).toBe('t1');
+    expect(r4.state.tabs).toHaveLength(2);
+    expect(r4.state.activeTabId).toBe('t1');
+
+    const r5 = openFileInNewTab(r4.state, makeDoc('c.md'), 't5');
+    expect(r5.reusedExisting).toBe(true);
+    expect(r5.tabId).toBe('t3');
+    expect(r5.state.tabs).toHaveLength(2);
+  });
+
+  it('handles latent + draft tab creation, reuse, silent close, and promotion to saved file', () => {
+    let state = createEmptyTabsState();
+    state = openFileInNewTab(state, makeDoc('notes.md'), 't1').state;
+
+    // + creates a latent draft tab
+    const d1 = openDraftTab(state, 'draft-1');
+    state = d1.state;
+    expect(d1.reusedExisting).toBe(false);
+    expect(state.tabs).toHaveLength(2);
+    expect(getActiveTab(state)?.isDraft).toBe(true);
+    expect(getTabTitle(getActiveTab(state)!)).toBe('Ny anteckning');
+
+    // Pressing + again while active tab is already an empty draft reuses it
+    const d2 = openDraftTab(state, 'draft-2');
+    expect(d2.reusedExisting).toBe(true);
+    expect(d2.tabId).toBe('draft-1');
+    expect(d2.state.tabs).toHaveLength(2);
+
+    // Closing an empty draft does NOT add it to recentlyClosed
+    const afterCloseEmpty = closeTab(state, 'draft-1', 1000);
+    expect(afterCloseEmpty.tabs).toHaveLength(1);
+    expect(afterCloseEmpty.recentlyClosed).toHaveLength(0);
+    expect(afterCloseEmpty.activeTabId).toBe('t1');
+
+    // Typing and promoting a draft converts it into a real saved file tab
+    state = updateTab(state, 'draft-1', (t) => ({ ...t, content: 'Snabb tanke' }));
+    expect(isTabDirty(getActiveTab(state)!)).toBe(true);
+    state = promoteDraftTab(state, 'draft-1', {
+      path: 'inbox/2026-11-28-1120.md',
+      name: '2026-11-28-1120.md',
+      etag: 'e1',
+      savedContent: 'Snabb tanke',
+    });
+    const promoted = getActiveTab(state)!;
+    expect(promoted.isDraft).toBe(false);
+    expect(promoted.path).toBe('inbox/2026-11-28-1120.md');
+    expect(getTabTitle(promoted)).toBe('2026-11-28-1120');
+    expect(isTabDirty(promoted)).toBe(false);
+  });
+
+  it('closes tabs, leaves empty workspace on last tab, and maintains recentlyClosed (max 15, newest first)', () => {
+    let state = createEmptyTabsState();
+    for (let i = 1; i <= 18; i++) {
+      state = openFileInNewTab(state, makeDoc(`file-${i}.md`), `t${i}`).state;
+    }
+
+    for (let i = 1; i <= 17; i++) {
+      state = closeTab(state, `t${i}`, i * 100);
+    }
+
+    expect(state.tabs).toHaveLength(1);
+    expect(state.recentlyClosed).toHaveLength(MAX_RECENTLY_CLOSED_TABS);
+    // Newest closed (file-17) is first
+    expect(state.recentlyClosed[0].path).toBe('file-17.md');
+    expect(state.recentlyClosed[MAX_RECENTLY_CLOSED_TABS - 1].path).toBe('file-3.md');
+
+    // Reopening a recently closed file removes it from recentlyClosed and opens a new tab
+    state = openFileInNewTab(state, makeDoc('file-17.md'), 'reopen-17').state;
+    expect(state.tabs.map((t) => t.path)).toEqual(['file-18.md', 'file-17.md']);
+    expect(state.recentlyClosed.some((r) => r.path === 'file-17.md')).toBe(false);
+
+    // Closing remaining tabs leaves activeTabId === null (window stays open)
+    state = closeTab(state, 'reopen-17', 9000);
+    state = closeTab(state, 't18', 9001);
+    expect(state.tabs).toHaveLength(0);
+    expect(state.activeTabId).toBeNull();
+  });
+
+  it('updates active & inactive tabs on rename/move and auto-closes trashed files', () => {
+    let state = createEmptyTabsState();
+    state = openFileInNewTab(state, makeDoc('a.md'), 't1').state;
+    state = openFileInNewTab(state, makeDoc('dir/b.md'), 't2').state;
+    state = openFileInNewTab(state, makeDoc('c.md'), 't3').state;
+    state = closeTab(state, 't3', 500);
+    // Active is now dir/b.md, a.md is inactive, c.md is in recentlyClosed
+    state = switchTab(state, 't1');
+
+    // Rename inactive tab dir/b.md -> dir/b-ny.md
+    state = applyFileRenamedOrMoved(state, 'dir/b.md', {
+      path: 'dir/b-ny.md',
+      name: 'b-ny.md',
+      etag: 'new-etag',
+    });
+    expect(state.tabs.find((t) => t.id === 't2')?.path).toBe('dir/b-ny.md');
+    expect(state.tabs.find((t) => t.id === 't2')?.name).toBe('b-ny.md');
+
+    // Rename recently closed c.md -> moved/c2.md
+    state = applyFileRenamedOrMoved(state, 'c.md', {
+      path: 'moved/c2.md',
+      name: 'c2.md',
+    });
+    expect(state.recentlyClosed[0].path).toBe('moved/c2.md');
+
+    // Trash inactive tab dir/b-ny.md -> closes automatically without adding to recentlyClosed
+    state = applyFileTrashed(state, 'dir/b-ny.md');
+    expect(state.tabs.map((t) => t.path)).toEqual(['a.md']);
+    expect(state.recentlyClosed.some((r) => r.path === 'dir/b-ny.md')).toBe(false);
+
+    // Trash a file that was in recentlyClosed -> pruned from recentlyClosed
+    state = applyFileTrashed(state, 'moved/c2.md');
+    expect(state.recentlyClosed).toHaveLength(0);
+  });
+
+  it('supports Cmd+1..9 and Ctrl+Tab navigation and conflict attention flags', () => {
+    let state = createEmptyTabsState();
+    for (let i = 1; i <= 11; i++) {
+      state = openFileInNewTab(state, makeDoc(`f${i}.md`), `t${i}`).state;
+    }
+
+    expect(getTabIdForShortcut(state, 1)).toBe('t1');
+    expect(getTabIdForShortcut(state, 5)).toBe('t5');
+    // Cmd+9 jumps to last tab when > 9 tabs are open
+    expect(getTabIdForShortcut(state, 9)).toBe('t11');
+
+    state = switchTab(state, 't11');
+    expect(getAdjacentTabId(state, 1)).toBe('t1');
+    expect(getAdjacentTabId(state, -1)).toBe('t10');
+
+    state = updateTab(state, 't2', (t) => ({ ...t, hasConflict: true }));
+    expect(isTabAttentionNeeded(state.tabs.find((t) => t.id === 't2')!)).toBe(true);
+    expect(isTabAttentionNeeded(state.tabs.find((t) => t.id === 't1')!)).toBe(false);
+  });
+
+  it('persists per main folder, excludes empty drafts, filters deleted files on restore, and clears on switch', () => {
+    const storage = makeMemoryStorage();
+    let state = createEmptyTabsState();
+    state = openFileInNewTab(state, makeDoc('one.md'), 't1').state;
+    state = openFileInNewTab(state, makeDoc('two.md'), 't2').state;
+    state = openFileInNewTab(state, makeDoc('gone.md'), 't3').state;
+    state = openFileInNewTab(state, makeDoc('closed-ok.md'), 't4').state;
+    state = openFileInNewTab(state, makeDoc('closed-gone.md'), 't5').state;
+    state = closeTab(state, 't4', 100);
+    state = closeTab(state, 't5', 200);
+    state = openDraftTab(state, 'draft-empty').state;
+
+    // Empty draft must NOT be persisted
+    const serialized = serializeTabsState(state);
+    expect(serialized.openPaths).toEqual(['one.md', 'two.md', 'gone.md']);
+    expect(serialized.activePath).toBeNull();
+
+    // Switch to gone.md as active before saving
+    state = switchTab(state, 't3');
+    savePersistedTabs('/vault/a', state, storage);
+
+    const loaded = loadPersistedTabs('/vault/a', storage)!;
+    expect(loaded.openPaths).toEqual(['one.md', 'two.md', 'gone.md']);
+    expect(loaded.activePath).toBe('gone.md');
+
+    // On restart, gone.md and closed-gone.md no longer exist on disk -> silently filtered
+    const filtered = filterPersistedSnapshot(
+      loaded,
+      new Set(['one.md', 'two.md', 'closed-ok.md']),
+    );
+    expect(filtered.openPaths).toEqual(['one.md', 'two.md']);
+    expect(filtered.activePath).toBe('one.md');
+    expect(filtered.recentlyClosed.map((r) => r.path)).toEqual(['closed-ok.md']);
+
+    // Clearing removes persisted tabs for that main folder
+    clearPersistedTabs('/vault/a', storage);
+    expect(loadPersistedTabs('/vault/a', storage)).toBeNull();
+  });
+});

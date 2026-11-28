@@ -8,7 +8,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import { ExternalLink, FilePlus, Folder, FolderPlus, Trash2, ZoomIn } from 'lucide-react';
+import { ExternalLink, FilePlus, Folder, FolderInput, FolderPlus, Pencil, Trash2, ZoomIn } from 'lucide-react';
 import { ApiError, ContentSearchFileHit, searchContent } from '../api';
 import {
   type TreeNode,
@@ -41,8 +41,11 @@ interface DesktopSidebarProps {
   onExpandDir: (dirPath: string) => void;
   onZoomDir: (dirPath: string | null) => void;
   onOpenFile: (filePath: string, target?: { line: number; query: string }) => void;
+  onOpenFileInNewTab?: (filePath: string, target?: { line: number; query: string }) => void;
   onCreateFile: (dir: string, name: string) => Promise<void>;
   onCreateFolder: (dir: string, name: string) => Promise<void>;
+  onRenameFile?: (filePath: string) => void;
+  onMoveFile?: (filePath: string) => void;
   onTrashFile?: (filePath: string) => void;
   onDeleteEmptyFolder?: (dirPath: string) => void;
 }
@@ -188,8 +191,11 @@ export function DesktopSidebar({
   onExpandDir,
   onZoomDir,
   onOpenFile,
+  onOpenFileInNewTab,
   onCreateFile,
   onCreateFolder,
+  onRenameFile,
+  onMoveFile,
   onTrashFile,
   onDeleteEmptyFolder,
 }: DesktopSidebarProps) {
@@ -520,9 +526,24 @@ export function DesktopSidebar({
             <button
               type="button"
               className="tree-row-main"
+              onMouseDown={(e) => {
+                if (isDesktopApp && onOpenFileInNewTab && e.button === 1) {
+                  e.preventDefault();
+                }
+              }}
+              onAuxClick={(e) => {
+                if (isDesktopApp && onOpenFileInNewTab && e.button === 1) {
+                  e.preventDefault();
+                  onOpenFileInNewTab(node.path);
+                }
+              }}
               onClick={(e) => {
-                if (!isDesktopApp && (e.metaKey || e.ctrlKey)) {
-                  window.open(fileUrl, '_blank', 'noopener');
+                if (e.metaKey || e.ctrlKey) {
+                  if (isDesktopApp && onOpenFileInNewTab) {
+                    onOpenFileInNewTab(node.path);
+                  } else if (!isDesktopApp) {
+                    window.open(fileUrl, '_blank', 'noopener');
+                  }
                   return;
                 }
                 onOpenFile(node.path);
@@ -531,8 +552,18 @@ export function DesktopSidebar({
             >
               <span className="entry-name">{node.name}</span>
             </button>
-            {!isDesktopApp && (
-              <div className="tree-row-actions">
+            <div className="tree-row-actions">
+              {isDesktopApp && onOpenFileInNewTab ? (
+                <button
+                  type="button"
+                  className="row-icon-btn"
+                  title="Öppna i ny flik"
+                  aria-label={`Öppna ${node.name} i ny flik`}
+                  onClick={() => onOpenFileInNewTab(node.path)}
+                >
+                  <ExternalLink size={13} strokeWidth={1.85} />
+                </button>
+              ) : !isDesktopApp ? (
                 <a
                   href={fileUrl}
                   target="_blank"
@@ -543,8 +574,8 @@ export function DesktopSidebar({
                 >
                   <ExternalLink size={13} strokeWidth={1.85} />
                 </a>
-              </div>
-            )}
+              ) : null}
+            </div>
           </div>
         </li>
       );
@@ -713,9 +744,24 @@ export function DesktopSidebar({
                           <button
                             type="button"
                             className="tree-row-main search-result-main"
-                            onClick={() => {
+                            onMouseDown={(e) => {
+                              if (item.type === 'file' && isDesktopApp && onOpenFileInNewTab && e.button === 1) {
+                                e.preventDefault();
+                              }
+                            }}
+                            onAuxClick={(e) => {
+                              if (item.type === 'file' && isDesktopApp && onOpenFileInNewTab && e.button === 1) {
+                                e.preventDefault();
+                                onOpenFileInNewTab(item.path);
+                              }
+                            }}
+                            onClick={(e) => {
                               if (item.type === 'file') {
-                                onOpenFile(item.path);
+                                if ((e.metaKey || e.ctrlKey) && isDesktopApp && onOpenFileInNewTab) {
+                                  onOpenFileInNewTab(item.path);
+                                } else {
+                                  onOpenFile(item.path);
+                                }
                               } else {
                                 onExpandDir(item.path);
                                 setSearchQuery('');
@@ -730,18 +776,30 @@ export function DesktopSidebar({
                             </span>
                             {item.parent && <span className="search-path">{item.parent}</span>}
                           </button>
-                          {item.type === 'file' && !isDesktopApp && (
+                          {item.type === 'file' && (
                             <div className="tree-row-actions">
-                              <a
-                                href={buildFileUrl(item.path)}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="row-icon-btn"
-                                title="Öppna i ny flik"
-                                aria-label={`Öppna ${item.name} i ny flik`}
-                              >
-                                <ExternalLink size={13} strokeWidth={1.85} />
-                              </a>
+                              {isDesktopApp && onOpenFileInNewTab ? (
+                                <button
+                                  type="button"
+                                  className="row-icon-btn"
+                                  title="Öppna i ny flik"
+                                  aria-label={`Öppna ${item.name} i ny flik`}
+                                  onClick={() => onOpenFileInNewTab(item.path)}
+                                >
+                                  <ExternalLink size={13} strokeWidth={1.85} />
+                                </button>
+                              ) : !isDesktopApp ? (
+                                <a
+                                  href={buildFileUrl(item.path)}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="row-icon-btn"
+                                  title="Öppna i ny flik"
+                                  aria-label={`Öppna ${item.name} i ny flik`}
+                                >
+                                  <ExternalLink size={13} strokeWidth={1.85} />
+                                </a>
+                              ) : null}
                             </div>
                           )}
                         </div>
@@ -790,16 +848,43 @@ export function DesktopSidebar({
                                 <button
                                   type="button"
                                   className="tree-row-main search-result-main"
-                                  onClick={() =>
-                                    onOpenFile(hit.path, { line: firstLine, query: trimmed })
-                                  }
+                                  onMouseDown={(e) => {
+                                    if (isDesktopApp && onOpenFileInNewTab && e.button === 1) {
+                                      e.preventDefault();
+                                    }
+                                  }}
+                                  onAuxClick={(e) => {
+                                    if (isDesktopApp && onOpenFileInNewTab && e.button === 1) {
+                                      e.preventDefault();
+                                      onOpenFileInNewTab(hit.path, { line: firstLine, query: trimmed });
+                                    }
+                                  }}
+                                  onClick={(e) => {
+                                    if ((e.metaKey || e.ctrlKey) && isDesktopApp && onOpenFileInNewTab) {
+                                      onOpenFileInNewTab(hit.path, { line: firstLine, query: trimmed });
+                                    } else {
+                                      onOpenFile(hit.path, { line: firstLine, query: trimmed });
+                                    }
+                                  }}
                                   title={hit.path}
                                 >
                                   <span className="entry-name">{hit.name}</span>
                                   {parent && <span className="search-path">{parent}</span>}
                                 </button>
-                                {!isDesktopApp && (
-                                  <div className="tree-row-actions">
+                                <div className="tree-row-actions">
+                                  {isDesktopApp && onOpenFileInNewTab ? (
+                                    <button
+                                      type="button"
+                                      className="row-icon-btn"
+                                      title="Öppna i ny flik"
+                                      aria-label={`Öppna ${hit.name} i ny flik`}
+                                      onClick={() =>
+                                        onOpenFileInNewTab(hit.path, { line: firstLine, query: trimmed })
+                                      }
+                                    >
+                                      <ExternalLink size={13} strokeWidth={1.85} />
+                                    </button>
+                                  ) : !isDesktopApp ? (
                                     <a
                                       href={buildFileUrl(hit.path)}
                                       target="_blank"
@@ -810,8 +895,8 @@ export function DesktopSidebar({
                                     >
                                       <ExternalLink size={13} strokeWidth={1.85} />
                                     </a>
-                                  </div>
-                                )}
+                                  ) : null}
+                                </div>
                               </div>
 
                               <div className="content-hit-snippets">
@@ -960,8 +1045,13 @@ export function DesktopSidebar({
                 role="menuitem"
                 className="dropdown-item dropdown-item-row"
                 onClick={() => {
-                  window.open(buildFileUrl(contextMenu.path), '_blank', 'noopener');
+                  const target = contextMenu.path;
                   setContextMenu(null);
+                  if (isDesktopApp && onOpenFileInNewTab) {
+                    onOpenFileInNewTab(target);
+                  } else {
+                    window.open(buildFileUrl(target), '_blank', 'noopener');
+                  }
                 }}
               >
                 <span className="dropdown-item-left">
@@ -969,22 +1059,59 @@ export function DesktopSidebar({
                   <span>Öppna i ny flik</span>
                 </span>
               </button>
-              {onTrashFile && (
+              {onRenameFile && (
                 <button
                   type="button"
                   role="menuitem"
-                  className="dropdown-item dropdown-item-row dropdown-item-danger"
+                  className="dropdown-item dropdown-item-row"
                   onClick={() => {
                     const target = contextMenu.path;
                     setContextMenu(null);
-                    onTrashFile(target);
+                    onRenameFile(target);
                   }}
                 >
                   <span className="dropdown-item-left">
-                    <Trash2 size={14} strokeWidth={1.85} />
-                    <span>Flytta till papperskorg</span>
+                    <Pencil size={14} strokeWidth={1.85} />
+                    <span>Döp om…</span>
                   </span>
                 </button>
+              )}
+              {onMoveFile && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="dropdown-item dropdown-item-row"
+                  onClick={() => {
+                    const target = contextMenu.path;
+                    setContextMenu(null);
+                    onMoveFile(target);
+                  }}
+                >
+                  <span className="dropdown-item-left">
+                    <FolderInput size={14} strokeWidth={1.85} />
+                    <span>Flytta till mapp…</span>
+                  </span>
+                </button>
+              )}
+              {onTrashFile && (
+                <>
+                  <div className="dropdown-separator" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="dropdown-item dropdown-item-row dropdown-item-danger"
+                    onClick={() => {
+                      const target = contextMenu.path;
+                      setContextMenu(null);
+                      onTrashFile(target);
+                    }}
+                  >
+                    <span className="dropdown-item-left">
+                      <Trash2 size={14} strokeWidth={1.85} />
+                      <span>Flytta till papperskorg</span>
+                    </span>
+                  </button>
+                </>
               )}
             </>
           )}

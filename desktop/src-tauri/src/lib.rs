@@ -7,8 +7,10 @@ use rand::RngCore;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
-use tauri::{AppHandle, Manager, State};
+use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::api::{
@@ -33,6 +35,7 @@ struct DesktopRuntime {
     backend_config: BackendConfig,
     settings: Arc<RwLock<ResolvedFolderState>>,
     router: Router,
+    allow_close: Arc<AtomicBool>,
 }
 
 fn api_base_url() -> String {
@@ -134,6 +137,12 @@ async fn api_upload_asset(
 }
 
 #[tauri::command]
+fn confirm_close_app(app: AppHandle, runtime: State<'_, DesktopRuntime>) {
+    runtime.allow_close.store(true, Ordering::SeqCst);
+    app.exit(0);
+}
+
+#[tauri::command]
 fn set_window_theme(window: tauri::WebviewWindow, theme: String) -> Result<(), String> {
     let target = match theme.as_str() {
         "dark" => Some(tauri::Theme::Dark),
@@ -168,8 +177,12 @@ pub fn run() {
     };
     let router = build_router(app_state);
     let protocol_router = router.clone();
+    let allow_close = Arc::new(AtomicBool::new(false));
+    let allow_close_setup = allow_close.clone();
+    let allow_close_window = allow_close.clone();
+    let allow_close_run = allow_close.clone();
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .register_asynchronous_uri_scheme_protocol(API_SCHEME, move |_ctx, request, responder| {
             let router = protocol_router.clone();
@@ -177,6 +190,14 @@ pub fn run() {
                 let response = dispatch_uri_scheme_request(router, request).await;
                 responder.respond(response);
             });
+        })
+        .on_window_event(move |window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if !allow_close_window.load(Ordering::SeqCst) {
+                    api.prevent_close();
+                    let _ = window.emit("simp-md:close-requested", ());
+                }
+            }
         })
         .setup(move |app| {
             let config_dir = app
@@ -198,9 +219,78 @@ pub fn run() {
                 },
                 settings: shared_settings.clone(),
                 router: router.clone(),
+                allow_close: allow_close_setup.clone(),
             });
 
+            // Anpassad macOS-menyrad: Cmd+W stänger aktiv flik (inte fönstret),
+            // medan standardkommandon för redigering och Cmd+Q bevaras.
+            let new_tab_item = MenuItemBuilder::with_id("tab:new", "Ny anteckning")
+                .accelerator("CmdOrCtrl+T")
+                .build(app)?;
+            let close_tab_item = MenuItemBuilder::with_id("tab:close", "Stäng flik")
+                .accelerator("CmdOrCtrl+W")
+                .build(app)?;
+            let reopen_tab_item =
+                MenuItemBuilder::with_id("tab:reopen", "Öppna senast stängda flik")
+                    .accelerator("CmdOrCtrl+Shift+T")
+                    .build(app)?;
+
+            let app_submenu = SubmenuBuilder::new(app, "simp-md")
+                .item(&PredefinedMenuItem::about(app, Some("Om simp-md"), None)?)
+                .separator()
+                .item(&PredefinedMenuItem::services(app, Some("Tjänster"))?)
+                .separator()
+                .item(&PredefinedMenuItem::hide(app, Some("Göm simp-md"))?)
+                .item(&PredefinedMenuItem::hide_others(app, Some("Göm övriga"))?)
+                .item(&PredefinedMenuItem::show_all(app, Some("Visa alla"))?)
+                .separator()
+                .item(&PredefinedMenuItem::quit(app, Some("Avsluta simp-md"))?)
+                .build()?;
+
+            let file_submenu = SubmenuBuilder::new(app, "Arkiv")
+                .item(&new_tab_item)
+                .item(&close_tab_item)
+                .item(&reopen_tab_item)
+                .build()?;
+
+            let edit_submenu = SubmenuBuilder::new(app, "Redigera")
+                .item(&PredefinedMenuItem::undo(app, Some("Ångra"))?)
+                .item(&PredefinedMenuItem::redo(app, Some("Gör om"))?)
+                .separator()
+                .item(&PredefinedMenuItem::cut(app, Some("Klipp ut"))?)
+                .item(&PredefinedMenuItem::copy(app, Some("Kopiera"))?)
+                .item(&PredefinedMenuItem::paste(app, Some("Klistra in"))?)
+                .item(&PredefinedMenuItem::select_all(app, Some("Markera allt"))?)
+                .build()?;
+
+            let window_submenu = SubmenuBuilder::new(app, "Fönster")
+                .item(&PredefinedMenuItem::minimize(app, Some("Minimera"))?)
+                .item(&PredefinedMenuItem::maximize(app, Some("Zooma"))?)
+                .build()?;
+
+            let menu = MenuBuilder::new(app)
+                .item(&app_submenu)
+                .item(&file_submenu)
+                .item(&edit_submenu)
+                .item(&window_submenu)
+                .build()?;
+
+            app.set_menu(menu)?;
+
             Ok(())
+        })
+        .on_menu_event(|app, event| {
+            let action = match event.id().as_ref() {
+                "tab:new" => Some("new-tab"),
+                "tab:close" => Some("close-tab"),
+                "tab:reopen" => Some("reopen-tab"),
+                _ => None,
+            };
+            if let Some(action) = action {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.emit("simp-md:menu-action", action);
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             get_backend_config,
@@ -208,9 +298,21 @@ pub fn run() {
             update_desktop_settings,
             pick_main_folder,
             set_window_theme,
+            confirm_close_app,
             api_request,
             api_upload_asset
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running simp-md desktop application");
+        .build(tauri::generate_context!())
+        .expect("error while building simp-md desktop application");
+
+    app.run(move |app_handle, event| {
+        if let tauri::RunEvent::ExitRequested { api, .. } = event {
+            if !allow_close_run.load(Ordering::SeqCst) {
+                api.prevent_exit();
+                if let Some(window) = app_handle.get_webview_window("main") {
+                    let _ = window.emit("simp-md:close-requested", ());
+                }
+            }
+        }
+    });
 }

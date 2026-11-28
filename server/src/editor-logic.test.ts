@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { computeFormatEdit } from '../../web/src/lib/markdown-format.js';
-import { computeDocumentStats, countWords } from '../../web/src/lib/editor-stats.js';
+import {
+  computeDocumentStats,
+  computeFocusParagraphRange,
+  countWords,
+} from '../../web/src/lib/editor-stats.js';
 import { AutosaveController } from '../../web/src/lib/autosave.js';
 
 describe('Markdown-formateringskommandon', () => {
@@ -149,5 +153,33 @@ describe('AutosaveController (debounce, flush och paus vid 409/401)', () => {
     ctrl.schedule();
     await vi.advanceTimersByTimeAsync(1700);
     expect(onSave).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('Fokusläge – styckeintervall (computeFocusParagraphRange)', () => {
+  const rangeFor = (lines: string[], headLine: number) =>
+    computeFocusParagraphRange(lines.length, (ln) => lines[ln - 1], headLine);
+
+  it('håller hela aktiva stycket i fokus vid ett enkelt radbryt (Enter) och tonar ned först vid dubbelt Enter', () => {
+    // Aktivt stycke på rad 1–2
+    expect(rangeFor(['Rad ett', 'Rad två'], 2)).toEqual({ start: 1, end: 2 });
+
+    // Ett tryck på Enter efter rad 2 -> tom rad 3 direkt efter stycket: behåll rad 1–3 i fokus
+    expect(rangeFor(['Rad ett', 'Rad två', ''], 3)).toEqual({ start: 1, end: 3 });
+
+    // Ytterligare ett tryck på Enter -> tom rad 3 + tom rad 4: nu lämnar användaren stycket
+    expect(rangeFor(['Rad ett', 'Rad två', '', ''], 4)).toEqual({ start: 4, end: 4 });
+
+    // När användaren börjar skriva på rad 4 förblir rad 1–2 nedtonat
+    expect(rangeFor(['Rad ett', 'Rad två', '', 'Nytt stycke'], 4)).toEqual({ start: 4, end: 4 });
+  });
+
+  it('håller intilliggande stycken nedtonade när man trycker Enter i slutet av första stycket före ett annat stycke', () => {
+    // Mellan Stycke A och Stycke B efter ett Enter på Stycke A
+    expect(rangeFor(['Stycke A', '', '', 'Stycke B'], 2)).toEqual({ start: 1, end: 2 });
+    // Efter andra Enter
+    expect(rangeFor(['Stycke A', '', '', '', 'Stycke B'], 3)).toEqual({ start: 3, end: 3 });
+    // Tom första rad före ett stycke
+    expect(rangeFor(['', 'Stycke'], 1)).toEqual({ start: 1, end: 1 });
   });
 });
