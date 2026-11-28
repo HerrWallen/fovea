@@ -1,0 +1,1067 @@
+use axum::{
+    body::{Body, Bytes},
+    extract::{DefaultBodyLimit, Query, Request, State},
+    http::{header, HeaderMap, HeaderName, Method, StatusCode},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+    Json, Router,
+};
+use http_body_util::BodyExt;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::{Arc, RwLock};
+use tower::ServiceExt;
+use tower_http::cors::{Any, CorsLayer};
+
+use crate::fs_service::{ApiError, FsService, MAX_UPLOAD_IMAGE_BYTES};
+use crate::settings::ResolvedFolderState;
+
+#[derive(Clone)]
+pub struct AppState {
+    pub token: String,
+    pub settings: Arc<RwLock<ResolvedFolderState>>,
+}
+
+impl AppState {
+    fn get_service_and_dirs(&self) -> Result<(FsService, String, String), ApiError> {
+        let guard = self
+            .settings
+            .read()
+            .map_err(|_| ApiError::internal("Kunde inte läsa inställningar."))?;
+        let Some(ref root) = guard.root_real_path else {
+            return Err(ApiError::new(
+                503,
+                "no_main_folder",
+                "Ingen giltig huvudmapp är vald.",
+            ));
+        };
+        Ok((
+            FsService::new(root.clone()),
+            guard.effective_inbox_dir.clone(),
+            guard.effective_assets_dir.clone(),
+        ))
+    }
+}
+
+fn error_response(err: ApiError) -> Response {
+    let status = StatusCode::from_u16(err.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    (status, Json(err.to_json_value())).into_response()
+}
+
+type ApiResult<T> = Result<T, Response>;
+
+fn to_api_result<T>(res: Result<T, ApiError>) -> ApiResult<T> {
+    res.map_err(error_response)
+}
+
+async fn token_auth_middleware(
+    State(state): State<AppState>,
+    req: Request,
+    next: Next,
+) -> Response {
+    // Allow CORS preflight requests through
+    if req.method() == Method::OPTIONS {
+        return next.run(req).await;
+    }
+
+    let path = req.uri().path();
+    let header_token = req
+        .headers()
+        .get("x-simp-token")
+        .and_then(|v| v.to_str().ok());
+
+    let mut authorized = header_token == Some(state.token.as_str());
+
+    // For <img src="http://127.0.0.1:<port>/api/asset?...&token=..."> also accept token query param
+    if !authorized && req.method() == Method::GET && path == "/api/asset" {
+        if let Some(query) = req.uri().query() {
+            for pair in query.split('&') {
+                if let Some((k, v)) = pair.split_once('=') {
+                    if k == "token" && v == state.token {
+                        authorized = true;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    if !authorized {
+        return error_response(ApiError::new(
+            401,
+            "unauthorized",
+            "Ogiltig eller saknad sessionstoken.",
+        ));
+    }
+
+    next.run(req).await
+}
+
+pub fn build_router(state: AppState) -> Router {
+    let cors = CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods([Method::GET, Method::POST, Method::PUT, Method::OPTIONS])
+        .allow_headers([
+            header::CONTENT_TYPE,
+            HeaderName::from_static("x-simp-token"),
+            HeaderName::from_static("x-file-name"),
+        ]);
+
+    // Slightly above 10 MiB so handler can return clean JSON 413 for >10 MiB uploads
+    let body_limit = MAX_UPLOAD_IMAGE_BYTES + 2 * 1024 * 1024;
+
+    Router::new()
+        .route("/api/health", get(health_handler))
+        .route("/api/index", get(index_handler))
+        .route("/api/search", get(search_handler))
+        .route("/api/tree", get(tree_handler))
+        .route("/api/folder", post(create_folder_handler))
+        .route(
+            "/api/file",
+            get(read_file_handler)
+                .post(create_file_handler)
+                .put(save_file_handler),
+        )
+        .route("/api/file/meta", get(file_meta_handler))
+        .route("/api/file/rename", post(rename_file_handler))
+        .route("/api/file/move", post(move_file_handler))
+        .route("/api/trash", get(list_trash_handler))
+        .route("/api/trash/file", post(trash_file_handler))
+        .route("/api/trash/folder", post(delete_folder_handler))
+        .route("/api/trash/restore", post(restore_trash_handler))
+        .route("/api/inbox", post(create_inbox_handler))
+        .route(
+            "/api/asset",
+            get(read_asset_handler).post(upload_asset_handler),
+        )
+        .fallback(not_found_handler)
+        .layer(DefaultBodyLimit::max(body_limit))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            token_auth_middleware,
+        ))
+        .layer(cors)
+        .with_state(state)
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApiProxyResponse {
+    pub status: u16,
+    pub body: String,
+}
+
+/// Dispatches a Tauri IPC API request directly onto the Axum router in-process,
+/// completely bypassing macOS WKWebView fetch/CORS/ATS quirks while keeping 100%
+/// identical routing, validation, status codes, and JSON payloads.
+pub async fn dispatch_ipc_request(
+    router: Router,
+    token: &str,
+    method: &str,
+    path_and_query: &str,
+    body_bytes: Vec<u8>,
+    extra_headers: Option<HashMap<String, String>>,
+) -> ApiProxyResponse {
+    let parsed_method = Method::from_bytes(method.as_bytes()).unwrap_or(Method::GET);
+    let mut req_builder = Request::builder()
+        .method(parsed_method)
+        .uri(path_and_query)
+        .header("x-simp-token", token);
+
+    if let Some(headers) = extra_headers {
+        for (k, v) in headers {
+            req_builder = req_builder.header(k, v);
+        }
+    }
+
+    let axum_req = match req_builder.body(Body::from(body_bytes)) {
+        Ok(r) => r,
+        Err(err) => {
+            return ApiProxyResponse {
+                status: 400,
+                body: serde_json::json!({
+                    "error": "bad_request",
+                    "message": format!("Ogiltig förfrågan: {err}")
+                })
+                .to_string(),
+            };
+        }
+    };
+
+    let axum_resp = match router.oneshot(axum_req).await {
+        Ok(r) => r,
+        Err(err) => {
+            return ApiProxyResponse {
+                status: 500,
+                body: serde_json::json!({
+                    "error": "internal_error",
+                    "message": format!("Internt fel: {err}")
+                })
+                .to_string(),
+            };
+        }
+    };
+
+    let status = axum_resp.status().as_u16();
+    let bytes = axum_resp
+        .into_body()
+        .collect()
+        .await
+        .map(|collected| collected.to_bytes().to_vec())
+        .unwrap_or_default();
+    let body = String::from_utf8_lossy(&bytes).into_owned();
+
+    ApiProxyResponse { status, body }
+}
+
+/// Adapts an in-process Tauri custom URI scheme request (`simpapi://localhost/api/asset?...`)
+/// directly onto the Axum router with explicit Content-Length for macOS WKWebView `<img>` tags.
+pub async fn dispatch_uri_scheme_request(
+    router: Router,
+    request: tauri::http::Request<Vec<u8>>,
+) -> tauri::http::Response<Vec<u8>> {
+    if request.method() == Method::OPTIONS {
+        return tauri::http::Response::builder()
+            .status(StatusCode::NO_CONTENT)
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+            .header(header::ACCESS_CONTROL_ALLOW_METHODS, "GET, POST, PUT, OPTIONS")
+            .header(
+                header::ACCESS_CONTROL_ALLOW_HEADERS,
+                "Content-Type, X-Simp-Token, X-File-Name",
+            )
+            .header(header::CONTENT_LENGTH, "0")
+            .body(Vec::new())
+            .unwrap();
+    }
+
+    let (parts, body) = request.into_parts();
+    let path_and_query = parts
+        .uri
+        .path_and_query()
+        .map(|pq| pq.as_str())
+        .unwrap_or("/");
+
+    let mut req_builder = Request::builder().method(parts.method).uri(path_and_query);
+    if let Some(headers) = req_builder.headers_mut() {
+        for (name, value) in &parts.headers {
+            headers.append(name, value.clone());
+        }
+    }
+
+    let axum_req = match req_builder.body(Body::from(body)) {
+        Ok(r) => r,
+        Err(err) => {
+            let err_bytes = serde_json::json!({
+                "error": "bad_request",
+                "message": format!("Ogiltig förfrågan: {err}")
+            })
+            .to_string()
+            .into_bytes();
+            return tauri::http::Response::builder()
+                .status(StatusCode::BAD_REQUEST)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::CONTENT_LENGTH, err_bytes.len().to_string())
+                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                .body(err_bytes)
+                .unwrap();
+        }
+    };
+
+    let axum_resp = match router.oneshot(axum_req).await {
+        Ok(r) => r,
+        Err(err) => {
+            let err_bytes = serde_json::json!({
+                "error": "internal_error",
+                "message": format!("Internt fel: {err}")
+            })
+            .to_string()
+            .into_bytes();
+            return tauri::http::Response::builder()
+                .status(StatusCode::INTERNAL_SERVER_ERROR)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::CONTENT_LENGTH, err_bytes.len().to_string())
+                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                .body(err_bytes)
+                .unwrap();
+        }
+    };
+
+    let (resp_parts, resp_body) = axum_resp.into_parts();
+    let bytes = resp_body
+        .collect()
+        .await
+        .map(|collected| collected.to_bytes().to_vec())
+        .unwrap_or_default();
+
+    let mut out_builder = tauri::http::Response::builder().status(resp_parts.status);
+    if let Some(headers) = out_builder.headers_mut() {
+        for (name, value) in &resp_parts.headers {
+            if name != header::CONTENT_LENGTH {
+                headers.append(name, value.clone());
+            }
+        }
+        headers.insert(
+            header::CONTENT_LENGTH,
+            tauri::http::HeaderValue::from(bytes.len()),
+        );
+    }
+
+    out_builder.body(bytes).unwrap_or_else(|_| {
+        tauri::http::Response::builder()
+            .status(StatusCode::INTERNAL_SERVER_ERROR)
+            .body(Vec::new())
+            .unwrap()
+    })
+}
+
+async fn not_found_handler() -> Response {
+    error_response(ApiError::new(
+        404,
+        "not_found",
+        "API-slutpunkten finns inte.",
+    ))
+}
+
+async fn health_handler() -> impl IntoResponse {
+    Json(serde_json::json!({ "status": "ok" }))
+}
+
+async fn index_handler(State(state): State<AppState>) -> ApiResult<impl IntoResponse> {
+    let (svc, inbox_dir, assets_dir) = to_api_result(state.get_service_and_dirs())?;
+    let res = to_api_result(
+        tokio::task::spawn_blocking(move || svc.list_index(&inbox_dir, &assets_dir))
+            .await
+            .map_err(|e| ApiError::internal(format!("Indexfel: {e}")))
+            .and_then(|r| r),
+    )?;
+    Ok(Json(res))
+}
+
+#[derive(Deserialize)]
+struct SearchQuery {
+    q: Option<String>,
+    dir: Option<String>,
+}
+
+async fn search_handler(
+    State(state): State<AppState>,
+    Query(query): Query<SearchQuery>,
+) -> ApiResult<impl IntoResponse> {
+    let (svc, _, _) = to_api_result(state.get_service_and_dirs())?;
+    let q = query.q.unwrap_or_default();
+    let dir = query.dir.unwrap_or_default();
+    let res = to_api_result(
+        tokio::task::spawn_blocking(move || svc.search_content(&q, &dir))
+            .await
+            .map_err(|e| ApiError::internal(format!("Sökfel: {e}")))
+            .and_then(|r| r),
+    )?;
+    Ok(Json(res))
+}
+
+#[derive(Deserialize)]
+struct PathQuery {
+    path: Option<String>,
+}
+
+async fn tree_handler(
+    State(state): State<AppState>,
+    Query(query): Query<PathQuery>,
+) -> ApiResult<impl IntoResponse> {
+    let (svc, _, assets_dir) = to_api_result(state.get_service_and_dirs())?;
+    let res = to_api_result(svc.list_directory(query.path.as_deref().unwrap_or(""), &assets_dir))?;
+    Ok(Json(res))
+}
+
+#[derive(Deserialize)]
+struct CreateFolderBody {
+    dir: Option<String>,
+    name: Option<String>,
+}
+
+async fn create_folder_handler(
+    State(state): State<AppState>,
+    Json(body): Json<CreateFolderBody>,
+) -> ApiResult<impl IntoResponse> {
+    let (svc, _, _) = to_api_result(state.get_service_and_dirs())?;
+    let res = to_api_result(svc.create_folder(
+        body.dir.as_deref().unwrap_or(""),
+        body.name.as_deref().unwrap_or(""),
+    ))?;
+    Ok((StatusCode::CREATED, Json(res)))
+}
+
+async fn read_file_handler(
+    State(state): State<AppState>,
+    Query(query): Query<PathQuery>,
+) -> ApiResult<impl IntoResponse> {
+    let (svc, _, _) = to_api_result(state.get_service_and_dirs())?;
+    let res = to_api_result(svc.read_file(query.path.as_deref().unwrap_or("")))?;
+    Ok(Json(res))
+}
+
+async fn file_meta_handler(
+    State(state): State<AppState>,
+    Query(query): Query<PathQuery>,
+) -> ApiResult<impl IntoResponse> {
+    let (svc, _, _) = to_api_result(state.get_service_and_dirs())?;
+    let res = to_api_result(svc.get_file_meta(query.path.as_deref().unwrap_or("")))?;
+    Ok(Json(res))
+}
+
+#[derive(Deserialize)]
+struct CreateFileBody {
+    dir: Option<String>,
+    name: Option<String>,
+    content: Option<serde_json::Value>,
+}
+
+async fn create_file_handler(
+    State(state): State<AppState>,
+    Json(body): Json<CreateFileBody>,
+) -> ApiResult<impl IntoResponse> {
+    let content = match body.content {
+        None => String::new(),
+        Some(serde_json::Value::String(s)) => s,
+        Some(_) => {
+            return Err(error_response(ApiError::new(
+                400,
+                "invalid_body",
+                "Fältet content måste vara en textsträng.",
+            )));
+        }
+    };
+    let (svc, _, _) = to_api_result(state.get_service_and_dirs())?;
+    let res = to_api_result(svc.create_file(
+        body.dir.as_deref().unwrap_or(""),
+        body.name.as_deref().unwrap_or(""),
+        &content,
+    ))?;
+    Ok((StatusCode::CREATED, Json(res)))
+}
+
+#[derive(Deserialize)]
+struct SaveFileBody {
+    path: Option<String>,
+    content: Option<serde_json::Value>,
+    etag: Option<String>,
+    force: Option<bool>,
+}
+
+async fn save_file_handler(
+    State(state): State<AppState>,
+    Json(body): Json<SaveFileBody>,
+) -> ApiResult<impl IntoResponse> {
+    let content = match body.content {
+        Some(serde_json::Value::String(s)) => s,
+        _ => {
+            return Err(error_response(ApiError::new(
+                400,
+                "invalid_body",
+                "Fältet content krävs och måste vara en textsträng.",
+            )));
+        }
+    };
+    let (svc, _, _) = to_api_result(state.get_service_and_dirs())?;
+    let res = to_api_result(svc.save_file(
+        body.path.as_deref().unwrap_or(""),
+        &content,
+        body.etag.as_deref(),
+        body.force.unwrap_or(false),
+    ))?;
+    Ok(Json(res))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RenameFileBody {
+    path: Option<String>,
+    new_name: Option<String>,
+}
+
+async fn rename_file_handler(
+    State(state): State<AppState>,
+    Json(body): Json<RenameFileBody>,
+) -> ApiResult<impl IntoResponse> {
+    let (svc, _, _) = to_api_result(state.get_service_and_dirs())?;
+    let res = to_api_result(svc.rename_file(
+        body.path.as_deref().unwrap_or(""),
+        body.new_name.as_deref().unwrap_or(""),
+    ))?;
+    Ok(Json(res))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MoveFileBody {
+    path: Option<String>,
+    target_dir: Option<String>,
+}
+
+async fn move_file_handler(
+    State(state): State<AppState>,
+    Json(body): Json<MoveFileBody>,
+) -> ApiResult<impl IntoResponse> {
+    let (svc, _, _) = to_api_result(state.get_service_and_dirs())?;
+    let res = to_api_result(svc.move_file(
+        body.path.as_deref().unwrap_or(""),
+        body.target_dir.as_deref().unwrap_or(""),
+    ))?;
+    Ok(Json(res))
+}
+
+async fn list_trash_handler(State(state): State<AppState>) -> ApiResult<impl IntoResponse> {
+    let (svc, _, _) = to_api_result(state.get_service_and_dirs())?;
+    let res = to_api_result(svc.list_trash())?;
+    Ok(Json(res))
+}
+
+#[derive(Deserialize)]
+struct PathBody {
+    path: Option<String>,
+}
+
+async fn trash_file_handler(
+    State(state): State<AppState>,
+    Json(body): Json<PathBody>,
+) -> ApiResult<impl IntoResponse> {
+    let (svc, _, _) = to_api_result(state.get_service_and_dirs())?;
+    let res = to_api_result(svc.trash_file(body.path.as_deref().unwrap_or("")))?;
+    Ok(Json(res))
+}
+
+async fn delete_folder_handler(
+    State(state): State<AppState>,
+    Json(body): Json<PathBody>,
+) -> ApiResult<impl IntoResponse> {
+    let (svc, _, _) = to_api_result(state.get_service_and_dirs())?;
+    let res = to_api_result(svc.delete_empty_folder(body.path.as_deref().unwrap_or("")))?;
+    Ok(Json(res))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RestoreTrashBody {
+    trash_path: Option<String>,
+}
+
+async fn restore_trash_handler(
+    State(state): State<AppState>,
+    Json(body): Json<RestoreTrashBody>,
+) -> ApiResult<impl IntoResponse> {
+    let (svc, _, _) = to_api_result(state.get_service_and_dirs())?;
+    let res = to_api_result(svc.restore_trash_file(body.trash_path.as_deref().unwrap_or("")))?;
+    Ok(Json(res))
+}
+
+#[derive(Deserialize)]
+struct InboxBody {
+    content: Option<serde_json::Value>,
+}
+
+async fn create_inbox_handler(
+    State(state): State<AppState>,
+    Json(body): Json<InboxBody>,
+) -> ApiResult<impl IntoResponse> {
+    let content = match body.content {
+        Some(serde_json::Value::String(s)) => s,
+        _ => {
+            return Err(error_response(ApiError::new(
+                400,
+                "invalid_body",
+                "Fältet content krävs och måste vara en textsträng.",
+            )));
+        }
+    };
+    let (svc, inbox_dir, _) = to_api_result(state.get_service_and_dirs())?;
+    let res = to_api_result(svc.create_inbox_file(&inbox_dir, &content))?;
+    Ok((StatusCode::CREATED, Json(res)))
+}
+
+#[derive(Deserialize)]
+struct AssetQuery {
+    path: Option<String>,
+    from: Option<String>,
+}
+
+async fn read_asset_handler(
+    State(state): State<AppState>,
+    Query(query): Query<AssetQuery>,
+) -> ApiResult<Response> {
+    let (svc, _, _) = to_api_result(state.get_service_and_dirs())?;
+    let asset = to_api_result(svc.read_image_asset(
+        query.path.as_deref().unwrap_or(""),
+        query.from.as_deref().unwrap_or(""),
+    ))?;
+
+    let mut builder = Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, asset.content_type)
+        .header("x-content-type-options", "nosniff")
+        .header(header::CACHE_CONTROL, "private, max-age=60");
+
+    if asset.is_svg {
+        builder = builder.header(
+            header::CONTENT_SECURITY_POLICY,
+            "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+        );
+    }
+
+    builder
+        .body(axum::body::Body::from(asset.data))
+        .map_err(|e| error_response(ApiError::internal(format!("Svarsfel: {e}"))))
+}
+
+async fn upload_asset_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(params): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> ApiResult<impl IntoResponse> {
+    let raw_name = headers
+        .get("x-file-name")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string())
+        .or_else(|| params.get("filename").cloned());
+
+    let decoded_name = raw_name.map(|s| percent_decode(&s));
+
+    let (svc, _, assets_dir) = to_api_result(state.get_service_and_dirs())?;
+    let saved = to_api_result(svc.save_image_asset(&assets_dir, &body, decoded_name.as_deref()))?;
+    Ok((StatusCode::CREATED, Json(saved)))
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(h), Some(l)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                out.push((h << 4) | l);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| input.to_string())
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::{resolve_settings, StoredSettings};
+    use axum::body::Body;
+    use http_body_util::BodyExt;
+    use tempfile::TempDir;
+    use tower::ServiceExt;
+
+    fn make_test_app() -> (TempDir, Router, String) {
+        let dir = TempDir::new().unwrap();
+        let stored = StoredSettings {
+            main_folder: Some(dir.path().to_string_lossy().to_string()),
+            inbox_dir: Some("inbox".to_string()),
+            assets_dir: Some("attachments".to_string()),
+        };
+        let resolved = resolve_settings(stored);
+        let token = "test-session-token-123".to_string();
+        let state = AppState {
+            token: token.clone(),
+            settings: Arc::new(RwLock::new(resolved)),
+        };
+        (dir, build_router(state), token)
+    }
+
+    async fn read_json(resp: Response) -> serde_json::Value {
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn enforces_session_token_on_all_endpoints() {
+        let (_dir, app, token) = make_test_app();
+
+        // Without token -> 401
+        let unauth = app
+            .clone()
+            .oneshot(Request::builder().uri("/api/index").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        // With valid token -> 200
+        let ok = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/health")
+                    .header("x-simp-token", &token)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), StatusCode::OK);
+        assert_eq!(read_json(ok).await["status"], "ok");
+    }
+
+    #[tokio::test]
+    async fn full_api_parity_workflow() {
+        let (dir, app, token) = make_test_app();
+
+        // 1. POST /api/folder
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/folder")
+                    .header("x-simp-token", &token)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"dir":"","name":"docs"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::CREATED);
+
+        // 2. POST /api/file
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/file")
+                    .header("x-simp-token", &token)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"dir":"docs","name":"hej","content":"Hej världen!\nSökordet är kanelbulle."}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::CREATED);
+        let created = read_json(resp).await;
+        let etag = created["etag"].as_str().unwrap().to_string();
+        assert_eq!(created["path"], "docs/hej.md");
+
+        // 3. GET /api/file & GET /api/file/meta
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/file?path=docs/hej.md")
+                    .header("x-simp-token", &token)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/file/meta?path=docs/hej.md")
+                    .header("x-simp-token", &token)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(read_json(resp).await["etag"], etag);
+
+        // 4. PUT /api/file (conflict on stale etag -> 409)
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/api/file")
+                    .header("x-simp-token", &token)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"path":"docs/hej.md","content":"ny","etag":"wrong","force":false}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        let conflict_json = read_json(resp).await;
+        assert_eq!(conflict_json["error"], "conflict");
+        assert_eq!(conflict_json["currentEtag"], etag);
+
+        // 5. GET /api/search
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/search?q=kanelbulle&dir=docs")
+                    .header("x-simp-token", &token)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let search_json = read_json(resp).await;
+        assert_eq!(search_json["hits"].as_array().unwrap().len(), 1);
+
+        // 6. GET /api/tree & GET /api/index
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/tree?path=docs")
+                    .header("x-simp-token", &token)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(read_json(resp).await["entries"].as_array().unwrap().len(), 1);
+
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/index")
+                    .header("x-simp-token", &token)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(read_json(resp).await["files"][0], "docs/hej.md");
+
+        // 7. POST /api/inbox
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/inbox")
+                    .header("x-simp-token", &token)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"content":"Snabb tanke"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::CREATED);
+        assert!(read_json(resp).await["path"]
+            .as_str()
+            .unwrap()
+            .starts_with("inbox/"));
+
+        // 8. POST /api/file/rename & POST /api/file/move
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/file/rename")
+                    .header("x-simp-token", &token)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"path":"docs/hej.md","newName":"nytt.md"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/file/move")
+                    .header("x-simp-token", &token)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"path":"docs/nytt.md","targetDir":""}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        // 9. POST /api/trash/folder (docs is now empty)
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/trash/folder")
+                    .header("x-simp-token", &token)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"path":"docs"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        // 10. POST /api/trash/file, GET /api/trash, POST /api/trash/restore
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/trash/file")
+                    .header("x-simp-token", &token)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"path":"nytt.md"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/trash")
+                    .header("x-simp-token", &token)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(read_json(resp).await["items"].as_array().unwrap().len(), 1);
+
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/trash/restore")
+                    .header("x-simp-token", &token)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"trashPath":"nytt.md"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        // 11. POST /api/asset & GET /api/asset (including query token and SVG CSP)
+        let png = vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01];
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/asset")
+                    .header("x-simp-token", &token)
+                    .header(header::CONTENT_TYPE, "image/png")
+                    .header("x-file-name", "foto.png")
+                    .body(Body::from(png))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::CREATED);
+        let asset_json = read_json(resp).await;
+        assert_eq!(asset_json["path"], "attachments/foto.png");
+
+        // GET /api/asset with query token (as used by <img src>)
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/asset?path=attachments/foto.png&token={token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(resp.headers().get("x-content-type-options").unwrap(), "nosniff");
+
+        // GET /api/asset for SVG sets sandboxed CSP
+        std::fs::write(
+            dir.path().join("attachments").join("pic.svg"),
+            b"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>",
+        )
+        .unwrap();
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/asset?path=pic.svg&token={token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(resp
+            .headers()
+            .get(header::CONTENT_SECURITY_POLICY)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .contains("sandbox"));
+    }
+
+    #[tokio::test]
+    async fn dispatches_custom_uri_scheme_preflight_and_api_requests() {
+        let (_dir, app, token) = make_test_app();
+
+        let preflight = tauri::http::Request::builder()
+            .method(Method::OPTIONS)
+            .uri("simpapi://localhost/api/index")
+            .header(header::ORIGIN, "tauri://localhost")
+            .header(header::ACCESS_CONTROL_REQUEST_METHOD, "GET")
+            .header(header::ACCESS_CONTROL_REQUEST_HEADERS, "x-simp-token")
+            .body(Vec::new())
+            .unwrap();
+        let preflight_resp = dispatch_uri_scheme_request(app.clone(), preflight).await;
+        assert_eq!(preflight_resp.status(), StatusCode::NO_CONTENT);
+        assert_eq!(
+            preflight_resp
+                .headers()
+                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .unwrap(),
+            "*"
+        );
+
+        let req = tauri::http::Request::builder()
+            .method(Method::GET)
+            .uri("simpapi://localhost/api/index")
+            .header(header::ORIGIN, "tauri://localhost")
+            .header("x-simp-token", &token)
+            .body(Vec::new())
+            .unwrap();
+        let resp = dispatch_uri_scheme_request(app.clone(), req).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(resp.headers().get(header::CONTENT_LENGTH).is_some());
+        let parsed: serde_json::Value = serde_json::from_slice(resp.body()).unwrap();
+        assert!(parsed["files"].is_array());
+
+        // Also test IPC proxy path directly
+        let ipc_resp = dispatch_ipc_request(app, &token, "GET", "/api/index", Vec::new(), None).await;
+        assert_eq!(ipc_resp.status, 200);
+        let ipc_parsed: serde_json::Value = serde_json::from_str(&ipc_resp.body).unwrap();
+        assert!(ipc_parsed["files"].is_array());
+    }
+}

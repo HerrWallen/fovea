@@ -4,6 +4,7 @@ import {
   CloudOff,
   Code,
   Focus,
+  FolderOpen,
   List,
   ListOrdered,
   ListTodo,
@@ -13,6 +14,7 @@ import {
   MoreHorizontal,
   PanelLeft,
   Quote,
+  Settings,
   Sun,
   Trash2,
 } from 'lucide-react';
@@ -39,6 +41,8 @@ interface EditorToolbarProps {
   themeMode: ThemeMode;
   menuOpen: boolean;
   menuRef: RefObject<HTMLDivElement | null>;
+  isDesktopApp?: boolean;
+  hasMainFolder?: boolean;
   onToggleSidebar: () => void;
   onMobileBack: () => void;
   onFormat: (cmd: FormatCommand) => void;
@@ -51,6 +55,8 @@ interface EditorToolbarProps {
   onOpenMove: () => void;
   onTrashFile?: () => void;
   onOpenTrash?: () => void;
+  onPickMainFolder?: () => void;
+  onOpenDesktopSettings?: () => void;
   onChangeTheme: (mode: ThemeMode) => void;
   onLogout: () => void;
 }
@@ -74,6 +80,8 @@ export function EditorToolbar({
   themeMode,
   menuOpen,
   menuRef,
+  isDesktopApp = false,
+  hasMainFolder = true,
   onToggleSidebar,
   onMobileBack,
   onFormat,
@@ -86,6 +94,8 @@ export function EditorToolbar({
   onOpenMove,
   onTrashFile,
   onOpenTrash,
+  onPickMainFolder,
+  onOpenDesktopSettings,
   onChangeTheme,
   onLogout,
 }: EditorToolbarProps) {
@@ -363,7 +373,11 @@ export function EditorToolbar({
           <button
             type="button"
             className="sm-icon-btn"
-            title="Fler val (Döp om, Flytta, Tema, Logga ut)"
+            title={
+              isDesktopApp
+                ? 'Fler val (Huvudmapp, Inställningar, Tema)'
+                : 'Fler val (Döp om, Flytta, Tema, Logga ut)'
+            }
             aria-label="Fler val"
             aria-expanded={menuOpen}
             onClick={onToggleMenu}
@@ -408,12 +422,43 @@ export function EditorToolbar({
                 </>
               )}
 
+              {isDesktopApp && onPickMainFolder && (
+                <>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="dropdown-item dropdown-item-row"
+                    onClick={onPickMainFolder}
+                  >
+                    <span className="dropdown-item-left">
+                      <FolderOpen size={14} strokeWidth={1.8} />
+                      <span>{hasMainFolder ? 'Byt huvudmapp…' : 'Välj huvudmapp…'}</span>
+                    </span>
+                  </button>
+                  {onOpenDesktopSettings && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="dropdown-item dropdown-item-row"
+                      onClick={onOpenDesktopSettings}
+                    >
+                      <span className="dropdown-item-left">
+                        <Settings size={14} strokeWidth={1.8} />
+                        <span>Inställningar…</span>
+                      </span>
+                    </button>
+                  )}
+                  <div className="dropdown-separator" />
+                </>
+              )}
+
               {viewport === 'desktop' && onOpenTrash && (
                 <>
                   <button
                     type="button"
                     role="menuitem"
                     className="dropdown-item dropdown-item-row"
+                    disabled={isDesktopApp && !hasMainFolder}
                     onClick={onOpenTrash}
                   >
                     <span className="dropdown-item-left">
@@ -451,18 +496,22 @@ export function EditorToolbar({
                 </button>
               ))}
 
-              <div className="dropdown-separator" />
-              <button
-                type="button"
-                role="menuitem"
-                className="dropdown-item dropdown-item-row"
-                onClick={onLogout}
-              >
-                <span className="dropdown-item-left">
-                  <LogOut size={14} strokeWidth={1.8} />
-                  <span>Logga ut</span>
-                </span>
-              </button>
+              {!isDesktopApp && (
+                <>
+                  <div className="dropdown-separator" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="dropdown-item dropdown-item-row"
+                    onClick={onLogout}
+                  >
+                    <span className="dropdown-item-left">
+                      <LogOut size={14} strokeWidth={1.8} />
+                      <span>Logga ut</span>
+                    </span>
+                  </button>
+                </>
+              )}
             </div>
           )}
         </div>

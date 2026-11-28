@@ -1,3 +1,5 @@
+import { desktopApiRequest, desktopUploadAsset } from './lib/desktop';
+
 export interface TreeEntry {
   name: string;
   path: string;
@@ -94,16 +96,23 @@ export class ApiError extends Error {
   }
 }
 
-async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    ...init,
-    headers: {
-      ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
-      ...(init?.headers ?? {}),
-    },
-  });
+let apiBaseUrl = '';
+let apiSessionToken: string | null = null;
 
-  const text = await res.text();
+export function configureApiClient(baseUrl: string, token: string | null = null): void {
+  apiBaseUrl = baseUrl.replace(/\/+$/, '');
+  apiSessionToken = token;
+}
+
+function isDesktopIpcMode(): boolean {
+  return Boolean(apiBaseUrl && apiSessionToken);
+}
+
+function resolveApiUrl(path: string): string {
+  return apiBaseUrl ? `${apiBaseUrl}${path}` : path;
+}
+
+function parseJsonResponse<T>(status: number, text: string, defaultCode = 'request_failed'): T {
   let data: Record<string, unknown> = {};
   if (text) {
     try {
@@ -113,16 +122,54 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
     }
   }
 
-  if (!res.ok) {
+  if (status < 200 || status >= 300) {
     throw new ApiError(
-      res.status,
-      typeof data.error === 'string' ? data.error : 'request_failed',
-      typeof data.message === 'string' ? data.message : `Fel ${res.status}`,
+      status,
+      typeof data.error === 'string' ? data.error : defaultCode,
+      typeof data.message === 'string' ? data.message : `Fel ${status}`,
       typeof data.currentEtag === 'string' ? data.currentEtag : undefined,
     );
   }
 
   return data as T;
+}
+
+async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  if (isDesktopIpcMode()) {
+    if (init?.signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    const headers: Record<string, string> = {};
+    if (init?.body) {
+      headers['content-type'] = 'application/json';
+    }
+    if (init?.headers && !(init.headers instanceof Headers) && !Array.isArray(init.headers)) {
+      for (const [k, v] of Object.entries(init.headers)) {
+        if (typeof v === 'string') headers[k] = v;
+      }
+    }
+    const res = await desktopApiRequest(
+      init?.method ?? 'GET',
+      url,
+      typeof init?.body === 'string' ? init.body : undefined,
+      headers,
+    );
+    if (init?.signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    return parseJsonResponse<T>(res.status, res.body);
+  }
+
+  const res = await fetch(resolveApiUrl(url), {
+    ...init,
+    headers: {
+      ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+      ...(init?.headers ?? {}),
+    },
+  });
+
+  const text = await res.text();
+  return parseJsonResponse<T>(res.status, text);
 }
 
 export function listTree(dirPath = ''): Promise<TreeResponse> {
@@ -234,15 +281,27 @@ export function saveFile(
  * Always sends the current `etag` (force: false) so external changes (409) or deleted files (404)
  * are never silently overwritten or recreated.
  */
-export function saveFileKeepalive(
+export async function saveFileKeepalive(
   filePath: string,
   content: string,
   etag: string,
 ): Promise<Response> {
-  return fetch('/api/file', {
+  const payload = JSON.stringify({ path: filePath, content, etag, force: false });
+  if (isDesktopIpcMode()) {
+    const res = await desktopApiRequest('PUT', '/api/file', payload, {
+      'content-type': 'application/json',
+    });
+    return new Response(res.body, {
+      status: res.status,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }
+  return fetch(resolveApiUrl('/api/file'), {
     method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ path: filePath, content, etag, force: false }),
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: payload,
     keepalive: true,
   });
 }
@@ -282,10 +341,18 @@ export function buildAssetUrl(assetPath: string, fromDir = ''): string {
   if (fromDir) {
     params.set('from', fromDir);
   }
-  return `/api/asset?${params.toString()}`;
+  if (apiSessionToken) {
+    params.set('token', apiSessionToken);
+  }
+  return resolveApiUrl(`/api/asset?${params.toString()}`);
 }
 
 export async function uploadAsset(file: File): Promise<UploadedAssetResponse> {
+  if (isDesktopIpcMode()) {
+    const res = await desktopUploadAsset(file);
+    return parseJsonResponse<UploadedAssetResponse>(res.status, res.body, 'upload_failed');
+  }
+
   const headers: Record<string, string> = {
     'Content-Type': file.type || 'application/octet-stream',
   };
@@ -293,29 +360,12 @@ export async function uploadAsset(file: File): Promise<UploadedAssetResponse> {
     headers['X-File-Name'] = encodeURIComponent(file.name);
   }
 
-  const res = await fetch('/api/asset', {
+  const res = await fetch(resolveApiUrl('/api/asset'), {
     method: 'POST',
     headers,
     body: file,
   });
 
   const text = await res.text();
-  let data: Record<string, unknown> = {};
-  if (text) {
-    try {
-      data = JSON.parse(text) as Record<string, unknown>;
-    } catch {
-      // Non-JSON response fallback
-    }
-  }
-
-  if (!res.ok) {
-    throw new ApiError(
-      res.status,
-      typeof data.error === 'string' ? data.error : 'upload_failed',
-      typeof data.message === 'string' ? data.message : `Fel ${res.status}`,
-    );
-  }
-
-  return data as unknown as UploadedAssetResponse;
+  return parseJsonResponse<UploadedAssetResponse>(res.status, text, 'upload_failed');
 }

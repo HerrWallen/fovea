@@ -1,7 +1,8 @@
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Minimize2 } from 'lucide-react';
+import { FolderOpen, Minimize2 } from 'lucide-react';
 import {
   ApiError,
+  configureApiClient,
   createFile,
   createFolder,
   createInboxFile,
@@ -19,6 +20,7 @@ import {
   trashFile,
   uploadAsset,
 } from './api';
+import { DesktopSettingsModal } from './components/DesktopSettingsModal';
 import { DesktopSidebar } from './components/DesktopSidebar';
 import { ConflictCompareView } from './components/ConflictCompareView';
 import { DocumentSearchBar } from './components/DocumentSearchBar';
@@ -38,6 +40,15 @@ import { StatusBar } from './components/StatusBar';
 import { TrashModal } from './components/TrashModal';
 import { AutosaveController } from './lib/autosave';
 import { triggerBackgroundSave } from './lib/background-save';
+import {
+  DesktopSettings,
+  getDesktopBackendConfig,
+  getDesktopSettings,
+  isTauriDesktop,
+  pickMainFolder,
+  setDesktopWindowTheme,
+  updateDesktopSettings,
+} from './lib/desktop';
 import { DocumentStats } from './lib/editor-stats';
 import { isDraftOnlyPlaceholders } from './lib/image-paste';
 import {
@@ -90,10 +101,12 @@ import {
 
 const POLL_INTERVAL_MS = 4000;
 const AUTOSAVE_DELAY_MS = 1700;
+const IS_DESKTOP_APP = isTauriDesktop();
 
 type ViewportMode = 'mobile' | 'tablet' | 'desktop';
 
 function getViewportMode(): ViewportMode {
+  if (IS_DESKTOP_APP) return 'desktop';
   if (typeof window === 'undefined') return 'desktop';
   if (window.innerWidth < 768) return 'mobile';
   if (window.innerWidth < 1024) return 'tablet';
@@ -101,6 +114,7 @@ function getViewportMode(): ViewportMode {
 }
 
 function hasFinePointer(): boolean {
+  if (IS_DESKTOP_APP) return true;
   if (typeof window === 'undefined' || !window.matchMedia) return true;
   return window.matchMedia('(any-pointer: fine)').matches;
 }
@@ -130,12 +144,23 @@ interface CompareSession {
 }
 
 export function App() {
-  // Auth state
+  // Auth state (skipped in Tauri desktop app, which bootstraps local backend config instead)
   const [authState, setAuthState] = useState<'checking' | 'authenticated' | 'unauthenticated'>(() =>
-    window.location.pathname === '/login' ? 'unauthenticated' : 'checking',
+    IS_DESKTOP_APP
+      ? 'checking'
+      : window.location.pathname === '/login'
+        ? 'unauthenticated'
+        : 'checking',
   );
   const [sessionExpired, setSessionExpired] = useState(false);
   const [showReloginModal, setShowReloginModal] = useState(false);
+
+  // Desktop app (Tauri) local settings state
+  const [desktopSettings, setDesktopSettings] = useState<DesktopSettings | null>(null);
+  const [showDesktopSettings, setShowDesktopSettings] = useState(false);
+  const [desktopSettingsBusy, setDesktopSettingsBusy] = useState(false);
+  const [desktopSettingsError, setDesktopSettingsError] = useState<string | null>(null);
+  const hasMainFolder = !IS_DESKTOP_APP || desktopSettings?.mainFolderStatus === 'ok';
 
   // Viewport & layout state
   const [viewport, setViewport] = useState<ViewportMode>(getViewportMode);
@@ -195,8 +220,10 @@ export function App() {
     chars: 0,
   });
 
-  // Offline save queue state
-  const [saveQueue, setSaveQueue] = useState<SaveQueueItem[]>(() => loadSaveQueue());
+  // Offline save queue state (disabled in Tauri desktop app where all writes go to local disk)
+  const [saveQueue, setSaveQueue] = useState<SaveQueueItem[]>(() =>
+    IS_DESKTOP_APP ? [] : loadSaveQueue(),
+  );
   const [queueStorageWarning, setQueueStorageWarning] = useState<string | null>(null);
 
   // Desktop document search & replace (Cmd/Ctrl+F) + jump-to-line from content search
@@ -285,6 +312,7 @@ export function App() {
   const docSearchOpenRef = useRef<boolean>(docSearchOpen);
   const docSearchQueryRef = useRef<string>(docSearchQuery);
   const lightboxImageRef = useRef<{ src: string; alt: string } | null>(lightboxImage);
+  const hasMainFolderRef = useRef<boolean>(hasMainFolder);
   docRef.current = doc;
   isDirtyRef.current = isDirty;
   savingRef.current = saving;
@@ -294,6 +322,16 @@ export function App() {
   docSearchOpenRef.current = docSearchOpen;
   docSearchQueryRef.current = docSearchQuery;
   lightboxImageRef.current = lightboxImage;
+  hasMainFolderRef.current = hasMainFolder;
+
+  // Mark root element in Tauri desktop mode so desktop-only frosted chrome CSS applies cleanly
+  useEffect(() => {
+    if (!IS_DESKTOP_APP) return;
+    document.documentElement.setAttribute('data-desktop', 'true');
+    return () => {
+      document.documentElement.removeAttribute('data-desktop');
+    };
+  }, []);
 
   const tree = useMemo(() => buildFileTree(dirs, files), [dirs, files]);
 
@@ -308,6 +346,9 @@ export function App() {
       const themeMeta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
       if (themeMeta) {
         themeMeta.content = resolved === 'dark' ? '#18181A' : '#FAF9F6';
+      }
+      if (IS_DESKTOP_APP) {
+        void setDesktopWindowTheme(themeMode).catch(() => {});
       }
     };
     apply();
@@ -468,11 +509,26 @@ export function App() {
   }, []);
 
   const refreshIndex = useCallback(async () => {
+    if (IS_DESKTOP_APP && !hasMainFolderRef.current) {
+      setDirs([]);
+      setFiles([]);
+      setIndexError(null);
+      setIndexLoading(false);
+      return;
+    }
     setIndexError(null);
     try {
       const data = await getIndex();
-      setDirs(data.dirs);
-      setFiles(data.files);
+      setDirs((prev) =>
+        prev.length === data.dirs.length && prev.every((v, i) => v === data.dirs[i])
+          ? prev
+          : data.dirs,
+      );
+      setFiles((prev) =>
+        prev.length === data.files.length && prev.every((v, i) => v === data.files[i])
+          ? prev
+          : data.files,
+      );
       setInboxDir(data.inboxDir ?? '');
       setZoomedDir((prev) => {
         const validated = validateZoomedDir(prev, data.dirs);
@@ -485,7 +541,9 @@ export function App() {
       setRecentFiles((prev) => pruneRecentFiles(prev, fileSet));
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
-        handleUnauthorized();
+        if (!IS_DESKTOP_APP) {
+          handleUnauthorized();
+        }
         return;
       }
       setIndexError(err instanceof Error ? err.message : 'Kunde inte läsa filindex.');
@@ -545,7 +603,7 @@ export function App() {
       if (current.isDraft) {
         if (!current.content) return true;
         if (creatingDraftRef.current) return false;
-        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        if (!IS_DESKTOP_APP && typeof navigator !== 'undefined' && navigator.onLine === false) {
           const res = enqueueInboxSave({
             id: current.draftQueueId,
             content: current.content,
@@ -587,11 +645,11 @@ export function App() {
           void refreshIndex();
           return true;
         } catch (err) {
-          if (err instanceof ApiError && err.status === 401) {
+          if (!IS_DESKTOP_APP && err instanceof ApiError && err.status === 401) {
             setSessionExpired(true);
             return false;
           }
-          if (isRetryableNetworkError(err)) {
+          if (!IS_DESKTOP_APP && isRetryableNetworkError(err)) {
             const latestContent = docRef.current?.isDraft
               ? docRef.current.content
               : current.content;
@@ -615,7 +673,7 @@ export function App() {
         }
       }
 
-      if (!force && typeof navigator !== 'undefined' && navigator.onLine === false) {
+      if (!IS_DESKTOP_APP && !force && typeof navigator !== 'undefined' && navigator.onLine === false) {
         const res = enqueueFileSave({
           path: current.path,
           content: current.content,
@@ -633,9 +691,11 @@ export function App() {
       try {
         const contentToSave = current.content;
         const result = await saveFile(current.path, contentToSave, current.etag, force);
-        applyQueueWrite(
-          removeQueuedFileIfUnchanged(current.path, contentToSave, result.etag),
-        );
+        if (!IS_DESKTOP_APP) {
+          applyQueueWrite(
+            removeQueuedFileIfUnchanged(current.path, contentToSave, result.etag),
+          );
+        }
         setDoc((prev) =>
           prev && prev.path === current.path
             ? {
@@ -656,23 +716,23 @@ export function App() {
         }
         return true;
       } catch (err) {
-        if (err instanceof ApiError && err.status === 401) {
+        if (!IS_DESKTOP_APP && err instanceof ApiError && err.status === 401) {
           setSessionExpired(true);
           autosaveRef.current?.pause();
         } else if (err instanceof ApiError && err.status === 409) {
           setConflictActive(true);
           autosaveRef.current?.pause();
-          if (findQueuedFile(saveQueueRef.current, current.path)) {
+          if (!IS_DESKTOP_APP && findQueuedFile(saveQueueRef.current, current.path)) {
             applyQueueWrite(markQueuedFileBlocked(current.path, 'conflict'));
           }
         } else if (err instanceof ApiError && err.status === 404) {
           setMissingOnDisk(true);
           setConflictActive(false);
           autosaveRef.current?.pause();
-          if (findQueuedFile(saveQueueRef.current, current.path)) {
+          if (!IS_DESKTOP_APP && findQueuedFile(saveQueueRef.current, current.path)) {
             applyQueueWrite(markQueuedFileBlocked(current.path, 'missing'));
           }
-        } else if (isRetryableNetworkError(err)) {
+        } else if (!IS_DESKTOP_APP && isRetryableNetworkError(err)) {
           const latestContent =
             docRef.current && docRef.current.path === current.path
               ? docRef.current.content
@@ -774,7 +834,7 @@ export function App() {
         setMobileScreen('editor');
       };
 
-      const queuedItem = findQueuedFile(loadSaveQueue(), filePath);
+      const queuedItem = IS_DESKTOP_APP ? undefined : findQueuedFile(loadSaveQueue(), filePath);
       if (queuedItem) {
         if (typeof navigator !== 'undefined' && navigator.onLine === false) {
           finishOpen(
@@ -933,10 +993,40 @@ export function App() {
     setMobileScreen('editor');
   }, [ensureCurrentSaved]);
 
-  // Verify session on initial load (keep offline access to queued/last file if network is down)
+  // Verify session on initial load (or initialize local Tauri backend & settings in desktop mode)
   useEffect(() => {
     if (authState !== 'checking') return;
     let cancelled = false;
+
+    if (IS_DESKTOP_APP) {
+      void (async () => {
+        try {
+          const [cfg, settings] = await Promise.all([
+            getDesktopBackendConfig(),
+            getDesktopSettings(),
+          ]);
+          if (cancelled) return;
+          configureApiClient(cfg.baseUrl, cfg.token);
+          setDesktopSettings(settings);
+          hasMainFolderRef.current = settings.mainFolderStatus === 'ok';
+          if (settings.mainFolderStatus !== 'ok') {
+            setIndexLoading(false);
+          }
+          setAuthState('authenticated');
+        } catch (err) {
+          if (cancelled) return;
+          setIndexError(
+            err instanceof Error ? err.message : 'Kunde inte starta den lokala bakgrundstjänsten.',
+          );
+          setIndexLoading(false);
+          setAuthState('authenticated');
+        }
+      })();
+      return () => {
+        cancelled = true;
+      };
+    }
+
     getAuthMe()
       .then(() => {
         if (cancelled) return;
@@ -982,6 +1072,12 @@ export function App() {
       bootstrappedAuthRef.current = false;
       return;
     }
+    if (IS_DESKTOP_APP && !hasMainFolder) {
+      setDirs([]);
+      setFiles([]);
+      setIndexLoading(false);
+      return;
+    }
     if (bootstrappedAuthRef.current) return;
     bootstrappedAuthRef.current = true;
 
@@ -999,7 +1095,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [authState, refreshIndex, openFile]);
+  }, [authState, hasMainFolder, refreshIndex, openFile]);
 
   // Handle browser Back / Forward buttons
   useEffect(() => {
@@ -1017,7 +1113,7 @@ export function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, [authState, openFile]);
 
-  // Refresh index when tab regains focus so external Obsidian/agent files appear automatically
+  // Refresh index when tab regains focus (and gently every 5s in desktop app while visible)
   useEffect(() => {
     if (authState !== 'authenticated') return;
     const onFocusOrVisible = () => {
@@ -1027,11 +1123,24 @@ export function App() {
     };
     window.addEventListener('focus', onFocusOrVisible);
     document.addEventListener('visibilitychange', onFocusOrVisible);
+
+    const pollTimer =
+      IS_DESKTOP_APP && hasMainFolder
+        ? window.setInterval(() => {
+            if (document.visibilityState === 'visible') {
+              void refreshIndex();
+            }
+          }, 5000)
+        : null;
+
     return () => {
       window.removeEventListener('focus', onFocusOrVisible);
       document.removeEventListener('visibilitychange', onFocusOrVisible);
+      if (pollTimer !== null) {
+        window.clearInterval(pollTimer);
+      }
     };
-  }, [authState, refreshIndex]);
+  }, [authState, hasMainFolder, refreshIndex]);
 
   // Warn before closing tab with unsaved changes
   useEffect(() => {
@@ -1372,6 +1481,7 @@ export function App() {
 
   const flushSaveQueueRunner = useCallback(
     async (options: { showEmptyNotice?: boolean } = {}) => {
+      if (IS_DESKTOP_APP) return;
       if (authState !== 'authenticated' || sessionExpired) return;
       if (flushingQueueRef.current) return;
       const pending = getPendingQueueItems(loadSaveQueue());
@@ -1470,12 +1580,14 @@ export function App() {
 
   // Flush queued saves on app start (once authenticated) and after relogin
   useEffect(() => {
+    if (IS_DESKTOP_APP) return;
     if (authState !== 'authenticated' || sessionExpired) return;
     void flushSaveQueueRunner();
   }, [authState, sessionExpired, flushSaveQueueRunner]);
 
   // Flush queued saves on online, focus, and visibilitychange
   useEffect(() => {
+    if (IS_DESKTOP_APP) return;
     if (authState !== 'authenticated') return;
 
     const onOnline = () => {
@@ -1503,6 +1615,7 @@ export function App() {
 
   // Mild backoff timer (5s -> 15s -> 30s) while tab is visible and non-blocked items await sync
   useEffect(() => {
+    if (IS_DESKTOP_APP) return;
     if (retryTimerRef.current !== null) {
       window.clearTimeout(retryTimerRef.current);
       retryTimerRef.current = null;
@@ -1582,6 +1695,7 @@ export function App() {
         e.preventDefault();
         toggleSidebar();
       } else if (key === 'k' && viewport !== 'mobile') {
+        if (IS_DESKTOP_APP && !hasMainFolderRef.current) return;
         e.preventDefault();
         if (viewport === 'tablet') {
           setTabletDrawerOpen(true);
@@ -1655,6 +1769,7 @@ export function App() {
     autosaveRef.current = controller;
 
     const persistPendingToLocalQueue = () => {
+      if (IS_DESKTOP_APP) return;
       const current = docRef.current;
       if (!current) return;
       if (current.isDraft) {
@@ -1784,7 +1899,7 @@ export function App() {
         return;
       }
       if (current?.isDraft && nextContent.length > 0) {
-        if (current.draftQueueId) {
+        if (!IS_DESKTOP_APP && current.draftQueueId) {
           applyQueueWrite(
             enqueueInboxSave({
               id: current.draftQueueId,
@@ -1794,7 +1909,7 @@ export function App() {
           retryStepRef.current = 0;
           return;
         }
-        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        if (!IS_DESKTOP_APP && typeof navigator !== 'undefined' && navigator.onLine === false) {
           const res = enqueueInboxSave({ content: nextContent });
           applyQueueWrite(res);
           setDoc((prev) =>
@@ -1833,10 +1948,10 @@ export function App() {
               }
             })
             .catch((err) => {
-              if (err instanceof ApiError && err.status === 401) {
+              if (!IS_DESKTOP_APP && err instanceof ApiError && err.status === 401) {
                 setSessionExpired(true);
                 autosaveRef.current?.pause();
-              } else if (isRetryableNetworkError(err)) {
+              } else if (!IS_DESKTOP_APP && isRetryableNetworkError(err)) {
                 const latestContent = docRef.current?.isDraft
                   ? docRef.current.content
                   : nextContent;
@@ -1860,7 +1975,7 @@ export function App() {
       }
 
       if (current && !current.isDraft) {
-        if (findQueuedFile(saveQueueRef.current, current.path)) {
+        if (!IS_DESKTOP_APP && findQueuedFile(saveQueueRef.current, current.path)) {
           applyQueueWrite(
             enqueueFileSave({
               path: current.path,
@@ -2115,6 +2230,115 @@ export function App() {
     setAuthState('unauthenticated');
   };
 
+  const handlePickMainFolder = useCallback(async () => {
+    if (!IS_DESKTOP_APP) return;
+    setMenuOpen(false);
+    setDesktopSettingsError(null);
+
+    if (docRef.current) {
+      const savedOk = await ensureCurrentSaved();
+      if (!savedOk) {
+        showToast(
+          'Kunde inte byta huvudmapp — lös sparningskonflikten eller spara dokumentet först.',
+          { durationMs: 5000 },
+        );
+        return;
+      }
+    }
+
+    let picked: string | null = null;
+    try {
+      picked = await pickMainFolder();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Kunde inte öppna mappväljaren.');
+      return;
+    }
+    if (!picked) return;
+
+    setDesktopSettingsBusy(true);
+    try {
+      const updated = await updateDesktopSettings({ mainFolder: picked });
+
+      // Close open document and reset folder-bound state cleanly
+      autosaveRef.current?.cancel();
+      setDoc(null);
+      setConflictActive(false);
+      setCompareSession(null);
+      setMissingOnDisk(false);
+      setShowSaveAs(false);
+      setEditorError(null);
+      setDocSearchOpen(false);
+      setLightboxImage(null);
+      setShowTrashModal(false);
+
+      clearZoomedDir();
+      setZoomedDir(null);
+      setRecentFiles(saveRecentFiles([]));
+      const emptyExpanded = new Set<string>();
+      saveExpandedDirs(emptyExpanded);
+      setExpandedDirs(emptyExpanded);
+      clearLastOpenFile();
+      updateFileUrl(null, true);
+      applyQueueWrite(clearSaveQueue());
+
+      setDesktopSettings(updated);
+      hasMainFolderRef.current = updated.mainFolderStatus === 'ok';
+      bootstrappedAuthRef.current = true;
+      setShowDesktopSettings(false);
+
+      if (updated.mainFolderStatus === 'ok') {
+        setIndexLoading(true);
+        await refreshIndex();
+      } else {
+        setDirs([]);
+        setFiles([]);
+        setIndexLoading(false);
+      }
+    } catch (err) {
+      const msg =
+        typeof err === 'string'
+          ? err
+          : err instanceof Error
+            ? err.message
+            : 'Kunde inte byta huvudmapp.';
+      setDesktopSettingsError(msg);
+      showToast(msg, { durationMs: 5000 });
+    } finally {
+      setDesktopSettingsBusy(false);
+    }
+  }, [ensureCurrentSaved, applyQueueWrite, refreshIndex, showToast]);
+
+  const handleSaveDesktopDirs = useCallback(
+    async (nextInboxDir: string, nextAssetsDir: string) => {
+      if (!IS_DESKTOP_APP) return;
+      setDesktopSettingsBusy(true);
+      setDesktopSettingsError(null);
+      try {
+        const updated = await updateDesktopSettings({
+          inboxDir: nextInboxDir,
+          assetsDir: nextAssetsDir,
+        });
+        setDesktopSettings(updated);
+        setShowDesktopSettings(false);
+        if (updated.mainFolderStatus === 'ok') {
+          void refreshIndex();
+        }
+        showToast('Inställningar sparade');
+      } catch (err) {
+        const msg =
+          typeof err === 'string'
+            ? err
+            : err instanceof Error
+              ? err.message
+              : 'Kunde inte spara inställningar.';
+        setDesktopSettingsError(msg);
+      } finally {
+        setDesktopSettingsBusy(false);
+      }
+    },
+    [refreshIndex, showToast],
+  );
+
   const handleTrashFile = useCallback(
     async (filePath: string) => {
       if (viewport !== 'desktop') return;
@@ -2123,7 +2347,7 @@ export function App() {
 
       if (isActive && current) {
         if (current.content !== current.savedContent) {
-          if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          if (!IS_DESKTOP_APP && typeof navigator !== 'undefined' && navigator.onLine === false) {
             setEditorError('Anslutning krävs för att spara och flytta filen till papperskorgen.');
             return;
           }
@@ -2296,8 +2520,10 @@ export function App() {
       activeFilePath={doc && !doc.isDraft ? doc.path : null}
       expandedDirs={expandedDirs}
       zoomedDir={viewport === 'desktop' ? zoomedDir : null}
-      enableContextMenu={viewport === 'desktop' && finePointer}
-      enableContentSearch={viewport === 'desktop'}
+      enableContextMenu={viewport === 'desktop' && finePointer && hasMainFolder}
+      enableContentSearch={viewport === 'desktop' && hasMainFolder}
+      disabled={IS_DESKTOP_APP && !hasMainFolder}
+      isDesktopApp={IS_DESKTOP_APP}
       searchInputRef={searchInputRef}
       loading={indexLoading}
       error={indexError}
@@ -2307,9 +2533,9 @@ export function App() {
       onOpenFile={(p, target) => void openFile(p, { target })}
       onCreateFile={handleCreateFile}
       onCreateFolder={handleCreateFolder}
-      onTrashFile={viewport === 'desktop' ? (p) => void handleTrashFile(p) : undefined}
+      onTrashFile={viewport === 'desktop' && hasMainFolder ? (p) => void handleTrashFile(p) : undefined}
       onDeleteEmptyFolder={
-        viewport === 'desktop' ? (d) => void handleDeleteEmptyFolder(d) : undefined
+        viewport === 'desktop' && hasMainFolder ? (d) => void handleDeleteEmptyFolder(d) : undefined
       }
     />
   );
@@ -2430,6 +2656,14 @@ export function App() {
 
       {/* Main pane: toolbar + floating paper card + status bar */}
       <main className="editor-pane">
+        {/* macOS Overlay titlebar drag region (bara i Tauri-datorappen) */}
+        {IS_DESKTOP_APP && !focusMode && (
+          <div className="desktop-titlebar" data-tauri-drag-region />
+        )}
+        {IS_DESKTOP_APP && focusMode && (
+          <div className="desktop-titlebar-focus" data-tauri-drag-region />
+        )}
+
         {/* Utgången session (401) — behåller all text och erbjuder återinloggning */}
         {sessionExpired && doc && (
           <div className="banner banner-auth" role="alert">
@@ -2553,6 +2787,8 @@ export function App() {
             themeMode={themeMode}
             menuOpen={menuOpen}
             menuRef={menuRef}
+            isDesktopApp={IS_DESKTOP_APP}
+            hasMainFolder={hasMainFolder}
             onToggleSidebar={toggleSidebar}
             onMobileBack={() => void handleMobileBackToFiles()}
             onFormat={(cmd) => editorHandleRef.current?.runFormat(cmd)}
@@ -2591,8 +2827,25 @@ export function App() {
             onOpenTrash={
               viewport === 'desktop'
                 ? () => {
+                    if (IS_DESKTOP_APP && !hasMainFolder) return;
                     setMenuOpen(false);
                     setShowTrashModal(true);
+                  }
+                : undefined
+            }
+            onPickMainFolder={
+              IS_DESKTOP_APP
+                ? () => {
+                    void handlePickMainFolder();
+                  }
+                : undefined
+            }
+            onOpenDesktopSettings={
+              IS_DESKTOP_APP
+                ? () => {
+                    setMenuOpen(false);
+                    setDesktopSettingsError(null);
+                    setShowDesktopSettings(true);
                   }
                 : undefined
             }
@@ -2817,6 +3070,31 @@ export function App() {
                     />
                   </div>
                 </>
+              ) : IS_DESKTOP_APP && !hasMainFolder ? (
+                <div className="editor-placeholder desktop-empty-folder">
+                  <strong>
+                    {desktopSettings?.mainFolderStatus === 'missing'
+                      ? 'Huvudmappen hittades inte'
+                      : 'Välj en huvudmapp'}
+                  </strong>
+                  <span>
+                    {desktopSettings?.mainFolderStatus === 'missing' &&
+                    desktopSettings.mainFolderError
+                      ? desktopSettings.mainFolderError
+                      : 'Välj den lokala mapp med Markdown-filer som du vill arbeta i.'}
+                  </span>
+                  <div style={{ marginTop: 10, display: 'flex', gap: 8 }}>
+                    <button
+                      type="button"
+                      className="btn btn-primary desktop-pick-folder-btn"
+                      disabled={desktopSettingsBusy}
+                      onClick={() => void handlePickMainFolder()}
+                    >
+                      <FolderOpen size={15} strokeWidth={1.85} />
+                      <span>Välj huvudmapp…</span>
+                    </button>
+                  </div>
+                </div>
               ) : (
                 <div className="editor-placeholder">
                   <strong>Ingen fil öppen</strong>
@@ -2877,7 +3155,18 @@ export function App() {
         />
       )}
 
-      {showTrashModal && viewport === 'desktop' && (
+      {IS_DESKTOP_APP && showDesktopSettings && desktopSettings && (
+        <DesktopSettingsModal
+          settings={desktopSettings}
+          busy={desktopSettingsBusy}
+          error={desktopSettingsError}
+          onPickMainFolder={handlePickMainFolder}
+          onSaveDirs={handleSaveDesktopDirs}
+          onClose={() => setShowDesktopSettings(false)}
+        />
+      )}
+
+      {showTrashModal && viewport === 'desktop' && hasMainFolder && (
         <TrashModal
           onRestored={(res) => {
             void refreshIndex();

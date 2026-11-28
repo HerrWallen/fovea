@@ -1,0 +1,31 @@
+[package]
+name = "simp-md-desktop"
+version = "0.1.0"
+description = "Lokal macOS-datorapp för simp-md"
+authors = ["simp-md"]
+edition = "2021"
+rust-version = "1.77"
+
+[lib]
+name = "simp_md_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+axum = "0.8"
+chrono = { version = "0.4", features = ["clock", "serde"] }
+http-body-util = "0.1"
+rand = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = ["macos-private-api"] }
+tauri-plugin-dialog = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "net", "sync", "time"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["cors"] }
+unicode-normalization = "0.1"
+
+[dev-dependencies]
+tempfile = "3"

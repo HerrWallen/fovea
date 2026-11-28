@@ -32,6 +32,8 @@ interface DesktopSidebarProps {
   zoomedDir: string | null;
   enableContextMenu: boolean;
   enableContentSearch?: boolean;
+  disabled?: boolean;
+  isDesktopApp?: boolean;
   searchInputRef: RefObject<HTMLInputElement | null>;
   loading: boolean;
   error: string | null;
@@ -43,6 +45,122 @@ interface DesktopSidebarProps {
   onCreateFolder: (dir: string, name: string) => Promise<void>;
   onTrashFile?: (filePath: string) => void;
   onDeleteEmptyFolder?: (dirPath: string) => void;
+}
+
+function NewDocumentBadgeIcon() {
+  return (
+    <svg className="sidebar-action-svg" viewBox="0 0 44 44" aria-hidden="true">
+      <g transform="matrix(1,0,0,1,-2750,-96)">
+        <g transform="matrix(0.655738,0,0,0.655738,1015.606557,33.737705)">
+          <circle
+            className="sidebar-action-badge-circle"
+            cx="2678.5"
+            cy="128.5"
+            r="30.5"
+            strokeWidth="4.07"
+          />
+        </g>
+        <g transform="matrix(1.05,0,0,1.05,-176,-7.45)">
+          <g transform="matrix(1.142857,0,0,1.25,2206.857143,-269.75)">
+            <path
+              className="sidebar-action-badge-stroke"
+              d="M528.624,303L533,307.034L533,316.933C533,318.074 531.987,319 530.739,319L521.261,319C520.013,319 519,318.074 519,316.933L519,305.067C519,303.926 520.013,303 521.261,303L528.624,303Z"
+              fill="none"
+              strokeWidth="1.59"
+              strokeLinejoin="miter"
+              strokeMiterlimit="1"
+            />
+          </g>
+          <g>
+            <g transform="matrix(1,0,0,1,2242,-193)">
+              <path
+                className="sidebar-action-badge-stroke"
+                d="M566.108,317.78L566.108,312.189"
+                fill="none"
+                strokeWidth="1.9"
+                strokeLinecap="square"
+                strokeLinejoin="miter"
+                strokeMiterlimit="1"
+              />
+            </g>
+            <g transform="matrix(1,0,0,1,2242,-193)">
+              <path
+                className="sidebar-action-badge-stroke"
+                d="M563.039,315.022L568.913,315.022"
+                fill="none"
+                strokeWidth="1.9"
+                strokeLinecap="square"
+                strokeLinejoin="miter"
+                strokeMiterlimit="1"
+              />
+            </g>
+          </g>
+          <g transform="matrix(1,0,0,1,2242,-193)">
+            <path
+              className="sidebar-action-badge-stroke"
+              d="M574,308L568.969,308C568.434,308 568,307.566 568,307.031L568,302"
+              fill="none"
+              strokeWidth="1.9"
+              strokeLinejoin="miter"
+              strokeMiterlimit="1"
+            />
+          </g>
+        </g>
+      </g>
+    </svg>
+  );
+}
+
+function NewFolderBadgeIcon() {
+  return (
+    <svg className="sidebar-action-svg" viewBox="0 0 44 44" aria-hidden="true">
+      <g transform="matrix(1,0,0,1,-604,-290)">
+        <g transform="matrix(0.655738,0,0,0.655738,-1130.393443,227.737705)">
+          <circle
+            className="sidebar-action-badge-circle"
+            cx="2678.5"
+            cy="128.5"
+            r="30.5"
+            strokeWidth="4.07"
+          />
+        </g>
+        <g transform="matrix(1.05,0,0,1,-30.8,0)">
+          <path
+            className="sidebar-action-badge-stroke"
+            d="M616,316.5L616,303.75C616,303.336 616.336,303 616.75,303L623.25,303C623.664,303 624,303.336 624,303.75L624,306L632.5,306C634.432,306 636,307.568 636,309.5L636,316.5C636,318.432 634.432,320 632.5,320L619.5,320C617.568,320 616,318.432 616,316.5Z"
+            fill="none"
+            strokeWidth="1.95"
+            strokeLinecap="square"
+            strokeMiterlimit="1"
+          />
+        </g>
+        <g>
+          <g transform="matrix(1.05,0,0,1.05,32.1,-18.1)">
+            <path
+              className="sidebar-action-badge-stroke"
+              d="M565.64,318.17L565.607,312.485"
+              fill="none"
+              strokeWidth="1.9"
+              strokeLinecap="square"
+              strokeLinejoin="miter"
+              strokeMiterlimit="1"
+            />
+          </g>
+          <g transform="matrix(1.05,0,0,1.05,32.1,-18.1)">
+            <path
+              className="sidebar-action-badge-stroke"
+              d="M562.76,315.337L568.475,315.332"
+              fill="none"
+              strokeWidth="1.9"
+              strokeLinecap="square"
+              strokeLinejoin="miter"
+              strokeMiterlimit="1"
+            />
+          </g>
+        </g>
+      </g>
+    </svg>
+  );
 }
 
 interface SearchResult {
@@ -61,6 +179,8 @@ export function DesktopSidebar({
   zoomedDir,
   enableContextMenu,
   enableContentSearch = false,
+  disabled = false,
+  isDesktopApp = false,
   searchInputRef,
   loading,
   error,
@@ -144,7 +264,7 @@ export function DesktopSidebar({
   // Debounced server content search (>= 2 chars, desktop only)
   useEffect(() => {
     const trimmed = searchQuery.trim();
-    if (!enableContentSearch || trimmed.length < 2) {
+    if (disabled || !enableContentSearch || trimmed.length < 2) {
       setContentHits([]);
       setContentTruncated(false);
       setContentLoading(false);
@@ -180,7 +300,7 @@ export function DesktopSidebar({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [searchQuery, zoomedDir, enableContentSearch]);
+  }, [searchQuery, zoomedDir, enableContentSearch, disabled]);
 
   type NavigableEntry =
     | { kind: 'dir'; path: string }
@@ -401,7 +521,7 @@ export function DesktopSidebar({
               type="button"
               className="tree-row-main"
               onClick={(e) => {
-                if (e.metaKey || e.ctrlKey) {
+                if (!isDesktopApp && (e.metaKey || e.ctrlKey)) {
                   window.open(fileUrl, '_blank', 'noopener');
                   return;
                 }
@@ -411,18 +531,20 @@ export function DesktopSidebar({
             >
               <span className="entry-name">{node.name}</span>
             </button>
-            <div className="tree-row-actions">
-              <a
-                href={fileUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="row-icon-btn"
-                title="Öppna i ny flik"
-                aria-label={`Öppna ${node.name} i ny flik`}
-              >
-                <ExternalLink size={13} strokeWidth={1.85} />
-              </a>
-            </div>
+            {!isDesktopApp && (
+              <div className="tree-row-actions">
+                <a
+                  href={fileUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="row-icon-btn"
+                  title="Öppna i ny flik"
+                  aria-label={`Öppna ${node.name} i ny flik`}
+                >
+                  <ExternalLink size={13} strokeWidth={1.85} />
+                </a>
+              </div>
+            )}
           </div>
         </li>
       );
@@ -439,21 +561,35 @@ export function DesktopSidebar({
         <div className="sidebar-header-actions">
           <button
             type="button"
-            className="icon-btn sidebar-icon-btn"
-            title={zoomedDir ? `Ny fil i ${zoomedName}` : 'Ny fil i rotmappen'}
+            className="sidebar-action-btn"
+            disabled={disabled}
+            title={
+              disabled
+                ? 'Välj en huvudmapp först'
+                : zoomedDir
+                  ? `Ny fil i ${zoomedName}`
+                  : 'Ny fil i rotmappen'
+            }
             aria-label={zoomedDir ? `Ny fil i ${zoomedName}` : 'Ny fil i rotmappen'}
             onClick={() => openCreateForm('file', rootCreateDir)}
           >
-            <FilePlus size={16} strokeWidth={1.85} />
+            <NewDocumentBadgeIcon />
           </button>
           <button
             type="button"
-            className="icon-btn sidebar-icon-btn"
-            title={zoomedDir ? `Ny mapp i ${zoomedName}` : 'Ny mapp i rotmappen'}
+            className="sidebar-action-btn"
+            disabled={disabled}
+            title={
+              disabled
+                ? 'Välj en huvudmapp först'
+                : zoomedDir
+                  ? `Ny mapp i ${zoomedName}`
+                  : 'Ny mapp i rotmappen'
+            }
             aria-label={zoomedDir ? `Ny mapp i ${zoomedName}` : 'Ny mapp i rotmappen'}
             onClick={() => openCreateForm('folder', rootCreateDir)}
           >
-            <FolderPlus size={16} strokeWidth={1.85} />
+            <NewFolderBadgeIcon />
           </button>
         </div>
       </div>
@@ -463,10 +599,15 @@ export function DesktopSidebar({
           ref={searchInputRef}
           type="search"
           className="text-input search-input"
+          disabled={disabled}
           placeholder={
-            zoomedDir ? `Sök i ${zoomedName}… (⌘K)` : 'Sök filer och mappar… (⌘K)'
+            disabled
+              ? 'Välj huvudmapp för att söka…'
+              : zoomedDir
+                ? `Sök i ${zoomedName}… (⌘K)`
+                : 'Sök filer och mappar… (⌘K)'
           }
-          value={searchQuery}
+          value={disabled ? '' : searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
           onKeyDown={handleSearchKeyDown}
           aria-label={zoomedDir ? `Sök i ${zoomedName}` : 'Sök filer och mappar'}
@@ -489,7 +630,7 @@ export function DesktopSidebar({
         </div>
       )}
 
-      {createMode && (
+      {!disabled && createMode && (
         <form className="new-file-form" onSubmit={(e) => void handleCreateSubmit(e)}>
           <div className="create-context">
             {createMode.kind === 'file' ? 'Ny fil' : 'Ny mapp'} i{' '}
@@ -519,7 +660,7 @@ export function DesktopSidebar({
       {error && <div className="error-inline">{error}</div>}
 
       <div className="sidebar-scroll">
-        {loading && files.length === 0 && dirs.length === 0 ? (
+        {disabled ? null : loading && files.length === 0 && dirs.length === 0 ? (
           <div className="empty-state">Laddar…</div>
         ) : searchQuery.trim() ? (
           (() => {
@@ -589,7 +730,7 @@ export function DesktopSidebar({
                             </span>
                             {item.parent && <span className="search-path">{item.parent}</span>}
                           </button>
-                          {item.type === 'file' && (
+                          {item.type === 'file' && !isDesktopApp && (
                             <div className="tree-row-actions">
                               <a
                                 href={buildFileUrl(item.path)}
@@ -657,18 +798,20 @@ export function DesktopSidebar({
                                   <span className="entry-name">{hit.name}</span>
                                   {parent && <span className="search-path">{parent}</span>}
                                 </button>
-                                <div className="tree-row-actions">
-                                  <a
-                                    href={buildFileUrl(hit.path)}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="row-icon-btn"
-                                    title="Öppna i ny flik"
-                                    aria-label={`Öppna ${hit.name} i ny flik`}
-                                  >
-                                    <ExternalLink size={13} strokeWidth={1.85} />
-                                  </a>
-                                </div>
+                                {!isDesktopApp && (
+                                  <div className="tree-row-actions">
+                                    <a
+                                      href={buildFileUrl(hit.path)}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="row-icon-btn"
+                                      title="Öppna i ny flik"
+                                      aria-label={`Öppna ${hit.name} i ny flik`}
+                                    >
+                                      <ExternalLink size={13} strokeWidth={1.85} />
+                                    </a>
+                                  </div>
+                                )}
                               </div>
 
                               <div className="content-hit-snippets">

@@ -12,7 +12,9 @@
     "start": "node server/dist/index.js",
     "test": "npm --workspace server test",
     "typecheck": "npm --workspace server run typecheck && npm --workspace web run typecheck",
-    "hash-password": "npm --workspace server run hash-password"
+    "hash-password": "npm --workspace server run hash-password",
+    "desktop:dev": "npm --prefix desktop run dev",
+    "desktop:build": "npm --prefix desktop run build"
   },
   "devDependencies": {
     "concurrently": "^9.1.2"

@@ -1,0 +1,117 @@
+export interface DesktopBackendConfig {
+  baseUrl: string;
+  token: string;
+}
+
+export interface DesktopSettings {
+  mainFolder: string | null;
+  mainFolderStatus: 'unset' | 'ok' | 'missing';
+  mainFolderError: string | null;
+  inboxDir: string;
+  inboxDirCustom: boolean;
+  assetsDir: string;
+}
+
+export interface UpdateDesktopSettingsInput {
+  mainFolder?: string;
+  inboxDir?: string;
+  assetsDir?: string;
+}
+
+export interface DesktopApiProxyResponse {
+  status: number;
+  body: string;
+}
+
+interface TauriInvokeOptions {
+  headers?: Record<string, string>;
+}
+
+interface TauriGlobal {
+  core?: {
+    invoke: <T>(
+      cmd: string,
+      args?: Record<string, unknown> | Uint8Array | ArrayBuffer,
+      options?: TauriInvokeOptions,
+    ) => Promise<T>;
+  };
+}
+
+interface TauriInternals {
+  invoke?: <T>(
+    cmd: string,
+    args?: Record<string, unknown> | Uint8Array | ArrayBuffer,
+    options?: TauriInvokeOptions,
+  ) => Promise<T>;
+}
+
+declare global {
+  interface Window {
+    __TAURI__?: TauriGlobal;
+    __TAURI_INTERNALS__?: TauriInternals;
+  }
+}
+
+export function isTauriDesktop(): boolean {
+  if (typeof window === 'undefined') return false;
+  return Boolean(window.__TAURI_INTERNALS__?.invoke || window.__TAURI__?.core?.invoke);
+}
+
+async function invokeTauri<T>(
+  cmd: string,
+  args?: Record<string, unknown> | Uint8Array | ArrayBuffer,
+  options?: TauriInvokeOptions,
+): Promise<T> {
+  const fn = window.__TAURI__?.core?.invoke ?? window.__TAURI_INTERNALS__?.invoke;
+  if (!fn) {
+    throw new Error('Tauri IPC är inte tillgängligt.');
+  }
+  return fn<T>(cmd, args, options);
+}
+
+export function desktopApiRequest(
+  method: string,
+  path: string,
+  body?: string,
+  headers?: Record<string, string>,
+): Promise<DesktopApiProxyResponse> {
+  return invokeTauri<DesktopApiProxyResponse>('api_request', {
+    method,
+    path,
+    body: body ?? null,
+    headers: headers ?? null,
+  });
+}
+
+export async function desktopUploadAsset(file: File): Promise<DesktopApiProxyResponse> {
+  const buf = new Uint8Array(await file.arrayBuffer());
+  const headers: Record<string, string> = {
+    'content-type': file.type || 'application/octet-stream',
+  };
+  if (file.name) {
+    headers['x-file-name'] = encodeURIComponent(file.name);
+  }
+  return invokeTauri<DesktopApiProxyResponse>('api_upload_asset', buf, { headers });
+}
+
+export function getDesktopBackendConfig(): Promise<DesktopBackendConfig> {
+  return invokeTauri<DesktopBackendConfig>('get_backend_config');
+}
+
+export function getDesktopSettings(): Promise<DesktopSettings> {
+  return invokeTauri<DesktopSettings>('get_desktop_settings');
+}
+
+export function updateDesktopSettings(
+  input: UpdateDesktopSettingsInput,
+): Promise<DesktopSettings> {
+  return invokeTauri<DesktopSettings>('update_desktop_settings', { input });
+}
+
+export function pickMainFolder(): Promise<string | null> {
+  return invokeTauri<string | null>('pick_main_folder');
+}
+
+export function setDesktopWindowTheme(theme: 'system' | 'light' | 'dark'): Promise<void> {
+  return invokeTauri<void>('set_window_theme', { theme });
+}
