@@ -1,5 +1,4 @@
 import {
-  FormEvent,
   KeyboardEvent,
   RefObject,
   useEffect,
@@ -21,9 +20,11 @@ import {
   MagnifyingGlass,
   MagnifyingGlassPlus,
   PencilSimple,
+  Plus,
   Trash,
 } from '@phosphor-icons/react';
 import { ApiError, ContentSearchFileHit, searchContent } from '../api';
+import type { CreateItemMode } from '../lib/folder-picker';
 import {
   type TreeNode,
   buildFileUrl,
@@ -57,8 +58,7 @@ interface DesktopSidebarProps {
   onZoomDir: (dirPath: string | null) => void;
   onOpenFile: (filePath: string, target?: { line: number; query: string }) => void;
   onOpenFileInNewTab?: (filePath: string, target?: { line: number; query: string }) => void;
-  onCreateFile: (dir: string, name: string) => Promise<void>;
-  onCreateFolder: (dir: string, name: string) => Promise<void>;
+  onOpenCreate: (opts?: { mode?: CreateItemMode; contextDir?: string | null }) => void;
   onRenameFile?: (filePath: string) => void;
   onMoveFile?: (filePath: string) => void;
   onTrashFile?: (filePath: string) => void;
@@ -95,8 +95,7 @@ export function DesktopSidebar({
   onZoomDir,
   onOpenFile,
   onOpenFileInNewTab,
-  onCreateFile,
-  onCreateFolder,
+  onOpenCreate,
   onRenameFile,
   onMoveFile,
   onTrashFile,
@@ -116,14 +115,6 @@ export function DesktopSidebar({
     | null
   >(null);
   const contextMenuRef = useRef<HTMLDivElement | null>(null);
-
-  // Inline create state (file or folder in a specific dir)
-  const [createMode, setCreateMode] = useState<{ kind: 'file' | 'folder'; dir: string } | null>(
-    null,
-  );
-  const [createName, setCreateName] = useState('');
-  const [createError, setCreateError] = useState<string | null>(null);
-  const [creating, setCreating] = useState(false);
 
   const visibleTree = useMemo(
     () => getSubtreeForZoom(tree, zoomedDir),
@@ -281,39 +272,6 @@ export function DesktopSidebar({
     }
   }, [contextMenu]);
 
-  const openCreateForm = (kind: 'file' | 'folder', dir: string) => {
-    setCreateMode({ kind, dir });
-    setCreateName('');
-    setCreateError(null);
-  };
-
-  const handleCreateSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!createMode) return;
-    const trimmed = createName.trim();
-    if (!trimmed) {
-      setCreateError(createMode.kind === 'file' ? 'Ange ett filnamn.' : 'Ange ett mappnamn.');
-      return;
-    }
-
-    setCreating(true);
-    setCreateError(null);
-    try {
-      if (createMode.kind === 'file') {
-        await onCreateFile(createMode.dir, trimmed);
-      } else {
-        await onCreateFolder(createMode.dir, trimmed);
-        if (createMode.dir) onExpandDir(createMode.dir);
-      }
-      setCreateMode(null);
-      setCreateName('');
-    } catch (err) {
-      setCreateError(err instanceof Error ? err.message : 'Kunde inte skapa.');
-    } finally {
-      setCreating(false);
-    }
-  };
-
   const handleSearchKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Escape') {
       e.preventDefault();
@@ -392,20 +350,11 @@ export function DesktopSidebar({
                 <button
                   type="button"
                   className="row-icon-btn"
-                  title={`Ny fil i ${node.name}`}
-                  aria-label={`Ny fil i ${node.name}`}
-                  onClick={() => openCreateForm('file', node.path)}
+                  title={`Skapa i ${node.name}`}
+                  aria-label={`Skapa i ${node.name}`}
+                  onClick={() => onOpenCreate({ mode: 'file', contextDir: node.path })}
                 >
-                  <FilePlus size={14} weight="regular" />
-                </button>
-                <button
-                  type="button"
-                  className="row-icon-btn"
-                  title={`Ny mapp i ${node.name}`}
-                  aria-label={`Ny mapp i ${node.name}`}
-                  onClick={() => openCreateForm('folder', node.path)}
-                >
-                  <FolderPlus size={14} weight="regular" />
+                  <Plus size={14} weight="regular" />
                 </button>
               </div>
             </div>
@@ -501,7 +450,6 @@ export function DesktopSidebar({
   };
 
   const zoomedName = zoomedDir ? getBaseName(zoomedDir) : '';
-  const rootCreateDir = zoomedDir ?? '';
   const shortcutLabel = IS_MAC_PLATFORM ? '⌘K' : 'Ctrl K';
 
   return (
@@ -523,30 +471,14 @@ export function DesktopSidebar({
             title={
               disabled
                 ? 'Välj en huvudmapp först'
-                : zoomedDir
-                  ? `Ny fil i ${zoomedName}`
-                  : 'Nytt dokument'
+                : isDesktopApp
+                  ? 'Skapa ny… (⌘N)'
+                  : 'Skapa ny…'
             }
-            aria-label={zoomedDir ? `Ny fil i ${zoomedName}` : 'Nytt dokument'}
-            onClick={() => openCreateForm('file', rootCreateDir)}
+            aria-label="Skapa ny fil eller mapp"
+            onClick={() => onOpenCreate({ mode: 'file', contextDir: null })}
           >
-            <FilePlus size={15} weight="regular" />
-          </button>
-          <button
-            type="button"
-            className="sm-icon-btn is-boxed"
-            disabled={disabled}
-            title={
-              disabled
-                ? 'Välj en huvudmapp först'
-                : zoomedDir
-                  ? `Ny mapp i ${zoomedName}`
-                  : 'Ny mapp'
-            }
-            aria-label={zoomedDir ? `Ny mapp i ${zoomedName}` : 'Ny mapp'}
-            onClick={() => openCreateForm('folder', rootCreateDir)}
-          >
-            <FolderPlus size={15} weight="regular" />
+            <Plus size={15} weight="regular" />
           </button>
         </div>
       </div>
@@ -593,33 +525,6 @@ export function DesktopSidebar({
             Visa alla
           </button>
         </div>
-      )}
-
-      {!disabled && createMode && (
-        <form className="new-file-form" onSubmit={(e) => void handleCreateSubmit(e)}>
-          <div className="create-context">
-            {createMode.kind === 'file' ? 'Ny fil' : 'Ny mapp'} i{' '}
-            <strong>{createMode.dir || 'Hem'}</strong>
-          </div>
-          <div className="new-file-row">
-            <input
-              type="text"
-              className="text-input"
-              placeholder={createMode.kind === 'file' ? 'Filnamn…' : 'Mappnamn…'}
-              value={createName}
-              onChange={(e) => setCreateName(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Escape') setCreateMode(null);
-              }}
-              autoFocus
-              disabled={creating}
-            />
-            <button type="submit" className="btn btn-primary" disabled={creating}>
-              Skapa
-            </button>
-          </div>
-          {createError && <div className="error-inline">{createError}</div>}
-        </form>
       )}
 
       {error && <div className="error-inline">{error}</div>}
@@ -939,8 +844,9 @@ export function DesktopSidebar({
                 role="menuitem"
                 className="dropdown-item dropdown-item-row"
                 onClick={() => {
-                  openCreateForm('file', contextMenu.path);
+                  const target = contextMenu.path;
                   setContextMenu(null);
+                  onOpenCreate({ mode: 'file', contextDir: target });
                 }}
               >
                 <span className="dropdown-item-left">
@@ -953,8 +859,9 @@ export function DesktopSidebar({
                 role="menuitem"
                 className="dropdown-item dropdown-item-row"
                 onClick={() => {
-                  openCreateForm('folder', contextMenu.path);
+                  const target = contextMenu.path;
                   setContextMenu(null);
+                  onOpenCreate({ mode: 'folder', contextDir: target });
                 }}
               >
                 <span className="dropdown-item-left">

@@ -224,6 +224,9 @@ pub fn run() {
 
             // Anpassad macOS-menyrad: Cmd+W stänger aktiv flik (inte fönstret),
             // medan standardkommandon för redigering och Cmd+Q bevaras.
+            let create_item_item = MenuItemBuilder::with_id("file:create", "Skapa ny…")
+                .accelerator("CmdOrCtrl+N")
+                .build(app)?;
             let new_tab_item = MenuItemBuilder::with_id("tab:new", "Ny anteckning")
                 .accelerator("CmdOrCtrl+T")
                 .build(app)?;
@@ -248,6 +251,7 @@ pub fn run() {
                 .build()?;
 
             let file_submenu = SubmenuBuilder::new(app, "Arkiv")
+                .item(&create_item_item)
                 .item(&new_tab_item)
                 .item(&close_tab_item)
                 .item(&reopen_tab_item)
@@ -281,6 +285,7 @@ pub fn run() {
         })
         .on_menu_event(|app, event| {
             let action = match event.id().as_ref() {
+                "file:create" => Some("create-item"),
                 "tab:new" => Some("new-tab"),
                 "tab:close" => Some("close-tab"),
                 "tab:reopen" => Some("reopen-tab"),

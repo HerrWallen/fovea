@@ -101,7 +101,7 @@ export function DesktopSettingsModal({
             </div>
 
             <label className="desktop-settings-field">
-              <span className="desktop-settings-label">Inkorgsmapp</span>
+              <span className="desktop-settings-label">Inkorg</span>
               <input
                 type="text"
                 className="text-input"
@@ -111,8 +111,8 @@ export function DesktopSettingsModal({
                 disabled={busy}
               />
               <span className="desktop-settings-hint">
-                Relativ sökväg inuti huvudmappen för nya snabbanteckningar. Skapas automatiskt vid
-                behov.
+                Relativ sökväg inuti huvudmappen för nya anteckningar och snabbnoteringar. Skapas
+                automatiskt vid behov.
               </span>
             </label>
 

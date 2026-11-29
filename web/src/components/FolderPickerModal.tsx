@@ -1,14 +1,17 @@
-import { KeyboardEvent, useEffect, useMemo, useState } from 'react';
-import { Folder, Folders, X } from '@phosphor-icons/react';
-import { matchesSearch } from '../lib/storage';
+import { useCallback, useEffect, useState } from 'react';
+import { Folders, X } from '@phosphor-icons/react';
+import { FolderPicker } from './FolderPicker';
 
 interface FolderPickerModalProps {
   fileName: string;
   currentDir: string;
   dirs: string[];
+  rootLabel: string;
+  autoFocusFilter?: boolean;
   busy: boolean;
   error: string | null;
   onSelect: (targetDir: string) => void;
+  onCreateSubfolder: (parentDir: string, folderName: string) => Promise<string>;
   onCancel: () => void;
 }
 
@@ -16,41 +19,47 @@ export function FolderPickerModal({
   fileName,
   currentDir,
   dirs,
+  rootLabel,
+  autoFocusFilter = true,
   busy,
   error,
   onSelect,
+  onCreateSubfolder,
   onCancel,
 }: FolderPickerModalProps) {
-  const [query, setQuery] = useState('');
-  const [selectedIndex, setSelectedIndex] = useState(0);
+  // Always start at top-level Huvudmapp ("") regardless of Mappzoom or file depth
+  const [targetDir, setTargetDir] = useState('');
+  const [inlineCreateOpen, setInlineCreateOpen] = useState(false);
 
-  const options = useMemo(() => {
-    const all = [
-      { path: '', label: 'Hem (rotmapp)' },
-      ...dirs.map((d) => ({ path: d, label: d })),
-    ];
-    return all.filter((opt) => matchesSearch(opt.label, query));
-  }, [dirs, query]);
+  const isSameAsCurrent = targetDir === currentDir;
+  const canConfirm = !busy && !inlineCreateOpen && !isSameAsCurrent;
+
+  const handleConfirm = useCallback(() => {
+    if (!canConfirm) return;
+    onSelect(targetDir);
+  }, [canConfirm, onSelect, targetDir]);
 
   useEffect(() => {
-    setSelectedIndex(0);
-  }, [query]);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (inlineCreateOpen || busy) return;
+        e.preventDefault();
+        onCancel();
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+        if (inlineCreateOpen) return;
+        e.preventDefault();
+        handleConfirm();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [busy, inlineCreateOpen, onCancel, handleConfirm]);
 
-  const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      onCancel();
-    } else if (e.key === 'ArrowDown') {
-      e.preventDefault();
-      setSelectedIndex((i) => Math.min(i + 1, Math.max(0, options.length - 1)));
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      setSelectedIndex((i) => Math.max(0, i - 1));
-    } else if (e.key === 'Enter' && options[selectedIndex]) {
-      e.preventDefault();
-      onSelect(options[selectedIndex].path);
-    }
-  };
+  const currentLocationLabel = currentDir
+    ? `${rootLabel} / ${currentDir.split('/').join(' / ')}`
+    : rootLabel;
 
   return (
     <div
@@ -59,30 +68,50 @@ export function FolderPickerModal({
       aria-modal="true"
       aria-label="Flytta till mapp"
       onClick={(e) => {
-        if (e.target === e.currentTarget && !busy) onCancel();
+        if (e.target === e.currentTarget && !busy) {
+          onCancel();
+        }
       }}
     >
-      <div className="modal-card">
-        <div className="modal-header">
-          <h2 className="modal-title">
-            <Folders size={16} weight="regular" />
-            <span>Flytta ”{fileName}” till mapp</span>
-          </h2>
-          <button type="button" className="icon-btn" onClick={onCancel} aria-label="Stäng">
-            <X size={15} weight="regular" />
-          </button>
+      <div className="modal-card folder-move-modal-card">
+        <div className="modal-header modal-header-stacked">
+          <div className="modal-header-top">
+            <h2 className="modal-title">
+              <Folders size={16} weight="regular" />
+              <span className="modal-title-truncate" title={fileName}>
+                Flytta ”{fileName}”
+              </span>
+            </h2>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={onCancel}
+              disabled={busy}
+              aria-label="Stäng"
+            >
+              <X size={15} weight="regular" />
+            </button>
+          </div>
+          <div className="modal-header-sub" title={currentLocationLabel}>
+            Nuvarande plats: <span>{currentLocationLabel}</span>
+          </div>
         </div>
 
-        <div className="modal-body">
-          <input
-            type="search"
-            className="text-input"
-            placeholder="Filtrera mappar…"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={handleKeyDown}
-            autoFocus
-            disabled={busy}
+        <div className="modal-body create-modal-body">
+          <FolderPicker
+            dirs={dirs}
+            currentDir={targetDir}
+            rootLabel={rootLabel}
+            allowCreateSubfolder={true}
+            autoFocusFilter={autoFocusFilter}
+            busy={busy}
+            onChangeDir={setTargetDir}
+            onCreateSubfolder={onCreateSubfolder}
+            onInlineCreateOpenChange={setInlineCreateOpen}
+            onConfirmShortcut={handleConfirm}
+            onEscape={() => {
+              if (!busy && !inlineCreateOpen) onCancel();
+            }}
           />
 
           {error && (
@@ -90,35 +119,25 @@ export function FolderPickerModal({
               {error}
             </div>
           )}
+        </div>
 
-          <ul className="picker-list">
-            {options.length === 0 ? (
-              <li className="empty-state">Inga mappar matchar ”{query}”.</li>
-            ) : (
-              options.map((opt, idx) => {
-                const isCurrent = opt.path === currentDir;
-                return (
-                  <li key={opt.path || '__root__'}>
-                    <button
-                      type="button"
-                      className={`file-item-btn ${idx === selectedIndex ? 'active' : ''}`}
-                      disabled={busy}
-                      onClick={() => onSelect(opt.path)}
-                    >
-                      <span className="entry-icon" aria-hidden="true">
-                        <Folder
-                          size={15}
-                          weight={idx === selectedIndex ? 'duotone' : 'regular'}
-                        />
-                      </span>
-                      <span className="entry-name">{opt.label}</span>
-                      {isCurrent && <span className="badge-muted">nuvarande</span>}
-                    </button>
-                  </li>
-                );
-              })
-            )}
-          </ul>
+        <div className="modal-footer modal-footer-between">
+          <span className="modal-footer-status">
+            {isSameAsCurrent ? 'Nuvarande mapp' : ''}
+          </span>
+          <div className="modal-actions">
+            <button type="button" className="btn" onClick={onCancel} disabled={busy}>
+              Avbryt
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={!canConfirm}
+              onClick={handleConfirm}
+            >
+              {busy ? 'Flyttar…' : 'Flytta hit'}
+            </button>
+          </div>
         </div>
       </div>
     </div>

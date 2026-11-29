@@ -126,7 +126,7 @@ export function confirmDesktopClose(): Promise<void> {
   return invokeTauri<void>('confirm_close_app');
 }
 
-export type DesktopMenuAction = 'new-tab' | 'close-tab' | 'reopen-tab';
+export type DesktopMenuAction = 'create-item' | 'new-tab' | 'close-tab' | 'reopen-tab';
 
 export async function listenDesktopCloseRequested(handler: () => void): Promise<() => void> {
   const listenFn = window.__TAURI__?.event?.listen;
@@ -145,6 +145,7 @@ export async function listenDesktopMenuAction(
   }
   return listenFn<DesktopMenuAction>('simp-md:menu-action', (evt) => {
     if (
+      evt.payload === 'create-item' ||
       evt.payload === 'new-tab' ||
       evt.payload === 'close-tab' ||
       evt.payload === 'reopen-tab'

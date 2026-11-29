@@ -384,10 +384,11 @@ async fn create_folder_handler(
     State(state): State<AppState>,
     Json(body): Json<CreateFolderBody>,
 ) -> ApiResult<impl IntoResponse> {
-    let (svc, _, _) = to_api_result(state.get_service_and_dirs())?;
-    let res = to_api_result(svc.create_folder(
+    let (svc, inbox_dir, _) = to_api_result(state.get_service_and_dirs())?;
+    let res = to_api_result(svc.create_folder_with_inbox(
         body.dir.as_deref().unwrap_or(""),
         body.name.as_deref().unwrap_or(""),
+        &inbox_dir,
     ))?;
     Ok((StatusCode::CREATED, Json(res)))
 }
@@ -432,11 +433,12 @@ async fn create_file_handler(
             )));
         }
     };
-    let (svc, _, _) = to_api_result(state.get_service_and_dirs())?;
-    let res = to_api_result(svc.create_file(
+    let (svc, inbox_dir, _) = to_api_result(state.get_service_and_dirs())?;
+    let res = to_api_result(svc.create_file_with_inbox(
         body.dir.as_deref().unwrap_or(""),
         body.name.as_deref().unwrap_or(""),
         &content,
+        &inbox_dir,
     ))?;
     Ok((StatusCode::CREATED, Json(res)))
 }

@@ -24,6 +24,7 @@ import { DesktopSettingsModal } from './components/DesktopSettingsModal';
 import { DesktopSidebar } from './components/DesktopSidebar';
 import { DesktopTabBar } from './components/DesktopTabBar';
 import { ConflictCompareView } from './components/ConflictCompareView';
+import { CreateItemModal } from './components/CreateItemModal';
 import { DocumentSearchBar } from './components/DocumentSearchBar';
 import { EditorToolbar } from './components/EditorToolbar';
 import { FolderPickerModal } from './components/FolderPickerModal';
@@ -41,6 +42,7 @@ import { StatusBar } from './components/StatusBar';
 import { TrashModal } from './components/TrashModal';
 import { AutosaveController } from './lib/autosave';
 import { triggerBackgroundSave } from './lib/background-save';
+import type { CreateItemMode } from './lib/folder-picker';
 import {
   confirmDesktopClose,
   DesktopSettings,
@@ -238,8 +240,12 @@ export function App() {
   const [saveAsName, setSaveAsName] = useState('');
   const [saveAsError, setSaveAsError] = useState<string | null>(null);
 
-  // File menu (⋯) + Rename / Move / Trash modals
+  // File menu (⋯) + Create / Rename / Move / Trash modals
   const [menuOpen, setMenuOpen] = useState(false);
+  const [createModalState, setCreateModalState] = useState<{
+    initialMode: CreateItemMode;
+    contextDir: string | null;
+  } | null>(null);
   const [showRenameModal, setShowRenameModal] = useState(false);
   const [showMoveModal, setShowMoveModal] = useState(false);
   const [showTrashModal, setShowTrashModal] = useState(false);
@@ -358,6 +364,34 @@ export function App() {
   const tabsHydratedRef = useRef<boolean>(false);
   const lastPersistedTabsJsonRef = useRef<string>('');
   const openCompareForActiveRef = useRef<(() => Promise<void>) | null>(null);
+  const refreshIndexRef = useRef<(() => Promise<unknown>) | null>(null);
+  const modalSubmitLockRef = useRef<boolean>(false);
+  const hasBlockingModalRef = useRef<boolean>(false);
+  hasBlockingModalRef.current = Boolean(
+    createModalState ||
+      showRenameModal ||
+      showMoveModal ||
+      showTrashModal ||
+      showDesktopSettings ||
+      showReloginModal ||
+      pendingCloseGuard ||
+      lightboxImage ||
+      compareSession,
+  );
+  const openCreateModal = useCallback(
+    (opts?: { mode?: CreateItemMode; contextDir?: string | null }) => {
+      if (IS_DESKTOP_APP && !hasMainFolderRef.current) return;
+      if (hasBlockingModalRef.current) return;
+      setMenuOpen(false);
+      setModalError(null);
+      setCreateModalState({
+        initialMode: opts?.mode ?? 'file',
+        contextDir: opts?.contextDir ?? null,
+      });
+      void refreshIndexRef.current?.();
+    },
+    [],
+  );
   docRef.current = doc;
   isDirtyRef.current = isDirty;
   savingRef.current = saving;
@@ -620,6 +654,7 @@ export function App() {
       setIndexLoading(false);
     }
   }, [handleUnauthorized]);
+  refreshIndexRef.current = refreshIndex;
 
   const toggleDir = useCallback((dirPath: string) => {
     setExpandedDirs((prev) => {
@@ -1876,7 +1911,9 @@ export function App() {
 
     void listenDesktopMenuAction((action) => {
       if (!hasMainFolderRef.current) return;
-      if (action === 'new-tab') {
+      if (action === 'create-item') {
+        openCreateModal({ mode: 'file', contextDir: null });
+      } else if (action === 'new-tab') {
         void startQuickInbox();
       } else if (action === 'close-tab') {
         const activeId = tabsStateRef.current.activeTabId;
@@ -1898,6 +1935,7 @@ export function App() {
     };
   }, [
     handleDesktopAppCloseRequested,
+    openCreateModal,
     startQuickInbox,
     handleCloseDesktopTab,
     handleReopenClosedTab,
@@ -2686,6 +2724,11 @@ export function App() {
         }
         if (e.metaKey && !e.ctrlKey && !e.altKey) {
           const lower = e.key.toLowerCase();
+          if (!e.shiftKey && lower === 'n') {
+            e.preventDefault();
+            openCreateModal({ mode: 'file', contextDir: null });
+            return;
+          }
           if (!e.shiftKey && lower === 't') {
             e.preventDefault();
             void startQuickInbox();
@@ -2785,6 +2828,7 @@ export function App() {
     finePointer,
     toggleSidebar,
     refreshIndex,
+    openCreateModal,
     switchToDesktopTab,
     startQuickInbox,
     handleCloseDesktopTab,
@@ -3139,11 +3183,55 @@ export function App() {
 
   const handleCreateFolder = useCallback(
     async (dir: string, name: string) => {
-      await createFolder(dir, name);
+      const created = await createFolder(dir, name);
       await refreshIndex();
       if (dir) expandDir(dir);
+      return created.path;
     },
     [refreshIndex, expandDir],
+  );
+
+  const handleCreateItemSubmit = useCallback(
+    async (mode: CreateItemMode, targetDir: string, name: string) => {
+      if (modalSubmitLockRef.current) return;
+      modalSubmitLockRef.current = true;
+      setModalBusy(true);
+      setModalError(null);
+      try {
+        if (mode === 'file') {
+          await handleCreateFile(targetDir, name);
+        } else {
+          await handleCreateFolder(targetDir, name);
+        }
+        setCreateModalState(null);
+      } catch (err) {
+        if (!IS_DESKTOP_APP && err instanceof ApiError && err.status === 401) {
+          setCreateModalState(null);
+          setSessionExpired(true);
+          return;
+        }
+        setModalError(err instanceof Error ? err.message : 'Kunde inte skapa.');
+      } finally {
+        modalSubmitLockRef.current = false;
+        setModalBusy(false);
+      }
+    },
+    [handleCreateFile, handleCreateFolder],
+  );
+
+  const handleCreateSubfolder = useCallback(
+    async (parentDir: string, folderName: string): Promise<string> => {
+      try {
+        return await handleCreateFolder(parentDir, folderName);
+      } catch (err) {
+        if (!IS_DESKTOP_APP && err instanceof ApiError && err.status === 401) {
+          setSessionExpired(true);
+          throw new Error('Din session har gått ut — logga in igen.');
+        }
+        throw err;
+      }
+    },
+    [handleCreateFolder],
   );
 
   const handleRenameSubmit = async (newName: string) => {
@@ -3214,10 +3302,12 @@ export function App() {
   };
 
   const handleMoveSelect = async (targetDir: string) => {
+    if (modalSubmitLockRef.current) return;
     const targetPath =
       moveTargetPath ?? (docRef.current && !docRef.current.isDraft ? docRef.current.path : null);
     if (!targetPath) return;
 
+    modalSubmitLockRef.current = true;
     setModalBusy(true);
     setModalError(null);
     try {
@@ -3238,8 +3328,7 @@ export function App() {
       } else if (docRef.current && docRef.current.path === targetPath) {
         const savedOk = await ensureCurrentSaved();
         if (!savedOk) {
-          setShowMoveModal(false);
-          setMoveTargetPath(null);
+          setModalError('Lös sparningskonflikten i nuvarande fil först.');
           return;
         }
       }
@@ -3266,7 +3355,11 @@ export function App() {
       }
       setShowMoveModal(false);
       setMoveTargetPath(null);
-      showToast(targetDir ? `Flyttad till ${targetDir}` : 'Flyttad till Hem');
+      const rootToastLabel =
+        IS_DESKTOP_APP && mainFolderRef.current
+          ? getBaseName(mainFolderRef.current.replace(/[/\\]+$/, ''))
+          : 'Huvudmapp';
+      showToast(targetDir ? `Flyttad till ${targetDir}` : `Flyttad till ${rootToastLabel}`);
       void refreshIndex();
     } catch (err) {
       if (!IS_DESKTOP_APP && err instanceof ApiError && err.status === 401) {
@@ -3277,6 +3370,7 @@ export function App() {
       }
       setModalError(err instanceof Error ? err.message : 'Kunde inte flytta filen.');
     } finally {
+      modalSubmitLockRef.current = false;
       setModalBusy(false);
     }
   };
@@ -3804,8 +3898,7 @@ export function App() {
       onOpenFileInNewTab={
         IS_DESKTOP_APP ? (p, target) => void openFile(p, { target, mode: 'new-tab' }) : undefined
       }
-      onCreateFile={handleCreateFile}
-      onCreateFolder={handleCreateFolder}
+      onOpenCreate={openCreateModal}
       onRenameFile={
         viewport === 'desktop' && hasMainFolder
           ? (p) => {
@@ -3874,6 +3967,28 @@ export function App() {
     </div>
   ));
 
+  const rootFolderLabel = mainFolderName || 'Huvudmapp';
+
+  const createModalElement = createModalState && (
+    <CreateItemModal
+      initialMode={createModalState.initialMode}
+      contextDir={createModalState.contextDir}
+      zoomedDir={viewport === 'desktop' ? zoomedDir : null}
+      inboxDir={inboxDir}
+      dirs={dirs}
+      rootLabel={rootFolderLabel}
+      autoFocusName={finePointer}
+      busy={modalBusy}
+      error={modalError}
+      onSubmit={(mode, targetDir, name) => void handleCreateItemSubmit(mode, targetDir, name)}
+      onCreateSubfolder={handleCreateSubfolder}
+      onCancel={() => {
+        setCreateModalState(null);
+        setModalError(null);
+      }}
+    />
+  );
+
   if (viewport === 'mobile' && mobileScreen === 'start') {
     return (
       <>
@@ -3905,9 +4020,9 @@ export function App() {
           error={indexError}
           onBackToStart={() => setMobileScreen('start')}
           onOpenFile={(p) => void openFile(p)}
-          onCreateFile={handleCreateFile}
-          onCreateFolder={handleCreateFolder}
+          onOpenCreate={(contextDir) => openCreateModal({ mode: 'file', contextDir })}
         />
+        {createModalElement}
         {toastElement}
       </>
     );
@@ -4439,6 +4554,8 @@ export function App() {
         )}
       </main>
 
+      {createModalElement}
+
       {showRenameModal && (renameTargetPath || (doc && !doc.isDraft)) && (
         <RenameModal
           currentName={renameTargetPath ? getBaseName(renameTargetPath) : doc!.name}
@@ -4457,9 +4574,12 @@ export function App() {
           fileName={moveTargetPath ? getBaseName(moveTargetPath) : doc!.name}
           currentDir={getParentDir(moveTargetPath ?? doc!.path)}
           dirs={dirs}
+          rootLabel={rootFolderLabel}
+          autoFocusFilter={finePointer}
           busy={modalBusy}
           error={modalError}
           onSelect={(targetDir) => void handleMoveSelect(targetDir)}
+          onCreateSubfolder={handleCreateSubfolder}
           onCancel={() => {
             setShowMoveModal(false);
             setMoveTargetPath(null);

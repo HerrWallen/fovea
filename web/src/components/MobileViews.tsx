@@ -1,5 +1,5 @@
-import { FormEvent, useMemo, useState } from 'react';
-import { CloudSlash, FileText, Folder } from '@phosphor-icons/react';
+import { useMemo, useState } from 'react';
+import { CloudSlash, FileText, Folder, Plus } from '@phosphor-icons/react';
 import { getBaseName, getParentDir, matchesSearch } from '../lib/storage';
 
 interface MobileStartScreenProps {
@@ -88,8 +88,7 @@ interface MobileFileBrowserProps {
   error: string | null;
   onBackToStart: () => void;
   onOpenFile: (filePath: string) => void;
-  onCreateFile: (dir: string, name: string) => Promise<void>;
-  onCreateFolder: (dir: string, name: string) => Promise<void>;
+  onOpenCreate: (contextDir: string) => void;
 }
 
 export function MobileFileBrowser({
@@ -99,15 +98,10 @@ export function MobileFileBrowser({
   error,
   onBackToStart,
   onOpenFile,
-  onCreateFile,
-  onCreateFolder,
+  onOpenCreate,
 }: MobileFileBrowserProps) {
   const [currentDir, setCurrentDir] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
-  const [createKind, setCreateKind] = useState<'file' | 'folder' | null>(null);
-  const [createName, setCreateName] = useState('');
-  const [createError, setCreateError] = useState<string | null>(null);
-  const [creating, setCreating] = useState(false);
 
   const breadcrumbs = currentDir ? currentDir.split('/') : [];
 
@@ -135,32 +129,6 @@ export function MobileFileBrowser({
     return [...matchedDirs, ...matchedFiles];
   }, [dirs, files, searchQuery]);
 
-  const handleCreateSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!createKind) return;
-    const trimmed = createName.trim();
-    if (!trimmed) {
-      setCreateError(createKind === 'file' ? 'Ange ett filnamn.' : 'Ange ett mappnamn.');
-      return;
-    }
-
-    setCreating(true);
-    setCreateError(null);
-    try {
-      if (createKind === 'file') {
-        await onCreateFile(currentDir, trimmed);
-      } else {
-        await onCreateFolder(currentDir, trimmed);
-      }
-      setCreateKind(null);
-      setCreateName('');
-    } catch (err) {
-      setCreateError(err instanceof Error ? err.message : 'Kunde inte skapa.');
-    } finally {
-      setCreating(false);
-    }
-  };
-
   return (
     <div className="mobile-browser">
       <header className="mobile-browser-header">
@@ -171,24 +139,12 @@ export function MobileFileBrowser({
           <button
             type="button"
             className="btn"
-            onClick={() => {
-              setCreateKind((k) => (k === 'file' ? null : 'file'));
-              setCreateName('');
-              setCreateError(null);
-            }}
+            aria-label="Skapa ny fil eller mapp här"
+            title="Skapa ny fil eller mapp"
+            onClick={() => onOpenCreate(currentDir)}
           >
-            + Ny fil här
-          </button>
-          <button
-            type="button"
-            className="btn"
-            onClick={() => {
-              setCreateKind((k) => (k === 'folder' ? null : 'folder'));
-              setCreateName('');
-              setCreateError(null);
-            }}
-          >
-            + Ny mapp
+            <Plus size={16} weight="regular" />
+            <span>Skapa</span>
           </button>
         </div>
       </header>
@@ -210,7 +166,7 @@ export function MobileFileBrowser({
             className={`crumb-btn ${breadcrumbs.length === 0 ? 'current' : ''}`}
             onClick={() => setCurrentDir('')}
           >
-            Hem
+            Huvudmapp
           </button>
           {breadcrumbs.map((segment, index) => {
             const targetPath = breadcrumbs.slice(0, index + 1).join('/');
@@ -232,30 +188,6 @@ export function MobileFileBrowser({
             );
           })}
         </nav>
-      )}
-
-      {createKind && (
-        <form className="new-file-form" onSubmit={(e) => void handleCreateSubmit(e)}>
-          <div className="create-context">
-            {createKind === 'file' ? 'Ny fil' : 'Ny mapp'} i{' '}
-            <strong>{currentDir || 'Hem'}</strong>
-          </div>
-          <div className="new-file-row">
-            <input
-              type="text"
-              className="text-input"
-              placeholder={createKind === 'file' ? 'Filnamn…' : 'Mappnamn…'}
-              value={createName}
-              onChange={(e) => setCreateName(e.target.value)}
-              autoFocus
-              disabled={creating}
-            />
-            <button type="submit" className="btn btn-primary" disabled={creating}>
-              Skapa
-            </button>
-          </div>
-          {createError && <div className="error-inline">{createError}</div>}
-        </form>
       )}
 
       {error && <div className="error-inline">{error}</div>}

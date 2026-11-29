@@ -240,7 +240,11 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
 
   app.post<{ Body: { dir?: string; name?: string } }>('/api/folder', async (request, reply) => {
     const body = request.body ?? {};
-    const created = await fsService.createFolder(body.dir ?? '', body.name ?? '');
+    const created = await fsService.createFolder(
+      body.dir ?? '',
+      body.name ?? '',
+      normalizedInboxDir,
+    );
     return reply.status(201).send(created);
   });
 
@@ -347,7 +351,12 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     if (typeof body.content !== 'undefined' && typeof body.content !== 'string') {
       throw new HttpError(400, 'invalid_body', 'Fältet content måste vara en textsträng.');
     }
-    const created = await fsService.createFile(body.dir ?? '', body.name ?? '', body.content ?? '');
+    const created = await fsService.createFile(
+      body.dir ?? '',
+      body.name ?? '',
+      body.content ?? '',
+      normalizedInboxDir,
+    );
     return reply.status(201).send(created);
   });
 

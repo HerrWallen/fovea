@@ -215,7 +215,7 @@ pub fn apply_settings_update(
     }
 
     if let Some(raw_inbox) = input.inbox_dir {
-        let segs = validate_relative_dir_path(&raw_inbox, "Inkorgsmapp")?;
+        let segs = validate_relative_dir_path(&raw_inbox, "Inkorg")?;
         next.inbox_dir = Some(segs.join("/"));
     }
 

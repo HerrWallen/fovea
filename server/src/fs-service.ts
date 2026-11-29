@@ -579,14 +579,63 @@ export class FsService {
     };
   }
 
+  private async resolveOrAutoCreateParentDir(
+    dirSegments: string[],
+    autoCreateInboxDir = '',
+  ): Promise<string> {
+    try {
+      const { realPath } = await this.resolveExistingPath(dirSegments);
+      return realPath;
+    } catch (err) {
+      if (!(err instanceof HttpError) || err.statusCode !== 404 || !autoCreateInboxDir) {
+        throw err;
+      }
+      const inboxSegments = validateRelativeDirPath(autoCreateInboxDir, 'INBOX_DIR');
+      if (inboxSegments.length === 0 || dirSegments.join('/') !== inboxSegments.join('/')) {
+        throw err;
+      }
+      // Verify no existing ancestor is a symlink escaping root or a non-directory before mkdir
+      let curAbs = this.rootRealPath;
+      for (const seg of dirSegments) {
+        curAbs = path.join(curAbs, seg);
+        try {
+          const stat = await fs.lstat(curAbs);
+          if (stat.isSymbolicLink()) {
+            const real = await fs.realpath(curAbs);
+            if (!isWithinRoot(this.rootRealPath, real)) {
+              throw new HttpError(403, 'forbidden_path', 'INBOX_DIR pekar utanför rotmappen.');
+            }
+          } else if (!stat.isDirectory()) {
+            throw new HttpError(400, 'not_a_directory', 'Målmappen är inte en giltig mapp.');
+          }
+        } catch (prefixErr) {
+          if (prefixErr instanceof HttpError) throw prefixErr;
+          if ((prefixErr as NodeJS.ErrnoException).code === 'ENOENT') {
+            break;
+          }
+          throw prefixErr;
+        }
+      }
+
+      const targetDirAbs = path.join(this.rootRealPath, ...dirSegments);
+      await fs.mkdir(targetDirAbs, { recursive: true });
+      const targetDirReal = await fs.realpath(targetDirAbs);
+      if (!isWithinRoot(this.rootRealPath, targetDirReal)) {
+        throw new HttpError(403, 'forbidden_path', 'INBOX_DIR pekar utanför rotmappen.');
+      }
+      return targetDirReal;
+    }
+  }
+
   async createFile(
     rawDir = '',
     rawName = '',
     content = '',
+    autoCreateInboxDir = '',
   ): Promise<FileResponse> {
     const dirSegments = this.parseRelativePath(rawDir, true);
     const fileName = this.normalizeNewFileName(rawName);
-    const { realPath: parentRealPath } = await this.resolveExistingPath(dirSegments);
+    const parentRealPath = await this.resolveOrAutoCreateParentDir(dirSegments, autoCreateInboxDir);
 
     const parentStat = await fs.stat(parentRealPath);
     if (!parentStat.isDirectory()) {
@@ -769,7 +818,11 @@ export class FsService {
     return { dirs: visibleDirs, files, inboxDir, assetsDir: normalizedAssetsDir };
   }
 
-  async createFolder(rawParentDir = '', rawName = ''): Promise<FolderResponse> {
+  async createFolder(
+    rawParentDir = '',
+    rawName = '',
+    autoCreateInboxDir = '',
+  ): Promise<FolderResponse> {
     const parentSegments = this.parseRelativePath(rawParentDir, true);
     const trimmed = rawName.trim();
     if (!trimmed) {
@@ -787,7 +840,10 @@ export class FsService {
       throw new HttpError(400, 'invalid_folder_name', 'Mappnamnet får inte börja med punkt.');
     }
 
-    const { realPath: parentRealPath } = await this.resolveExistingPath(parentSegments);
+    const parentRealPath = await this.resolveOrAutoCreateParentDir(
+      parentSegments,
+      autoCreateInboxDir,
+    );
     const parentStat = await fs.stat(parentRealPath);
     if (!parentStat.isDirectory()) {
       throw new HttpError(400, 'not_a_directory', 'Överordnad sökväg är inte en mapp.');

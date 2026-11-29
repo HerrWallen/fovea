@@ -838,15 +838,94 @@ impl FsService {
         })
     }
 
+    fn resolve_or_auto_create_parent_dir(
+        &self,
+        dir_segments: &[String],
+        auto_create_inbox_dir: &str,
+    ) -> Result<PathBuf, ApiError> {
+        match self.resolve_existing_path(dir_segments) {
+            Ok(real) => Ok(real),
+            Err(err) if err.status == 404 && !auto_create_inbox_dir.trim().is_empty() => {
+                let inbox_segments = validate_relative_dir_path(auto_create_inbox_dir, "INBOX_DIR")?;
+                if inbox_segments.is_empty() || dir_segments != inbox_segments.as_slice() {
+                    return Err(err);
+                }
+                let mut cur_abs = self.root_real_path.clone();
+                for seg in dir_segments {
+                    cur_abs.push(seg);
+                    match fs::symlink_metadata(&cur_abs) {
+                        Ok(meta) => {
+                            if meta.file_type().is_symlink() {
+                                let real = fs::canonicalize(&cur_abs).map_err(|_| {
+                                    ApiError::new(
+                                        403,
+                                        "forbidden_path",
+                                        "INBOX_DIR pekar utanför rotmappen.",
+                                    )
+                                })?;
+                                if !is_within_root(&self.root_real_path, &real) {
+                                    return Err(ApiError::new(
+                                        403,
+                                        "forbidden_path",
+                                        "INBOX_DIR pekar utanför rotmappen.",
+                                    ));
+                                }
+                            } else if !meta.is_dir() {
+                                return Err(ApiError::new(
+                                    400,
+                                    "not_a_directory",
+                                    "Målmappen är inte en giltig mapp.",
+                                ));
+                            }
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                        Err(e) => {
+                            return Err(ApiError::internal(format!(
+                                "Kunde inte läsa målmappen: {e}"
+                            )));
+                        }
+                    }
+                }
+                let target_dir_abs = join_segments(&self.root_real_path, dir_segments);
+                fs::create_dir_all(&target_dir_abs).map_err(|e| {
+                    ApiError::internal(format!("Kunde inte skapa inkorgsmappen: {e}"))
+                })?;
+                let target_dir_real = fs::canonicalize(&target_dir_abs).map_err(|e| {
+                    ApiError::internal(format!("Kunde inte hitta inkorgsmappen: {e}"))
+                })?;
+                if !is_within_root(&self.root_real_path, &target_dir_real) {
+                    return Err(ApiError::new(
+                        403,
+                        "forbidden_path",
+                        "INBOX_DIR pekar utanför rotmappen.",
+                    ));
+                }
+                Ok(target_dir_real)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
     pub fn create_file(
         &self,
         raw_dir: &str,
         raw_name: &str,
         content: &str,
     ) -> Result<FileResponse, ApiError> {
+        self.create_file_with_inbox(raw_dir, raw_name, content, "")
+    }
+
+    pub fn create_file_with_inbox(
+        &self,
+        raw_dir: &str,
+        raw_name: &str,
+        content: &str,
+        auto_create_inbox_dir: &str,
+    ) -> Result<FileResponse, ApiError> {
         let dir_segments = self.parse_relative_path(raw_dir, true)?;
         let file_name = self.normalize_new_file_name(raw_name)?;
-        let parent_real = self.resolve_existing_path(&dir_segments)?;
+        let parent_real =
+            self.resolve_or_auto_create_parent_dir(&dir_segments, auto_create_inbox_dir)?;
 
         let parent_meta = fs::metadata(&parent_real)
             .map_err(|e| ApiError::internal(format!("Kunde inte läsa målmappen: {e}")))?;
@@ -1077,6 +1156,15 @@ impl FsService {
     }
 
     pub fn create_folder(&self, raw_parent_dir: &str, raw_name: &str) -> Result<FolderResponse, ApiError> {
+        self.create_folder_with_inbox(raw_parent_dir, raw_name, "")
+    }
+
+    pub fn create_folder_with_inbox(
+        &self,
+        raw_parent_dir: &str,
+        raw_name: &str,
+        auto_create_inbox_dir: &str,
+    ) -> Result<FolderResponse, ApiError> {
         let parent_segments = self.parse_relative_path(raw_parent_dir, true)?;
         let trimmed = raw_name.trim();
         if trimmed.is_empty() {
@@ -1105,7 +1193,8 @@ impl FsService {
             ));
         }
 
-        let parent_real = self.resolve_existing_path(&parent_segments)?;
+        let parent_real =
+            self.resolve_or_auto_create_parent_dir(&parent_segments, auto_create_inbox_dir)?;
         let parent_meta = fs::metadata(&parent_real)
             .map_err(|e| ApiError::internal(format!("Kunde inte läsa mappen: {e}")))?;
         if !parent_meta.is_dir() {
@@ -2372,5 +2461,50 @@ mod tests {
             let idx = svc.list_index("", "attachments").unwrap();
             assert!(idx.files.is_empty());
         }
+    }
+
+    #[test]
+    fn auto_creates_missing_configured_inbox_only_on_exact_match() {
+        let (_tmp, svc) = make_service();
+
+        // Missing non-inbox dir must still return 404
+        assert_eq!(
+            svc.create_file_with_inbox("borttagen", "test", "", "Anteckningar/Inbox")
+                .unwrap_err()
+                .status,
+            404
+        );
+        assert_eq!(
+            svc.create_file_with_inbox("Anteckningar/Inbox/extra", "test", "", "Anteckningar/Inbox")
+                .unwrap_err()
+                .status,
+            404
+        );
+        assert_eq!(
+            svc.create_folder_with_inbox("finns-inte", "sub", "Anteckningar/Inbox")
+                .unwrap_err()
+                .status,
+            404
+        );
+
+        // Exact match on missing configured inboxDir creates folder + file
+        let file = svc
+            .create_file_with_inbox("Anteckningar/Inbox", "utkast", "", "Anteckningar/Inbox")
+            .unwrap();
+        assert_eq!(file.path, "Anteckningar/Inbox/utkast.md");
+
+        // Exact match on fresh nested inbox works for create_folder_with_inbox too
+        let folder = svc
+            .create_folder_with_inbox("ny-inkorg", "sub", "ny-inkorg")
+            .unwrap();
+        assert_eq!(folder.path, "ny-inkorg/sub");
+
+        // Empty inboxDir never auto-creates
+        assert_eq!(
+            svc.create_file_with_inbox("saknas", "a", "", "")
+                .unwrap_err()
+                .status,
+            404
+        );
     }
 }
