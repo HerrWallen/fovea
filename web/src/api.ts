@@ -227,15 +227,27 @@ export function restoreTrashFile(trashPath: string): Promise<TrashRestoreRespons
   });
 }
 
+export interface SearchContentOptions {
+  maxSnippets?: number;
+  contextChars?: number;
+}
+
 export function searchContent(
   query: string,
   dir?: string,
   signal?: AbortSignal,
+  options?: SearchContentOptions,
 ): Promise<ContentSearchResponse> {
   const params = new URLSearchParams();
   params.set('q', query);
   if (dir) {
     params.set('dir', dir);
+  }
+  if (typeof options?.maxSnippets === 'number') {
+    params.set('maxSnippets', String(options.maxSnippets));
+  }
+  if (typeof options?.contextChars === 'number') {
+    params.set('contextChars', String(options.contextChars));
   }
   return requestJson<ContentSearchResponse>(`/api/search?${params.toString()}`, {
     signal,

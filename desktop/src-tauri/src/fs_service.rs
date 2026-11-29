@@ -12,7 +12,26 @@ use unicode_normalization::UnicodeNormalization;
 const TRASH_DIR_NAME: &str = ".trash";
 const MAX_SEARCH_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_SEARCH_FILE_HITS: usize = 50;
+const DEFAULT_SEARCH_MAX_SNIPPETS: usize = 2;
+const MIN_SEARCH_MAX_SNIPPETS: usize = 1;
+const MAX_SEARCH_MAX_SNIPPETS: usize = 10;
+const DEFAULT_SEARCH_CONTEXT_CHARS: usize = 100;
+const MIN_SEARCH_CONTEXT_CHARS: usize = 40;
+const MAX_SEARCH_CONTEXT_CHARS: usize = 300;
 pub const MAX_UPLOAD_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SearchContentOptions {
+    pub max_snippets: Option<i64>,
+    pub context_chars: Option<i64>,
+}
+
+fn clamp_search_usize(raw: Option<i64>, fallback: usize, min: usize, max: usize) -> usize {
+    match raw {
+        Some(v) => v.clamp(min as i64, max as i64) as usize,
+        None => fallback,
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct ApiError {
@@ -1922,10 +1941,11 @@ impl FsService {
         line_text: &str,
         match_char_idx: usize,
         match_char_len: usize,
+        context_chars: usize,
     ) -> (String, usize, usize) {
         let chars: Vec<char> = line_text.chars().collect();
-        let max_len = 96usize;
-        let context_before = 32usize;
+        let max_len = context_chars;
+        let context_before = max_len / 3;
 
         let mut win_start = match_char_idx.saturating_sub(context_before);
         if win_start == 0 {
@@ -1948,7 +1968,7 @@ impl FsService {
             .iter()
             .map(|c| c.len_utf16())
             .sum();
-        let match_end = (match_char_idx + match_char_len).min(chars.len());
+        let match_end = (match_char_idx + match_char_len).min(win_end);
         let match_utf16: usize = chars[match_char_idx..match_end]
             .iter()
             .map(|c| c.len_utf16())
@@ -1966,6 +1986,15 @@ impl FsService {
         raw_query: &str,
         raw_dir: &str,
     ) -> Result<ContentSearchResponse, ApiError> {
+        self.search_content_with_options(raw_query, raw_dir, SearchContentOptions::default())
+    }
+
+    pub fn search_content_with_options(
+        &self,
+        raw_query: &str,
+        raw_dir: &str,
+        options: SearchContentOptions,
+    ) -> Result<ContentSearchResponse, ApiError> {
         let query = raw_query.trim().to_string();
         if query.chars().count() < 2 {
             return Ok(ContentSearchResponse {
@@ -1974,6 +2003,19 @@ impl FsService {
                 truncated: false,
             });
         }
+
+        let max_snippets = clamp_search_usize(
+            options.max_snippets,
+            DEFAULT_SEARCH_MAX_SNIPPETS,
+            MIN_SEARCH_MAX_SNIPPETS,
+            MAX_SEARCH_MAX_SNIPPETS,
+        );
+        let context_chars = clamp_search_usize(
+            options.context_chars,
+            DEFAULT_SEARCH_CONTEXT_CHARS,
+            MIN_SEARCH_CONTEXT_CHARS,
+            MAX_SEARCH_CONTEXT_CHARS,
+        );
 
         let dir_segments = self.parse_relative_path(raw_dir, true)?;
         let start_real_dir = self.resolve_existing_path(&dir_segments)?;
@@ -2015,14 +2057,18 @@ impl FsService {
                 if let Some(match_char_idx) = find_case_insensitive_char_idx(line_text, &lower_query)
                 {
                     total_matches += 1;
-                    if snippets.len() < 2 {
+                    if snippets.len() < max_snippets {
                         let col_utf16: usize = line_text
                             .chars()
                             .take(match_char_idx)
                             .map(|c| c.len_utf16())
                             .sum();
-                        let (snip_text, match_start, match_length) =
-                            Self::build_search_snippet(line_text, match_char_idx, query_char_len);
+                        let (snip_text, match_start, match_length) = Self::build_search_snippet(
+                            line_text,
+                            match_char_idx,
+                            query_char_len,
+                            context_chars,
+                        );
                         snippets.push(SearchSnippet {
                             line: line_idx + 1,
                             column: col_utf16 + 1,
@@ -2371,6 +2417,69 @@ mod tests {
         // Less than 2 chars returns empty
         let short = svc.search_content("k", "").unwrap();
         assert!(short.hits.is_empty());
+    }
+
+    #[test]
+    fn search_content_options_clamping_and_same_line_counts() {
+        let (_tmp, svc) = make_service();
+        let long_line = format!(
+            "{} salvia och salvia igen {}",
+            "A".repeat(90),
+            "B".repeat(120)
+        );
+        let content = format!(
+            "{long_line}\nRad 2 salvia\nRad 3 salvia\nRad 4 salvia\nRad 5 salvia\nRad 6 salvia\n"
+        );
+        svc.create_file("", "lang.md", &content).unwrap();
+
+        // Standard: 2 snippets, ~100 chars, total_matches = 6 lines (not 7 occurrences)
+        let def = svc.search_content("salvia", "").unwrap();
+        assert_eq!(def.hits.len(), 1);
+        assert_eq!(def.hits[0].total_matches, 6);
+        assert_eq!(def.hits[0].snippets.len(), 2);
+        assert!(def.hits[0].snippets[0].text.chars().count() <= 102);
+
+        // Storsök options: 4 snippets, 180 chars
+        let big = svc
+            .search_content_with_options(
+                "salvia",
+                "",
+                SearchContentOptions {
+                    max_snippets: Some(4),
+                    context_chars: Some(180),
+                },
+            )
+            .unwrap();
+        assert_eq!(big.hits[0].total_matches, 6);
+        assert_eq!(big.hits[0].snippets.len(), 4);
+        assert!(big.hits[0].snippets[0].text.chars().count() > 140);
+        assert!(big.hits[0].snippets[0].text.chars().count() <= 182);
+
+        // Clamping low & high bounds
+        let low = svc
+            .search_content_with_options(
+                "salvia",
+                "",
+                SearchContentOptions {
+                    max_snippets: Some(-5),
+                    context_chars: Some(5),
+                },
+            )
+            .unwrap();
+        assert_eq!(low.hits[0].snippets.len(), 1);
+        assert!(low.hits[0].snippets[0].text.chars().count() <= 42);
+
+        let high = svc
+            .search_content_with_options(
+                "salvia",
+                "",
+                SearchContentOptions {
+                    max_snippets: Some(999),
+                    context_chars: Some(9999),
+                },
+            )
+            .unwrap();
+        assert_eq!(high.hits[0].snippets.len(), 6);
     }
 
     #[test]

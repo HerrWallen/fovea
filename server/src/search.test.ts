@@ -157,6 +157,86 @@ describe('Innehållssökning API (GET /api/search)', () => {
     expect(body.hits).toHaveLength(50);
     expect(body.truncated).toBe(true);
   });
+
+  it('stöder maxSnippets och contextChars, klampning av ogiltiga värden och korrekt totalMatches vid flera träffar på samma rad', async () => {
+    const longPrefix = 'A'.repeat(90);
+    const longSuffix = 'B'.repeat(120);
+    const lines = [
+      `${longPrefix} salvia och salvia igen ${longSuffix}`,
+      'Rad 2 med salvia här',
+      'Rad 3 med salvia igen',
+      'Rad 4 med salvia nummer fyra',
+      'Rad 5 med salvia nummer fem',
+      'Rad 6 med salvia nummer sex',
+    ];
+    await fs.writeFile(path.join(dataDir, 'lang.md'), `${lines.join('\n')}\n`);
+
+    // Standard: 2 snippets, ~100 tecken kontext, totalMatches räknar unika träffrader (6, inte 7)
+    const defRes = await app.inject({
+      method: 'GET',
+      url: '/api/search?q=salvia',
+      cookies,
+    });
+    expect(defRes.statusCode).toBe(200);
+    const defHit = defRes.json().hits[0];
+    expect(defHit.totalMatches).toBe(6);
+    expect(defHit.snippets).toHaveLength(2);
+    expect(defHit.snippets[0].text.length).toBeLessThanOrEqual(102);
+
+    // Storsök-parametrar: maxSnippets=4 och contextChars=180
+    const bigRes = await app.inject({
+      method: 'GET',
+      url: '/api/search?q=salvia&maxSnippets=4&contextChars=180',
+      cookies,
+    });
+    expect(bigRes.statusCode).toBe(200);
+    const bigHit = bigRes.json().hits[0];
+    expect(bigHit.totalMatches).toBe(6);
+    expect(bigHit.snippets).toHaveLength(4);
+    expect(bigHit.totalMatches - bigHit.snippets.length).toBe(2);
+    expect(bigHit.snippets[0].text.length).toBeGreaterThan(140);
+    expect(bigHit.snippets[0].text.length).toBeLessThanOrEqual(182);
+    const highlighted = bigHit.snippets[0].text.slice(
+      bigHit.snippets[0].matchStart,
+      bigHit.snippets[0].matchStart + bigHit.snippets[0].matchLength,
+    );
+    expect(highlighted).toBe('salvia');
+
+    // Ogiltiga och extrema värden klampas säkert
+    const clampLow = await app.inject({
+      method: 'GET',
+      url: '/api/search?q=salvia&maxSnippets=0&contextChars=10',
+      cookies,
+    });
+    expect(clampLow.statusCode).toBe(200);
+    expect(clampLow.json().hits[0].snippets).toHaveLength(1);
+    expect(clampLow.json().hits[0].snippets[0].text.length).toBeLessThanOrEqual(42);
+
+    const clampHigh = await app.inject({
+      method: 'GET',
+      url: '/api/search?q=salvia&maxSnippets=999&contextChars=9999',
+      cookies,
+    });
+    expect(clampHigh.statusCode).toBe(200);
+    expect(clampHigh.json().hits[0].snippets).toHaveLength(6); // <= 10 och filen har 6 träffrader
+
+    const invalidParams = await app.inject({
+      method: 'GET',
+      url: '/api/search?q=salvia&maxSnippets=abc&contextChars=NaN',
+      cookies,
+    });
+    expect(invalidParams.statusCode).toBe(200);
+    expect(invalidParams.json().hits[0].snippets).toHaveLength(2);
+
+    // Hex/binära strängar avvisas likadant som i Rust-backend och faller tillbaka på standard
+    const hexParams = await app.inject({
+      method: 'GET',
+      url: '/api/search?q=salvia&maxSnippets=0x4&contextChars=0b11111111',
+      cookies,
+    });
+    expect(hexParams.statusCode).toBe(200);
+    expect(hexParams.json().hits[0].snippets).toHaveLength(2);
+  });
 });
 
 describe('Dokumentsök & Ersätt (docSearch.ts)', () => {

@@ -342,6 +342,26 @@ async fn index_handler(State(state): State<AppState>) -> ApiResult<impl IntoResp
 struct SearchQuery {
     q: Option<String>,
     dir: Option<String>,
+    #[serde(rename = "maxSnippets")]
+    max_snippets: Option<String>,
+    #[serde(rename = "contextChars")]
+    context_chars: Option<String>,
+}
+
+fn parse_optional_search_int(raw: Option<String>) -> Option<i64> {
+    let text = raw?;
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(int_val) = trimmed.parse::<i64>() {
+        return Some(int_val);
+    }
+    trimmed
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite())
+        .map(|v| v.trunc() as i64)
 }
 
 async fn search_handler(
@@ -351,8 +371,12 @@ async fn search_handler(
     let (svc, _, _) = to_api_result(state.get_service_and_dirs())?;
     let q = query.q.unwrap_or_default();
     let dir = query.dir.unwrap_or_default();
+    let options = crate::fs_service::SearchContentOptions {
+        max_snippets: parse_optional_search_int(query.max_snippets),
+        context_chars: parse_optional_search_int(query.context_chars),
+    };
     let res = to_api_result(
-        tokio::task::spawn_blocking(move || svc.search_content(&q, &dir))
+        tokio::task::spawn_blocking(move || svc.search_content_with_options(&q, &dir, options))
             .await
             .map_err(|e| ApiError::internal(format!("Sökfel: {e}")))
             .and_then(|r| r),

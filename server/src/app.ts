@@ -230,8 +230,20 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     return fsService.listIndex(normalizedInboxDir, normalizedAssetsDir);
   });
 
-  app.get<{ Querystring: { q?: string; dir?: string } }>('/api/search', async (request) => {
-    return fsService.searchContent(request.query.q ?? '', request.query.dir ?? '');
+  app.get<{
+    Querystring: { q?: string; dir?: string; maxSnippets?: string; contextChars?: string };
+  }>('/api/search', async (request) => {
+    const parseOptInt = (raw?: string): number | undefined => {
+      if (typeof raw !== 'string') return undefined;
+      const trimmed = raw.trim();
+      if (!/^-?\d+(\.\d+)?$/.test(trimmed)) return undefined;
+      const parsed = Number(trimmed);
+      return Number.isFinite(parsed) ? parsed : undefined;
+    };
+    return fsService.searchContent(request.query.q ?? '', request.query.dir ?? '', {
+      maxSnippets: parseOptInt(request.query.maxSnippets),
+      contextChars: parseOptInt(request.query.contextChars),
+    });
   });
 
   app.get<{ Querystring: { path?: string } }>('/api/tree', async (request) => {

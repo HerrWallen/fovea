@@ -121,7 +121,31 @@ const TRASH_DIR_NAME = '.trash';
 const MAX_SEARCH_FILE_BYTES = 2 * 1024 * 1024;
 const MAX_SEARCH_FILE_HITS = 50;
 const SEARCH_CONCURRENCY = 12;
+const DEFAULT_SEARCH_MAX_SNIPPETS = 2;
+const MIN_SEARCH_MAX_SNIPPETS = 1;
+const MAX_SEARCH_MAX_SNIPPETS = 10;
+const DEFAULT_SEARCH_CONTEXT_CHARS = 100;
+const MIN_SEARCH_CONTEXT_CHARS = 40;
+const MAX_SEARCH_CONTEXT_CHARS = 300;
 const MAX_UPLOAD_IMAGE_BYTES = 10 * 1024 * 1024;
+
+export interface SearchContentOptions {
+  maxSnippets?: number;
+  contextChars?: number;
+}
+
+function clampSearchInt(
+  value: number | undefined,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
+  if (value === undefined || !Number.isFinite(value)) {
+    return fallback;
+  }
+  const truncated = Math.trunc(value);
+  return Math.max(min, Math.min(max, truncated));
+}
 const GENERIC_IMAGE_STEM_RE = /^(?:|blob|image|paste|pasted[-_ ]?image|screenshot)$/i;
 
 function formatAssetTimestamp(date: Date): string {
@@ -1440,9 +1464,10 @@ export class FsService {
     lineText: string,
     matchIndex: number,
     matchLength: number,
+    contextChars = DEFAULT_SEARCH_CONTEXT_CHARS,
   ): Omit<SearchSnippet, 'line' | 'column'> {
-    const maxLen = 96;
-    const contextBefore = 32;
+    const maxLen = contextChars;
+    const contextBefore = Math.floor(maxLen / 3);
 
     let winStart = Math.max(0, matchIndex - contextBefore);
     if (winStart === 0) {
@@ -1450,7 +1475,7 @@ export class FsService {
         winStart += 1;
       }
     }
-    let winEnd = Math.min(lineText.length, winStart + maxLen);
+    const winEnd = Math.min(lineText.length, winStart + maxLen);
     if (winEnd - winStart < maxLen && winStart > 0) {
       winStart = Math.max(0, winEnd - maxLen);
     }
@@ -1458,11 +1483,12 @@ export class FsService {
     const prefix = winStart > 0 ? '…' : '';
     const suffix = winEnd < lineText.length ? '…' : '';
     const slice = lineText.slice(winStart, winEnd);
+    const clampedMatchLen = Math.min(matchLength, Math.max(0, winEnd - matchIndex));
 
     return {
       text: `${prefix}${slice}${suffix}`,
       matchStart: prefix.length + (matchIndex - winStart),
-      matchLength,
+      matchLength: clampedMatchLen,
     };
   }
 
@@ -1470,11 +1496,28 @@ export class FsService {
    * Index-free case-insensitive content search across visible .md files.
    * Skips hidden entries ("."), symlinks outside rootRealPath, non-.md files, and files > 2 MiB.
    */
-  async searchContent(rawQuery: string, rawDir = ''): Promise<ContentSearchResponse> {
+  async searchContent(
+    rawQuery: string,
+    rawDir = '',
+    options: SearchContentOptions = {},
+  ): Promise<ContentSearchResponse> {
     const query = rawQuery.trim();
     if (query.length < 2) {
       return { query, hits: [], truncated: false };
     }
+
+    const maxSnippets = clampSearchInt(
+      options.maxSnippets,
+      DEFAULT_SEARCH_MAX_SNIPPETS,
+      MIN_SEARCH_MAX_SNIPPETS,
+      MAX_SEARCH_MAX_SNIPPETS,
+    );
+    const contextChars = clampSearchInt(
+      options.contextChars,
+      DEFAULT_SEARCH_CONTEXT_CHARS,
+      MIN_SEARCH_CONTEXT_CHARS,
+      MAX_SEARCH_CONTEXT_CHARS,
+    );
 
     const dirSegments = this.parseRelativePath(rawDir, true);
     const { realPath: startRealDir } = await this.resolveExistingPath(dirSegments);
@@ -1567,8 +1610,8 @@ export class FsService {
         if (idx === -1) continue;
 
         totalMatches += 1;
-        if (snippets.length < 2) {
-          const snip = this.buildSearchSnippet(lineText, idx, query.length);
+        if (snippets.length < maxSnippets) {
+          const snip = this.buildSearchSnippet(lineText, idx, query.length, contextChars);
           snippets.push({
             line: i + 1,
             column: idx + 1,

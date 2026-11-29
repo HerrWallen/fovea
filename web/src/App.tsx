@@ -20,6 +20,7 @@ import {
   trashFile,
   uploadAsset,
 } from './api';
+import { BigSearchModal, type BigSearchOpenResult } from './components/BigSearchModal';
 import { DesktopSettingsModal } from './components/DesktopSettingsModal';
 import { DesktopSidebar } from './components/DesktopSidebar';
 import { DesktopTabBar } from './components/DesktopTabBar';
@@ -42,6 +43,13 @@ import { StatusBar } from './components/StatusBar';
 import { TrashModal } from './components/TrashModal';
 import { AutosaveController } from './lib/autosave';
 import { triggerBackgroundSave } from './lib/background-save';
+import {
+  type BigSearchOpenSource,
+  type BigSearchScopeMode,
+  type BigSearchSessionMemory,
+  resolveBigSearchOpenState,
+  shouldExitZoomForFolder,
+} from './lib/big-search';
 import type { CreateItemMode } from './lib/folder-picker';
 import {
   confirmDesktopClose,
@@ -105,6 +113,7 @@ import {
 } from './lib/save-queue';
 import {
   buildFileTree,
+  buildFileUrl,
   clearLastOpenFile,
   clearZoomedDir,
   getBaseName,
@@ -222,7 +231,9 @@ export function App() {
   const [indexError, setIndexError] = useState<string | null>(null);
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(loadExpandedDirs);
   const [zoomedDir, setZoomedDir] = useState<string | null>(loadZoomedDir);
-  const [recentFiles, setRecentFiles] = useState<string[]>(loadRecentFiles);
+  const [recentFiles, setRecentFiles] = useState<string[]>(() =>
+    IS_DESKTOP_APP ? [] : loadRecentFiles(),
+  );
   const [editorDragActive, setEditorDragActive] = useState(false);
 
   // Open document & editor state
@@ -282,6 +293,13 @@ export function App() {
   const [docSearchFocusTrigger, setDocSearchFocusTrigger] = useState(0);
   const [pendingJump, setPendingJump] = useState<PendingJumpTarget | null>(null);
   const [lightboxImage, setLightboxImage] = useState<{ src: string; alt: string } | null>(null);
+  const [bigSearchState, setBigSearchState] = useState<{
+    openId: number;
+    initialQuery: string;
+    initialSelectAll: boolean;
+    initialScopeMode: BigSearchScopeMode;
+  } | null>(null);
+  const [bigSearchFocusTrigger, setBigSearchFocusTrigger] = useState(0);
 
   // Subtle notice (with optional action button such as Undo)
   const [toast, setToast] = useState<{
@@ -352,12 +370,18 @@ export function App() {
   const docRef = useRef<OpenDocument | null>(doc);
   const isDirtyRef = useRef<boolean>(isDirty);
   const savingRef = useRef<boolean>(saving);
+  const dirsRef = useRef<string[]>(dirs);
   const filesRef = useRef<string[]>(files);
+  const viewportRef = useRef<ViewportMode>(viewport);
+  const zoomedDirRef = useRef<string | null>(zoomedDir);
   const compareSessionRef = useRef<CompareSession | null>(compareSession);
   const saveQueueRef = useRef<SaveQueueItem[]>(saveQueue);
   const docSearchOpenRef = useRef<boolean>(docSearchOpen);
   const docSearchQueryRef = useRef<string>(docSearchQuery);
   const lightboxImageRef = useRef<{ src: string; alt: string } | null>(lightboxImage);
+  const bigSearchOpenRef = useRef<boolean>(Boolean(bigSearchState));
+  const bigSearchMemoryRef = useRef<BigSearchSessionMemory | null>(null);
+  const bigSearchReturnFocusRef = useRef<HTMLElement | null>(null);
   const hasMainFolderRef = useRef<boolean>(hasMainFolder);
   const tabsStateRef = useRef<TabsState>(tabsState);
   const mainFolderRef = useRef<string | null>(desktopSettings?.mainFolder ?? null);
@@ -376,7 +400,8 @@ export function App() {
       showReloginModal ||
       pendingCloseGuard ||
       lightboxImage ||
-      compareSession,
+      compareSession ||
+      bigSearchState,
   );
   const openCreateModal = useCallback(
     (opts?: { mode?: CreateItemMode; contextDir?: string | null }) => {
@@ -392,15 +417,96 @@ export function App() {
     },
     [],
   );
+  const openBigSearch = useCallback(
+    (source: BigSearchOpenSource, opts?: { bridgeQuery?: string }) => {
+      if (viewportRef.current !== 'desktop') return;
+      if (IS_DESKTOP_APP && !hasMainFolderRef.current) return;
+      if (bigSearchOpenRef.current) {
+        setBigSearchFocusTrigger((n) => n + 1);
+        return;
+      }
+      if (hasBlockingModalRef.current) return;
+
+      const editorSelection =
+        source === 'shortcut'
+          ? editorHandleRef.current?.getSelectedSingleLineText() ?? null
+          : null;
+      bigSearchReturnFocusRef.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      const resolved = resolveBigSearchOpenState({
+        source,
+        bridgeQuery: opts?.bridgeQuery,
+        editorSelection,
+        memory: bigSearchMemoryRef.current,
+        zoomedDir: zoomedDirRef.current,
+        dirs: dirsRef.current,
+      });
+      setMenuOpen(false);
+      setBigSearchState({
+        openId: Date.now() + Math.random(),
+        initialQuery: resolved.query,
+        initialSelectAll: resolved.selectAll,
+        initialScopeMode: resolved.scopeMode,
+      });
+      void refreshIndexRef.current?.();
+    },
+    [],
+  );
+  const closeBigSearch = useCallback((reason: 'dismiss' | 'opened' = 'dismiss') => {
+    setBigSearchState(null);
+    const returnEl = bigSearchReturnFocusRef.current;
+    bigSearchReturnFocusRef.current = null;
+    if (reason === 'dismiss' && returnEl && returnEl.isConnected) {
+      requestAnimationFrame(() => {
+        if (returnEl.isConnected) {
+          returnEl.focus();
+        }
+      });
+    }
+  }, []);
+  const handleBigSearchSessionChange = useCallback(
+    (query: string, scopeMode: BigSearchScopeMode) => {
+      bigSearchMemoryRef.current = {
+        query,
+        zoomedDir: zoomedDirRef.current,
+        scopeMode,
+      };
+    },
+    [],
+  );
+  const pushScopedRecentFile = useCallback((filePath: string) => {
+    if (IS_DESKTOP_APP && !mainFolderRef.current) return;
+    const scope = IS_DESKTOP_APP ? mainFolderRef.current : null;
+    setRecentFiles((prev) => pushRecentFile(prev, filePath, scope));
+  }, []);
+  const replaceScopedRecentFile = useCallback((oldPath: string, newPath: string) => {
+    if (IS_DESKTOP_APP && !mainFolderRef.current) return;
+    const scope = IS_DESKTOP_APP ? mainFolderRef.current : null;
+    setRecentFiles((prev) => replaceRecentFile(prev, oldPath, newPath, scope));
+  }, []);
+  const removeScopedRecentFile = useCallback((filePath: string) => {
+    if (IS_DESKTOP_APP && !mainFolderRef.current) return;
+    const scope = IS_DESKTOP_APP ? mainFolderRef.current : null;
+    setRecentFiles((prev) => saveRecentFiles(prev.filter((p) => p !== filePath), scope));
+  }, []);
+  const pruneScopedRecentFiles = useCallback((fileSet: Set<string>) => {
+    if (IS_DESKTOP_APP && !mainFolderRef.current) return;
+    const scope = IS_DESKTOP_APP ? mainFolderRef.current : null;
+    setRecentFiles((prev) => pruneRecentFiles(prev, fileSet, scope));
+  }, []);
   docRef.current = doc;
   isDirtyRef.current = isDirty;
   savingRef.current = saving;
+  dirsRef.current = dirs;
   filesRef.current = files;
+  viewportRef.current = viewport;
+  zoomedDirRef.current = zoomedDir;
   compareSessionRef.current = compareSession;
   saveQueueRef.current = saveQueue;
   docSearchOpenRef.current = docSearchOpen;
   docSearchQueryRef.current = docSearchQuery;
   lightboxImageRef.current = lightboxImage;
+  bigSearchOpenRef.current = Boolean(bigSearchState);
   hasMainFolderRef.current = hasMainFolder;
   mainFolderRef.current = desktopSettings?.mainFolder ?? null;
 
@@ -489,10 +595,13 @@ export function App() {
     if (viewport !== 'desktop' && compareSession) {
       setCompareSession(null);
     }
+    if (viewport !== 'desktop' && bigSearchState) {
+      setBigSearchState(null);
+    }
     if ((viewport !== 'desktop' || !finePointer) && docSearchOpen) {
       setDocSearchOpen(false);
     }
-  }, [viewport, finePointer, compareSession, docSearchOpen]);
+  }, [viewport, finePointer, compareSession, bigSearchState, docSearchOpen]);
 
   useEffect(() => {
     setDocSearchOpen(false);
@@ -509,7 +618,9 @@ export function App() {
     }
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (lightboxImageRef.current || docSearchOpenRef.current) return;
+        if (lightboxImageRef.current || docSearchOpenRef.current || bigSearchOpenRef.current) {
+          return;
+        }
         e.preventDefault();
         setFocusMode(false);
       }
@@ -591,6 +702,9 @@ export function App() {
       setSessionExpired(true);
       return;
     }
+    bigSearchMemoryRef.current = null;
+    bigSearchReturnFocusRef.current = null;
+    setBigSearchState(null);
     if (window.location.pathname !== '/login') {
       window.history.replaceState(null, '', '/login');
     }
@@ -605,6 +719,9 @@ export function App() {
   }, [handleUnauthorized]);
 
   const handleZoomDir = useCallback((nextDir: string | null) => {
+    if (nextDir !== zoomedDirRef.current) {
+      bigSearchMemoryRef.current = null;
+    }
     setZoomedDir(nextDir);
     saveZoomedDir(nextDir);
   }, []);
@@ -617,9 +734,13 @@ export function App() {
       setIndexLoading(false);
       return null;
     }
+    const folderAtStart = mainFolderRef.current;
     setIndexError(null);
     try {
       const data = await getIndex();
+      if (IS_DESKTOP_APP && mainFolderRef.current !== folderAtStart) {
+        return null;
+      }
       setDirs((prev) =>
         prev.length === data.dirs.length && prev.every((v, i) => v === data.dirs[i])
           ? prev
@@ -635,11 +756,12 @@ export function App() {
         const validated = validateZoomedDir(prev, data.dirs);
         if (validated !== prev) {
           saveZoomedDir(validated);
+          bigSearchMemoryRef.current = null;
         }
         return validated;
       });
       const fileSet = new Set(data.files);
-      setRecentFiles((prev) => pruneRecentFiles(prev, fileSet));
+      pruneScopedRecentFiles(fileSet);
       return data.files;
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
@@ -653,7 +775,7 @@ export function App() {
     } finally {
       setIndexLoading(false);
     }
-  }, [handleUnauthorized]);
+  }, [handleUnauthorized, pruneScopedRecentFiles]);
   refreshIndexRef.current = refreshIndex;
 
   const toggleDir = useCallback((dirPath: string) => {
@@ -757,7 +879,7 @@ export function App() {
             );
           }
           updateFileUrl(created.path, true);
-          setRecentFiles((prev) => pushRecentFile(prev, created.path));
+          pushScopedRecentFile(created.path);
           saveLastOpenFile(created.path);
           void refreshIndex();
           return true;
@@ -972,7 +1094,7 @@ export function App() {
       );
 
       if (!tab.isDraft && tab.path) {
-        setRecentFiles((prev) => pushRecentFile(prev, tab.path));
+        pushScopedRecentFile(tab.path);
         saveLastOpenFile(tab.path);
         const parent = getParentDir(tab.path);
         if (parent) expandDir(parent);
@@ -1003,7 +1125,7 @@ export function App() {
         });
       }
     },
-    [expandDir],
+    [expandDir, pushScopedRecentFile],
   );
 
   const snapshotActiveTabView = useCallback(() => {
@@ -1295,17 +1417,19 @@ export function App() {
         target?: { line: number; query: string };
         mode?: 'active' | 'new-tab';
       } = {},
-    ) => {
+    ): Promise<BigSearchOpenResult> => {
       const { updateHistory = true, target, mode = 'active' } = options;
 
       if (IS_DESKTOP_APP) {
-        if (!hasMainFolderRef.current) return;
+        if (!hasMainFolderRef.current) {
+          return { ok: false, error: 'Ingen huvudmapp är vald.' };
+        }
 
         // Deduplicate: if file is already open in any tab, switch to it instead
         const existingTab = findTabByPath(tabsStateRef.current, filePath);
         if (existingTab) {
           await switchToDesktopTab(existingTab.id, { target });
-          return;
+          return { ok: true };
         }
 
         const activeId = tabsStateRef.current.activeTabId;
@@ -1342,32 +1466,40 @@ export function App() {
           });
           const openedTab = tabsStateRef.current.tabs.find((t) => t.id === openedTabId) ?? null;
           hydrateEditorFromTab(openedTab, { target });
+          return { ok: true };
         } catch (err) {
           if (err instanceof ApiError && err.status === 404) {
             commitTabsState((prev) => removeRecentlyClosed(prev, filePath));
-            setRecentFiles((prev) => prev.filter((p) => p !== filePath));
+            removeScopedRecentFile(filePath);
             if (loadLastOpenFile() === filePath) {
               clearLastOpenFile();
             }
             void refreshIndex();
-            showToast('Filen hittades inte längre på disk.');
-            return;
+            const message = 'Filen hittades inte längre på disk.';
+            showToast(message);
+            return { ok: false, error: message };
           }
-          setEditorError(err instanceof Error ? err.message : 'Kunde inte öppna filen.');
+          const message = err instanceof Error ? err.message : 'Kunde inte öppna filen.';
+          setEditorError(message);
+          return { ok: false, error: message };
         }
-        return;
       }
 
       if (docRef.current && !docRef.current.isDraft && docRef.current.path === filePath && target) {
         setCompareSession(null);
         setPendingJump({ line: target.line, query: target.query, key: Date.now() + Math.random() });
         setMobileScreen('editor');
-        return;
+        return { ok: true };
       }
 
       if (docRef.current && docRef.current.path !== filePath) {
         const savedOk = await ensureCurrentSaved();
-        if (!savedOk) return;
+        if (!savedOk) {
+          return {
+            ok: false,
+            error: 'Spara eller lös sparningskonflikten i aktiv fil innan du byter fil.',
+          };
+        }
       }
 
       setEditorError(null);
@@ -1401,7 +1533,7 @@ export function App() {
         );
         setConflictActive(blockedReason === 'conflict');
         setMissingOnDisk(blockedReason === 'missing');
-        setRecentFiles((prev) => pushRecentFile(prev, nextDoc.path));
+        pushScopedRecentFile(nextDoc.path);
         saveLastOpenFile(nextDoc.path);
         const parent = getParentDir(nextDoc.path);
         if (parent) expandDir(parent);
@@ -1426,7 +1558,7 @@ export function App() {
             },
             queuedItem.blocked,
           );
-          return;
+          return { ok: true };
         }
 
         try {
@@ -1443,7 +1575,7 @@ export function App() {
               content: file.content,
               isDraft: false,
             });
-            return;
+            return { ok: true };
           }
           if (file.etag !== queuedItem.baseEtag) {
             applyQueueWrite(markQueuedFileBlocked(filePath, 'conflict'));
@@ -1460,7 +1592,7 @@ export function App() {
               },
               'conflict',
             );
-            return;
+            return { ok: true };
           }
           finishOpen({
             path: file.path,
@@ -1472,11 +1604,11 @@ export function App() {
             content: queuedItem.content,
             isDraft: false,
           });
-          return;
+          return { ok: true };
         } catch (err) {
           if (err instanceof ApiError && err.status === 401) {
             handleUnauthorized();
-            return;
+            return { ok: false, error: 'Sessionen har löpt ut. Logga in igen.' };
           }
           if (err instanceof ApiError && err.status === 404) {
             applyQueueWrite(markQueuedFileBlocked(filePath, 'missing'));
@@ -1491,7 +1623,7 @@ export function App() {
               },
               'missing',
             );
-            return;
+            return { ok: true };
           }
           if (isRetryableNetworkError(err)) {
             finishOpen(
@@ -1505,10 +1637,11 @@ export function App() {
               },
               queuedItem.blocked,
             );
-            return;
+            return { ok: true };
           }
-          setEditorError(err instanceof Error ? err.message : 'Kunde inte öppna filen.');
-          return;
+          const message = err instanceof Error ? err.message : 'Kunde inte öppna filen.';
+          setEditorError(message);
+          return { ok: false, error: message };
         }
       }
 
@@ -1524,24 +1657,25 @@ export function App() {
           content: file.content,
           isDraft: false,
         });
+        return { ok: true };
       } catch (err) {
         if (err instanceof ApiError && err.status === 401) {
           handleUnauthorized();
-          return;
+          return { ok: false, error: 'Sessionen har löpt ut. Logga in igen.' };
         }
         if (err instanceof ApiError && err.status === 404) {
-          setRecentFiles((prev) => {
-            const next = prev.filter((p) => p !== filePath);
-            return next;
-          });
+          removeScopedRecentFile(filePath);
           if (loadLastOpenFile() === filePath) {
             clearLastOpenFile();
           }
           void refreshIndex();
-          showToast('Filen hittades inte längre på disk.');
-          return;
+          const message = 'Filen hittades inte längre på disk.';
+          showToast(message);
+          return { ok: false, error: message };
         }
-        setEditorError(err instanceof Error ? err.message : 'Kunde inte öppna filen.');
+        const message = err instanceof Error ? err.message : 'Kunde inte öppna filen.';
+        setEditorError(message);
+        return { ok: false, error: message };
       }
     },
     [
@@ -1556,7 +1690,45 @@ export function App() {
       saveTabRecord,
       commitTabsState,
       hydrateEditorFromTab,
+      pushScopedRecentFile,
+      removeScopedRecentFile,
     ],
+  );
+
+  const handleBigSearchOpenFile = useCallback(
+    (filePath: string, target?: { line: number; query: string }): Promise<BigSearchOpenResult> => {
+      return openFile(filePath, { target });
+    },
+    [openFile],
+  );
+
+  const handleBigSearchOpenFileInNewTab = useCallback(
+    async (
+      filePath: string,
+      target?: { line: number; query: string },
+    ): Promise<BigSearchOpenResult> => {
+      if (IS_DESKTOP_APP) {
+        return openFile(filePath, { target, mode: 'new-tab' });
+      }
+      window.open(buildFileUrl(filePath), '_blank', 'noopener');
+      return { ok: true };
+    },
+    [openFile],
+  );
+
+  const handleBigSearchOpenFolder = useCallback(
+    (dirPath: string) => {
+      bigSearchReturnFocusRef.current = null;
+      setBigSearchState(null);
+      setFocusMode(false);
+      setSidebarOpen(true);
+      saveSidebarOpen(true);
+      if (shouldExitZoomForFolder(dirPath, zoomedDirRef.current)) {
+        handleZoomDir(null);
+      }
+      expandDir(dirPath);
+    },
+    [expandDir, handleZoomDir],
   );
 
   // Open quick-inbox empty draft (file is NOT created on disk until >= 1 character is typed!)
@@ -1743,7 +1915,13 @@ export function App() {
           if (cancelled) return;
           configureApiClient(cfg.baseUrl, cfg.token);
           setDesktopSettings(settings);
+          mainFolderRef.current = settings.mainFolder ?? null;
           hasMainFolderRef.current = settings.mainFolderStatus === 'ok';
+          setRecentFiles(
+            settings.mainFolderStatus === 'ok' && settings.mainFolder
+              ? loadRecentFiles(settings.mainFolder)
+              : [],
+          );
           if (settings.mainFolderStatus !== 'ok') {
             setIndexLoading(false);
           }
@@ -1911,6 +2089,12 @@ export function App() {
 
     void listenDesktopMenuAction((action) => {
       if (!hasMainFolderRef.current) return;
+      if (bigSearchOpenRef.current) {
+        if (action === 'big-search') {
+          openBigSearch('shortcut');
+        }
+        return;
+      }
       if (action === 'create-item') {
         openCreateModal({ mode: 'file', contextDir: null });
       } else if (action === 'new-tab') {
@@ -1922,6 +2106,8 @@ export function App() {
         }
       } else if (action === 'reopen-tab') {
         void handleReopenClosedTab();
+      } else if (action === 'big-search') {
+        openBigSearch('shortcut');
       }
     }).then((fn) => {
       if (cancelled) fn();
@@ -1936,6 +2122,7 @@ export function App() {
   }, [
     handleDesktopAppCloseRequested,
     openCreateModal,
+    openBigSearch,
     startQuickInbox,
     handleCloseDesktopTab,
     handleReopenClosedTab,
@@ -2566,13 +2753,13 @@ export function App() {
                   : prev,
               );
               updateFileUrl(created.path, true);
-              setRecentFiles((prev) => pushRecentFile(prev, created.path));
+              pushScopedRecentFile(created.path);
               saveLastOpenFile(created.path);
               if (docRef.current && docRef.current.content !== item.content) {
                 autosaveRef.current?.schedule();
               }
             } else {
-              setRecentFiles((prev) => pushRecentFile(prev, created.path));
+              pushScopedRecentFile(created.path);
             }
             void refreshIndex();
           },
@@ -2712,6 +2899,29 @@ export function App() {
   useEffect(() => {
     if (authState !== 'authenticated') return;
     const onKeyDown = (e: KeyboardEvent) => {
+      // While Storsök is open, block all global shortcuts except Cmd/Ctrl+Shift+F (re-focus input)
+      if (bigSearchOpenRef.current) {
+        const mod = e.metaKey || e.ctrlKey;
+        const lower = e.key.toLowerCase();
+        if (mod && e.shiftKey && !e.altKey && lower === 'f') {
+          e.preventDefault();
+          openBigSearch('shortcut');
+          return;
+        }
+        if (
+          (mod && ['f', 'k', 'b', 's', 'h'].includes(lower)) ||
+          (IS_DESKTOP_APP &&
+            e.metaKey &&
+            !e.ctrlKey &&
+            !e.altKey &&
+            (['n', 't', 'w'].includes(lower) || (lower >= '1' && lower <= '9'))) ||
+          (IS_DESKTOP_APP && e.ctrlKey && !e.metaKey && !e.altKey && e.key === 'Tab')
+        ) {
+          e.preventDefault();
+        }
+        return;
+      }
+
       // Desktop-only tab navigation & management shortcuts
       if (IS_DESKTOP_APP && hasMainFolderRef.current) {
         if (e.ctrlKey && !e.metaKey && !e.altKey && e.key === 'Tab') {
@@ -2784,6 +2994,11 @@ export function App() {
           searchInputRef.current?.focus();
           searchInputRef.current?.select();
         }, 30);
+      } else if (mod && e.shiftKey && !e.altKey && key === 'f' && viewport === 'desktop') {
+        if (IS_DESKTOP_APP && !hasMainFolderRef.current) return;
+        if (!bigSearchOpenRef.current && hasBlockingModalRef.current) return;
+        e.preventDefault();
+        openBigSearch('shortcut');
       } else if (
         viewport === 'desktop' &&
         finePointer &&
@@ -2829,6 +3044,7 @@ export function App() {
     toggleSidebar,
     refreshIndex,
     openCreateModal,
+    openBigSearch,
     switchToDesktopTab,
     startQuickInbox,
     handleCloseDesktopTab,
@@ -3045,7 +3261,7 @@ export function App() {
                   }));
                 });
               }
-              setRecentFiles((prev) => pushRecentFile(prev, created.path));
+              pushScopedRecentFile(created.path);
               void refreshIndex();
               // If user already typed more characters while inbox file was being created, schedule autosave
               if (
@@ -3165,7 +3381,7 @@ export function App() {
         isDraft: false,
       }));
       autosaveRef.current?.resume();
-      setRecentFiles((prev) => pushRecentFile(prev, created.path));
+      pushScopedRecentFile(created.path);
       updateFileUrl(created.path, false);
       setTabletDrawerOpen(false);
       setMobileScreen('editor');
@@ -3279,7 +3495,7 @@ export function App() {
           ? { ...prev, path: res.path, name: res.name, etag: res.etag }
           : prev,
       );
-      setRecentFiles((prev) => replaceRecentFile(prev, res.oldPath, res.path));
+      replaceScopedRecentFile(res.oldPath, res.path);
       if (docRef.current?.path === res.oldPath || docRef.current?.path === res.path) {
         saveLastOpenFile(res.path);
         updateFileUrl(res.path, true);
@@ -3347,7 +3563,7 @@ export function App() {
           ? { ...prev, path: res.path, name: res.name, etag: res.etag }
           : prev,
       );
-      setRecentFiles((prev) => replaceRecentFile(prev, res.oldPath, res.path));
+      replaceScopedRecentFile(res.oldPath, res.path);
       if (targetDir) expandDir(targetDir);
       if (docRef.current?.path === res.oldPath || docRef.current?.path === res.path) {
         saveLastOpenFile(res.path);
@@ -3430,7 +3646,7 @@ export function App() {
       if (!IS_DESKTOP_APP && previousPath) {
         applyQueueWrite(removeQueuedFile(previousPath));
       }
-      setRecentFiles((prev) => pushRecentFile(prev, created.path));
+      pushScopedRecentFile(created.path);
       saveLastOpenFile(created.path);
       updateFileUrl(created.path, true);
       setMissingOnDisk(false);
@@ -3515,6 +3731,8 @@ export function App() {
       // Ignore
     }
     applyQueueWrite(clearSaveQueue());
+    bigSearchMemoryRef.current = null;
+    setBigSearchState(null);
     clearZoomedDir();
     setZoomedDir(null);
     setShowTrashModal(false);
@@ -3584,10 +3802,17 @@ export function App() {
       setDocSearchOpen(false);
       setLightboxImage(null);
       setShowTrashModal(false);
+      bigSearchMemoryRef.current = null;
+      setBigSearchState(null);
 
       clearZoomedDir();
       setZoomedDir(null);
-      setRecentFiles(saveRecentFiles([]));
+      mainFolderRef.current = updated.mainFolder ?? null;
+      setRecentFiles(
+        updated.mainFolderStatus === 'ok' && updated.mainFolder
+          ? loadRecentFiles(updated.mainFolder)
+          : [],
+      );
       const emptyExpanded = new Set<string>();
       saveExpandedDirs(emptyExpanded);
       setExpandedDirs(emptyExpanded);
@@ -3748,7 +3973,7 @@ export function App() {
         if (!IS_DESKTOP_APP) {
           applyQueueWrite(removeQueuedFile(filePath));
         }
-        setRecentFiles((prev) => saveRecentFiles(prev.filter((p) => p !== filePath)));
+        removeScopedRecentFile(filePath);
         await refreshIndex();
 
         showToast(`Flyttad till papperskorgen: ${getBaseName(filePath)}`, {
@@ -3885,6 +4110,7 @@ export function App() {
       zoomedDir={viewport === 'desktop' ? zoomedDir : null}
       enableContextMenu={viewport === 'desktop' && finePointer && hasMainFolder}
       enableContentSearch={viewport === 'desktop' && hasMainFolder}
+      enableBigSearch={viewport === 'desktop'}
       disabled={IS_DESKTOP_APP && !hasMainFolder}
       isDesktopApp={IS_DESKTOP_APP}
       mainFolderName={mainFolderName}
@@ -3897,6 +4123,9 @@ export function App() {
       onOpenFile={(p, target) => void openFile(p, { target })}
       onOpenFileInNewTab={
         IS_DESKTOP_APP ? (p, target) => void openFile(p, { target, mode: 'new-tab' }) : undefined
+      }
+      onOpenBigSearch={(opts) =>
+        openBigSearch(opts?.bridgeQuery ? 'bridge' : 'button', opts)
       }
       onOpenCreate={openCreateModal}
       onRenameFile={
@@ -4667,6 +4896,28 @@ export function App() {
           onPickMainFolder={handlePickMainFolder}
           onSaveDirs={handleSaveDesktopDirs}
           onClose={() => setShowDesktopSettings(false)}
+        />
+      )}
+
+      {bigSearchState && viewport === 'desktop' && hasMainFolder && (
+        <BigSearchModal
+          key={bigSearchState.openId}
+          initialQuery={bigSearchState.initialQuery}
+          initialSelectAll={bigSearchState.initialSelectAll}
+          initialScopeMode={bigSearchState.initialScopeMode}
+          focusTrigger={bigSearchFocusTrigger}
+          dirs={dirs}
+          files={files}
+          recentFiles={recentFiles}
+          activeFilePath={doc && !doc.isDraft ? doc.path : null}
+          zoomedDir={zoomedDir}
+          isDesktopApp={IS_DESKTOP_APP}
+          mainFolderName={mainFolderName}
+          onSessionChange={handleBigSearchSessionChange}
+          onOpenFile={handleBigSearchOpenFile}
+          onOpenFileInNewTab={handleBigSearchOpenFileInNewTab}
+          onOpenFolder={handleBigSearchOpenFolder}
+          onClose={closeBigSearch}
         />
       )}
 

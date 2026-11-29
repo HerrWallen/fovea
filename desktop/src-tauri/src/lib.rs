@@ -237,6 +237,9 @@ pub fn run() {
                 MenuItemBuilder::with_id("tab:reopen", "Öppna senast stängda flik")
                     .accelerator("CmdOrCtrl+Shift+T")
                     .build(app)?;
+            let big_search_item = MenuItemBuilder::with_id("search:big", "Storsök…")
+                .accelerator("CmdOrCtrl+Shift+F")
+                .build(app)?;
 
             let app_submenu = SubmenuBuilder::new(app, "simp-md")
                 .item(&PredefinedMenuItem::about(app, Some("Om simp-md"), None)?)
@@ -265,6 +268,8 @@ pub fn run() {
                 .item(&PredefinedMenuItem::copy(app, Some("Kopiera"))?)
                 .item(&PredefinedMenuItem::paste(app, Some("Klistra in"))?)
                 .item(&PredefinedMenuItem::select_all(app, Some("Markera allt"))?)
+                .separator()
+                .item(&big_search_item)
                 .build()?;
 
             let window_submenu = SubmenuBuilder::new(app, "Fönster")
@@ -289,6 +294,7 @@ pub fn run() {
                 "tab:new" => Some("new-tab"),
                 "tab:close" => Some("close-tab"),
                 "tab:reopen" => Some("reopen-tab"),
+                "search:big" => Some("big-search"),
                 _ => None,
             };
             if let Some(action) = action {

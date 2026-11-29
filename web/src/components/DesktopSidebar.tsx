@@ -9,6 +9,7 @@ import {
 } from 'react';
 import {
   ArrowSquareOut,
+  ArrowsOutSimple,
   CaretDown,
   CaretRight,
   FilePlus,
@@ -47,6 +48,7 @@ interface DesktopSidebarProps {
   zoomedDir: string | null;
   enableContextMenu: boolean;
   enableContentSearch?: boolean;
+  enableBigSearch?: boolean;
   disabled?: boolean;
   isDesktopApp?: boolean;
   mainFolderName?: string;
@@ -58,6 +60,7 @@ interface DesktopSidebarProps {
   onZoomDir: (dirPath: string | null) => void;
   onOpenFile: (filePath: string, target?: { line: number; query: string }) => void;
   onOpenFileInNewTab?: (filePath: string, target?: { line: number; query: string }) => void;
+  onOpenBigSearch?: (opts?: { bridgeQuery?: string }) => void;
   onOpenCreate: (opts?: { mode?: CreateItemMode; contextDir?: string | null }) => void;
   onRenameFile?: (filePath: string) => void;
   onMoveFile?: (filePath: string) => void;
@@ -84,6 +87,7 @@ export function DesktopSidebar({
   zoomedDir,
   enableContextMenu,
   enableContentSearch = false,
+  enableBigSearch = false,
   disabled = false,
   isDesktopApp = false,
   mainFolderName,
@@ -95,6 +99,7 @@ export function DesktopSidebar({
   onZoomDir,
   onOpenFile,
   onOpenFileInNewTab,
+  onOpenBigSearch,
   onOpenCreate,
   onRenameFile,
   onMoveFile,
@@ -464,6 +469,24 @@ export function DesktopSidebar({
           )}
         </div>
         <div className="sidebar-header-actions">
+          {enableBigSearch && onOpenBigSearch && (
+            <button
+              type="button"
+              className="sm-icon-btn is-boxed"
+              disabled={disabled}
+              title={
+                disabled
+                  ? 'Välj en huvudmapp först'
+                  : IS_MAC_PLATFORM
+                    ? 'Storsök (⌘⇧F)'
+                    : 'Storsök (Ctrl+Shift+F)'
+              }
+              aria-label="Storsök"
+              onClick={() => onOpenBigSearch()}
+            >
+              <MagnifyingGlass size={15} weight="regular" />
+            </button>
+          )}
           <button
             type="button"
             className="sm-icon-btn is-boxed"
@@ -510,6 +533,23 @@ export function DesktopSidebar({
           )}
         </div>
       </div>
+
+      {enableBigSearch && onOpenBigSearch && !disabled && searchQuery.trim().length > 0 && (
+        <div className="sidebar-big-search-bridge-wrap">
+          <button
+            type="button"
+            className="sidebar-big-search-bridge"
+            onClick={() => {
+              const bridged = searchQuery.trim();
+              setSearchQuery('');
+              onOpenBigSearch({ bridgeQuery: bridged });
+            }}
+          >
+            <ArrowsOutSimple size={13} weight="regular" aria-hidden="true" />
+            <span>Visa i stor vy</span>
+          </button>
+        </div>
+      )}
 
       {zoomedDir && (
         <div className="sidebar-zoom-bar">

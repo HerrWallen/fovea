@@ -124,9 +124,16 @@ export function saveLineWidth(mode: LineWidthMode): void {
   }
 }
 
-export function loadRecentFiles(): string[] {
+function recentFilesKey(scopeKey?: string | null): string {
+  return scopeKey ? `${RECENT_FILES_KEY}:${scopeKey}` : RECENT_FILES_KEY;
+}
+
+export function loadRecentFiles(
+  scopeKey?: string | null,
+  storage: Pick<Storage, 'getItem'> = localStorage,
+): string[] {
   try {
-    const raw = localStorage.getItem(RECENT_FILES_KEY);
+    const raw = storage.getItem(recentFilesKey(scopeKey));
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
@@ -135,36 +142,52 @@ export function loadRecentFiles(): string[] {
   }
 }
 
-export function saveRecentFiles(paths: string[]): string[] {
+export function saveRecentFiles(
+  paths: string[],
+  scopeKey?: string | null,
+  storage: Pick<Storage, 'setItem'> = localStorage,
+): string[] {
   const trimmed = paths.slice(0, MAX_RECENT_FILES);
   try {
-    localStorage.setItem(RECENT_FILES_KEY, JSON.stringify(trimmed));
+    storage.setItem(recentFilesKey(scopeKey), JSON.stringify(trimmed));
   } catch {
     // Ignore quota errors
   }
   return trimmed;
 }
 
-export function pushRecentFile(current: string[], filePath: string): string[] {
+export function pushRecentFile(
+  current: string[],
+  filePath: string,
+  scopeKey?: string | null,
+  storage: Pick<Storage, 'setItem'> = localStorage,
+): string[] {
   const next = [filePath, ...current.filter((p) => p !== filePath)];
-  return saveRecentFiles(next);
+  return saveRecentFiles(next, scopeKey, storage);
 }
 
 export function replaceRecentFile(
   current: string[],
   oldPath: string,
   newPath: string,
+  scopeKey?: string | null,
+  storage: Pick<Storage, 'setItem'> = localStorage,
 ): string[] {
   const next = current.map((p) => (p === oldPath ? newPath : p));
   // Deduplicate keeping first occurrence
   const deduped = Array.from(new Set(next));
-  return saveRecentFiles(deduped);
+  return saveRecentFiles(deduped, scopeKey, storage);
 }
 
-export function pruneRecentFiles(current: string[], existingFiles: Set<string>): string[] {
+export function pruneRecentFiles(
+  current: string[],
+  existingFiles: Set<string>,
+  scopeKey?: string | null,
+  storage: Pick<Storage, 'setItem'> = localStorage,
+): string[] {
   const filtered = current.filter((p) => existingFiles.has(p));
   if (filtered.length !== current.length) {
-    return saveRecentFiles(filtered);
+    return saveRecentFiles(filtered, scopeKey, storage);
   }
   return current;
 }
