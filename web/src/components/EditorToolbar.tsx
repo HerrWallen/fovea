@@ -1,23 +1,26 @@
 import {
-  AlignVerticalJustifyCenter,
+  AlignCenterVertical,
   Check,
-  CloudOff,
+  CheckCircle,
+  CheckSquare,
+  CloudSlash,
   Code,
-  Focus,
+  CornersOut,
+  DotsThree,
   FolderOpen,
-  List,
-  ListOrdered,
-  ListTodo,
-  LogOut,
+  Folders,
+  GearSix,
+  ListBullets,
+  ListNumbers,
   Monitor,
   Moon,
-  MoreHorizontal,
-  PanelLeft,
-  Quote,
-  Settings,
+  PencilSimple,
+  Quotes,
+  SidebarSimple,
+  SignOut,
   Sun,
-  Trash2,
-} from 'lucide-react';
+  Trash,
+} from '@phosphor-icons/react';
 import type { RefObject } from 'react';
 import type { FormatCommand } from '../lib/markdown-format';
 import { getBaseName, getParentDir, LineWidthMode, ThemeMode } from '../lib/storage';
@@ -142,7 +145,12 @@ export function EditorToolbar({
             aria-label="Visa eller dölj filpanel"
             aria-pressed={viewport === 'desktop' ? sidebarOpen : tabletDrawerOpen}
           >
-            <PanelLeft size={16} strokeWidth={1.8} />
+            <SidebarSimple
+              size={16}
+              weight={
+                (viewport === 'desktop' ? sidebarOpen : tabletDrawerOpen) ? 'duotone' : 'regular'
+              }
+            />
           </button>
         )}
 
@@ -251,7 +259,7 @@ export function EditorToolbar({
             onMouseDown={preventBlur}
             onClick={() => onFormat('bullet')}
           >
-            <List size={15} strokeWidth={1.8} />
+            <ListBullets size={16} weight="regular" />
           </button>
           <button
             type="button"
@@ -261,7 +269,7 @@ export function EditorToolbar({
             onMouseDown={preventBlur}
             onClick={() => onFormat('ordered')}
           >
-            <ListOrdered size={15} strokeWidth={1.8} />
+            <ListNumbers size={16} weight="regular" />
           </button>
           <button
             type="button"
@@ -271,7 +279,7 @@ export function EditorToolbar({
             onMouseDown={preventBlur}
             onClick={() => onFormat('checkbox')}
           >
-            <ListTodo size={15} strokeWidth={1.8} />
+            <CheckSquare size={16} weight="regular" />
           </button>
           <button
             type="button"
@@ -281,7 +289,7 @@ export function EditorToolbar({
             onMouseDown={preventBlur}
             onClick={() => onFormat('quote')}
           >
-            <Quote size={14} strokeWidth={1.8} />
+            <Quotes size={16} weight="regular" />
           </button>
           <button
             type="button"
@@ -291,7 +299,7 @@ export function EditorToolbar({
             onMouseDown={preventBlur}
             onClick={() => onFormat('code')}
           >
-            <Code size={15} strokeWidth={1.8} />
+            <Code size={16} weight="regular" />
           </button>
         </div>
       )}
@@ -335,7 +343,7 @@ export function EditorToolbar({
               onMouseDown={preventBlur}
               onClick={onToggleTypewriter}
             >
-              <AlignVerticalJustifyCenter size={15} strokeWidth={1.8} />
+              <AlignCenterVertical size={16} weight={typewriterMode ? 'duotone' : 'regular'} />
             </button>
 
             <button
@@ -347,7 +355,7 @@ export function EditorToolbar({
               onMouseDown={preventBlur}
               onClick={onToggleFocus}
             >
-              <Focus size={15} strokeWidth={1.8} />
+              <CornersOut size={16} weight={focusMode ? 'duotone' : 'regular'} />
             </button>
           </>
         )}
@@ -362,9 +370,11 @@ export function EditorToolbar({
             onClick={onSaveClick}
           >
             {queuedWaiting && !saving ? (
-              <CloudOff size={14} strokeWidth={2.2} />
+              <CloudSlash size={15} weight="regular" />
+            ) : saveButtonState === 'unsaved' ? (
+              <Check size={14} weight="bold" />
             ) : (
-              <Check size={14} strokeWidth={2.5} />
+              <CheckCircle size={17} weight="duotone" />
             )}
           </button>
         )}
@@ -382,7 +392,7 @@ export function EditorToolbar({
             aria-expanded={menuOpen}
             onClick={onToggleMenu}
           >
-            <MoreHorizontal size={16} strokeWidth={1.9} />
+            <DotsThree size={18} weight="bold" />
           </button>
 
           {menuOpen && (
@@ -392,18 +402,24 @@ export function EditorToolbar({
                   <button
                     type="button"
                     role="menuitem"
-                    className="dropdown-item"
+                    className="dropdown-item dropdown-item-row"
                     onClick={onOpenRename}
                   >
-                    Döp om…
+                    <span className="dropdown-item-left">
+                      <PencilSimple size={15} weight="regular" />
+                      <span>Döp om…</span>
+                    </span>
                   </button>
                   <button
                     type="button"
                     role="menuitem"
-                    className="dropdown-item"
+                    className="dropdown-item dropdown-item-row"
                     onClick={onOpenMove}
                   >
-                    Flytta till mapp…
+                    <span className="dropdown-item-left">
+                      <Folders size={15} weight="regular" />
+                      <span>Flytta till mapp…</span>
+                    </span>
                   </button>
                   {viewport === 'desktop' && onTrashFile && (
                     <button
@@ -413,7 +429,7 @@ export function EditorToolbar({
                       onClick={onTrashFile}
                     >
                       <span className="dropdown-item-left">
-                        <Trash2 size={14} strokeWidth={1.8} />
+                        <Trash size={15} weight="regular" />
                         <span>Flytta till papperskorg</span>
                       </span>
                     </button>
@@ -431,7 +447,7 @@ export function EditorToolbar({
                     onClick={onPickMainFolder}
                   >
                     <span className="dropdown-item-left">
-                      <FolderOpen size={14} strokeWidth={1.8} />
+                      <FolderOpen size={15} weight="regular" />
                       <span>{hasMainFolder ? 'Byt huvudmapp…' : 'Välj huvudmapp…'}</span>
                     </span>
                   </button>
@@ -443,7 +459,7 @@ export function EditorToolbar({
                       onClick={onOpenDesktopSettings}
                     >
                       <span className="dropdown-item-left">
-                        <Settings size={14} strokeWidth={1.8} />
+                        <GearSix size={15} weight="regular" />
                         <span>Inställningar…</span>
                       </span>
                     </button>
@@ -462,7 +478,7 @@ export function EditorToolbar({
                     onClick={onOpenTrash}
                   >
                     <span className="dropdown-item-left">
-                      <Trash2 size={14} strokeWidth={1.8} />
+                      <Trash size={15} weight="regular" />
                       <span>Öppna papperskorg</span>
                     </span>
                   </button>
@@ -489,10 +505,10 @@ export function EditorToolbar({
                   onClick={() => onChangeTheme(mode)}
                 >
                   <span className="dropdown-item-left">
-                    <Icon size={14} strokeWidth={1.8} />
+                    <Icon size={15} weight={themeMode === mode ? 'duotone' : 'regular'} />
                     <span>{label}</span>
                   </span>
-                  {themeMode === mode && <Check size={13} strokeWidth={2.2} />}
+                  {themeMode === mode && <Check size={14} weight="bold" />}
                 </button>
               ))}
 
@@ -506,7 +522,7 @@ export function EditorToolbar({
                     onClick={onLogout}
                   >
                     <span className="dropdown-item-left">
-                      <LogOut size={14} strokeWidth={1.8} />
+                      <SignOut size={15} weight="regular" />
                       <span>Logga ut</span>
                     </span>
                   </button>

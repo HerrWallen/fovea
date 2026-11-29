@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, Plus, X } from 'lucide-react';
+import { Check, Plus, Tabs, X } from '@phosphor-icons/react';
 import { getParentDir } from '../lib/storage';
 import {
   getTabTitle,
@@ -19,75 +19,29 @@ interface DesktopTabBarProps {
   onReopenClosedTab: (filePath: string) => void;
 }
 
-function MarkdownDocBadgeIcon() {
+function MarkdownDocBadgeIcon({ isActive }: { isActive: boolean }) {
   return (
-    <svg className="desktop-tab-icon" viewBox="0 0 16 16" aria-hidden="true">
+    <svg className="desktop-tab-icon" viewBox="0 0 256 256" fill="none" aria-hidden="true">
       <rect
-        x="1.5"
-        y="2.2"
-        width="13"
-        height="11.6"
-        rx="2.6"
-        fill="none"
+        x="28"
+        y="48"
+        width="200"
+        height="160"
+        rx="22"
+        fill={isActive ? 'var(--sm-accent-duo)' : 'none'}
         stroke="currentColor"
-        strokeWidth="1.4"
-      />
-      <path
-        d="M4.6 10.6V5.4L8 8.4L11.4 5.4V10.6"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.45"
+        strokeWidth="18"
         strokeLinecap="round"
         strokeLinejoin="round"
       />
-    </svg>
-  );
-}
-
-function TabOverviewIcon() {
-  return (
-    <svg className="tab-overview-svg" viewBox="0 0 44 44" aria-hidden="true">
-      <g transform="matrix(0.655738,0,0,0.655738,-1734.393443,-62.262295)">
-        <circle
-          className="tab-overview-circle"
-          cx="2678.5"
-          cy="128.5"
-          r="30.5"
-          strokeWidth="4.07"
-        />
-      </g>
-      <g transform="matrix(0.690476,0,0,0.690476,-1846.083328,-51.690476)">
-        <g transform="matrix(0.931034,0,0,0.666667,183.275862,27.666667)">
-          <path
-            className="tab-overview-stroke"
-            d="M2696.111,115.25C2696.111,110.697 2698.758,107 2702.019,107L2716.093,107C2719.353,107 2722,110.697 2722,115.25L2722,117.575"
-            fill="none"
-            strokeWidth="4.77"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </g>
-        <g transform="matrix(1,0,0,1,-38.551724,-16)">
-          <path
-            className="tab-overview-stroke"
-            d="M2732,120.5L2732,124.5C2732,126.984 2729.984,129 2727.5,129L2723.052,129"
-            fill="none"
-            strokeWidth="3.86"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </g>
-        <g transform="matrix(1,0,0,1,39.551724,-16)">
-          <path
-            className="tab-overview-stroke"
-            d="M2686.948,129L2682.5,129C2680.016,129 2678,126.984 2678,124.5L2678,122.05"
-            fill="none"
-            strokeWidth="3.86"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </g>
-      </g>
+      <polyline
+        points="68 164 68 92 128 136 188 92 188 164"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="18"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
     </svg>
   );
 }
@@ -174,7 +128,7 @@ export function DesktopTabBar({
                 className="desktop-tab-main"
                 onClick={() => onSelectTab(tab.id)}
               >
-                <MarkdownDocBadgeIcon />
+                <MarkdownDocBadgeIcon isActive={isActive} />
                 <span className="desktop-tab-title">{title}</span>
                 {needsAttention && (
                   <span
@@ -200,7 +154,7 @@ export function DesktopTabBar({
                   onCloseTab(tab.id);
                 }}
               >
-                <X size={12} strokeWidth={2.1} />
+                <X size={11} weight="bold" />
               </button>
             </div>
           );
@@ -209,13 +163,13 @@ export function DesktopTabBar({
 
       <button
         type="button"
-        className="desktop-tab-add-btn"
+        className="sm-icon-btn"
         disabled={!hasMainFolder}
         title={hasMainFolder ? 'Ny anteckning i inkorgen (⌘T)' : 'Välj huvudmapp först'}
         aria-label="Ny anteckning i inkorgen"
         onClick={onNewDraftTab}
       >
-        <Plus size={15} strokeWidth={2} />
+        <Plus size={15} weight="regular" />
       </button>
 
       {/* Guaranteed draggable window strip even with 12+ open tabs */}
@@ -224,14 +178,14 @@ export function DesktopTabBar({
       <div className="tab-overview-wrapper" ref={overviewRef}>
         <button
           type="button"
-          className={`tab-overview-btn ${overviewOpen ? 'is-open' : ''}`}
+          className={`sm-icon-btn is-boxed ${overviewOpen ? 'is-active' : ''}`}
           disabled={!hasMainFolder}
           title={hasMainFolder ? 'Fliköversikt' : 'Välj huvudmapp först'}
           aria-label="Fliköversikt"
           aria-expanded={overviewOpen}
           onClick={() => setOverviewOpen((v) => !v)}
         >
-          <TabOverviewIcon />
+          <Tabs size={15} weight={overviewOpen ? 'duotone' : 'regular'} />
         </button>
 
         {overviewOpen && (
@@ -248,7 +202,10 @@ export function DesktopTabBar({
                     const title = getTabTitle(tab);
                     const parent = tab.isDraft ? '' : getParentDir(tab.path);
                     return (
-                      <li key={tab.id} className="tab-overview-item-row">
+                      <li
+                        key={tab.id}
+                        className={`tab-overview-item-row ${isActive ? 'is-active' : ''}`}
+                      >
                         <button
                           type="button"
                           role="menuitem"
@@ -272,7 +229,7 @@ export function DesktopTabBar({
                             </span>
                             {parent && <span className="tab-overview-item-path">{parent}</span>}
                           </span>
-                          {isActive && <Check size={13} strokeWidth={2.2} />}
+                          {isActive && <Check size={14} weight="bold" />}
                         </button>
                         <button
                           type="button"
@@ -284,7 +241,7 @@ export function DesktopTabBar({
                             onCloseTab(tab.id);
                           }}
                         >
-                          <X size={12} strokeWidth={2} />
+                          <X size={12} weight="bold" />
                         </button>
                       </li>
                     );

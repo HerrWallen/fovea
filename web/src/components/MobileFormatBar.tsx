@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react';
 import {
-  IndentDecrease,
-  IndentIncrease,
-  KeyboardOff,
-  List,
-  ListTodo,
-  Undo2,
-} from 'lucide-react';
+  ArrowCounterClockwise,
+  CaretDown,
+  CheckSquare,
+  Keyboard,
+  ListBullets,
+  TextIndent,
+  TextOutdent,
+} from '@phosphor-icons/react';
 import type { FormatCommand } from '../lib/markdown-format';
 
 interface MobileFormatBarProps {
@@ -122,7 +123,7 @@ export function MobileFormatBar({
           onPointerDown={keepFocus}
           onClick={() => onFormat('bullet')}
         >
-          <List size={18} strokeWidth={1.9} />
+          <ListBullets size={18} weight="regular" />
         </button>
         <button
           type="button"
@@ -131,7 +132,7 @@ export function MobileFormatBar({
           onPointerDown={keepFocus}
           onClick={() => onFormat('checkbox')}
         >
-          <ListTodo size={18} strokeWidth={1.9} />
+          <CheckSquare size={18} weight="regular" />
         </button>
         <button
           type="button"
@@ -140,7 +141,7 @@ export function MobileFormatBar({
           onPointerDown={keepFocus}
           onClick={() => onIndent('indent')}
         >
-          <IndentIncrease size={18} strokeWidth={1.9} />
+          <TextIndent size={18} weight="regular" />
         </button>
         <button
           type="button"
@@ -149,7 +150,7 @@ export function MobileFormatBar({
           onPointerDown={keepFocus}
           onClick={() => onIndent('outdent')}
         >
-          <IndentDecrease size={18} strokeWidth={1.9} />
+          <TextOutdent size={18} weight="regular" />
         </button>
 
         <span className="mobile-fmt-sep" aria-hidden="true" />
@@ -161,7 +162,7 @@ export function MobileFormatBar({
           onPointerDown={keepFocus}
           onClick={onUndo}
         >
-          <Undo2 size={17} strokeWidth={1.9} />
+          <ArrowCounterClockwise size={17} weight="regular" />
         </button>
       </div>
 
@@ -173,7 +174,10 @@ export function MobileFormatBar({
         onPointerDown={keepFocus}
         onClick={onDismissKeyboard}
       >
-        <KeyboardOff size={18} strokeWidth={1.9} />
+        <span className="mobile-fmt-dismiss-icon" aria-hidden="true">
+          <Keyboard size={16} weight="regular" />
+          <CaretDown size={10} weight="bold" />
+        </span>
       </button>
     </div>
   );

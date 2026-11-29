@@ -1,4 +1,5 @@
 import { FormEvent, useEffect, useRef, useState } from 'react';
+import { PencilSimple, X } from '@phosphor-icons/react';
 
 interface RenameModalProps {
   currentName: string;
@@ -46,38 +47,43 @@ export function RenameModal({
     >
       <div className="modal-card">
         <div className="modal-header">
-          <h2 className="modal-title">Döp om fil</h2>
+          <h2 className="modal-title">
+            <PencilSimple size={16} weight="regular" />
+            <span>Döp om fil</span>
+          </h2>
           <button type="button" className="icon-btn" onClick={onCancel} aria-label="Stäng">
-            ✕
+            <X size={15} weight="regular" />
           </button>
         </div>
 
-        <form className="login-form" onSubmit={handleSubmit}>
-          <input
-            ref={inputRef}
-            type="text"
-            className="text-input"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape' && !busy) onCancel();
-            }}
-            disabled={busy}
-            placeholder="Nytt filnamn (.md läggs till automatiskt)"
-          />
+        <form className="desktop-settings-form" onSubmit={handleSubmit}>
+          <div className="modal-body">
+            <input
+              ref={inputRef}
+              type="text"
+              className="text-input"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape' && !busy) onCancel();
+              }}
+              disabled={busy}
+              placeholder="Nytt filnamn (.md läggs till automatiskt)"
+            />
 
-          {error && (
-            <div className="login-error" role="alert">
-              {error}
-            </div>
-          )}
+            {error && (
+              <div className="login-error" role="alert">
+                {error}
+              </div>
+            )}
+          </div>
 
-          <div className="login-actions">
-            <button type="submit" className="btn btn-primary login-submit" disabled={busy}>
-              {busy ? 'Sparar…' : 'Döp om'}
-            </button>
+          <div className="modal-footer">
             <button type="button" className="btn" onClick={onCancel} disabled={busy}>
               Avbryt
+            </button>
+            <button type="submit" className="btn btn-primary" disabled={busy}>
+              {busy ? 'Sparar…' : 'Döp om'}
             </button>
           </div>
         </form>

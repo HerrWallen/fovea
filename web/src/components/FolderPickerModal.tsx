@@ -1,4 +1,5 @@
 import { KeyboardEvent, useEffect, useMemo, useState } from 'react';
+import { Folder, Folders, X } from '@phosphor-icons/react';
 import { matchesSearch } from '../lib/storage';
 
 interface FolderPickerModalProps {
@@ -63,54 +64,62 @@ export function FolderPickerModal({
     >
       <div className="modal-card">
         <div className="modal-header">
-          <h2 className="modal-title">Flytta ”{fileName}” till mapp</h2>
+          <h2 className="modal-title">
+            <Folders size={16} weight="regular" />
+            <span>Flytta ”{fileName}” till mapp</span>
+          </h2>
           <button type="button" className="icon-btn" onClick={onCancel} aria-label="Stäng">
-            ✕
+            <X size={15} weight="regular" />
           </button>
         </div>
 
-        <input
-          type="search"
-          className="text-input"
-          placeholder="Filtrera mappar…"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          onKeyDown={handleKeyDown}
-          autoFocus
-          disabled={busy}
-        />
+        <div className="modal-body">
+          <input
+            type="search"
+            className="text-input"
+            placeholder="Filtrera mappar…"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={handleKeyDown}
+            autoFocus
+            disabled={busy}
+          />
 
-        {error && (
-          <div className="login-error" role="alert">
-            {error}
-          </div>
-        )}
-
-        <ul className="picker-list">
-          {options.length === 0 ? (
-            <li className="empty-state">Inga mappar matchar ”{query}”.</li>
-          ) : (
-            options.map((opt, idx) => {
-              const isCurrent = opt.path === currentDir;
-              return (
-                <li key={opt.path || '__root__'}>
-                  <button
-                    type="button"
-                    className={`file-item-btn ${idx === selectedIndex ? 'active' : ''}`}
-                    disabled={busy}
-                    onClick={() => onSelect(opt.path)}
-                  >
-                    <span className="entry-icon" aria-hidden="true">
-                      📁
-                    </span>
-                    <span className="entry-name">{opt.label}</span>
-                    {isCurrent && <span className="badge-muted">nuvarande</span>}
-                  </button>
-                </li>
-              );
-            })
+          {error && (
+            <div className="login-error" role="alert">
+              {error}
+            </div>
           )}
-        </ul>
+
+          <ul className="picker-list">
+            {options.length === 0 ? (
+              <li className="empty-state">Inga mappar matchar ”{query}”.</li>
+            ) : (
+              options.map((opt, idx) => {
+                const isCurrent = opt.path === currentDir;
+                return (
+                  <li key={opt.path || '__root__'}>
+                    <button
+                      type="button"
+                      className={`file-item-btn ${idx === selectedIndex ? 'active' : ''}`}
+                      disabled={busy}
+                      onClick={() => onSelect(opt.path)}
+                    >
+                      <span className="entry-icon" aria-hidden="true">
+                        <Folder
+                          size={15}
+                          weight={idx === selectedIndex ? 'duotone' : 'regular'}
+                        />
+                      </span>
+                      <span className="entry-name">{opt.label}</span>
+                      {isCurrent && <span className="badge-muted">nuvarande</span>}
+                    </button>
+                  </li>
+                );
+              })
+            )}
+          </ul>
+        </div>
       </div>
     </div>
   );

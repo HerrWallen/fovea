@@ -1,5 +1,5 @@
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FolderOpen, Minimize2 } from 'lucide-react';
+import { CornersIn, FolderOpen } from '@phosphor-icons/react';
 import {
   ApiError,
   configureApiClient,
@@ -412,7 +412,7 @@ export function App() {
       document.documentElement.style.colorScheme = resolved;
       const themeMeta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
       if (themeMeta) {
-        themeMeta.content = resolved === 'dark' ? '#18181A' : '#FAF9F6';
+        themeMeta.content = resolved === 'dark' ? '#1A1A1D' : '#FCFCFB';
       }
       if (IS_DESKTOP_APP) {
         void setDesktopWindowTheme(themeMode).catch(() => {});
@@ -3776,6 +3776,11 @@ export function App() {
     );
   }
 
+  const mainFolderName =
+    IS_DESKTOP_APP && desktopSettings?.mainFolder
+      ? getBaseName(desktopSettings.mainFolder.replace(/[/\\]+$/, ''))
+      : undefined;
+
   const sidebarElement = (
     <DesktopSidebar
       tree={tree}
@@ -3788,6 +3793,7 @@ export function App() {
       enableContentSearch={viewport === 'desktop' && hasMainFolder}
       disabled={IS_DESKTOP_APP && !hasMainFolder}
       isDesktopApp={IS_DESKTOP_APP}
+      mainFolderName={mainFolderName}
       searchInputRef={searchInputRef}
       loading={indexLoading}
       error={indexError}
@@ -3908,6 +3914,7 @@ export function App() {
   }
 
   const showDesktopSidebar = viewport === 'desktop' && sidebarOpen && !focusMode;
+  const hasStatusFloor = Boolean(doc && viewport === 'desktop' && !focusMode);
 
   return (
     <div
@@ -3927,7 +3934,7 @@ export function App() {
         </div>
       )}
 
-      {/* Main pane: toolbar + floating paper card + status bar */}
+      {/* Main pane: Layer 1 (app frame + titlebar in desktop) -> Layer 2 (chassis card) -> Layer 3 (editor card) */}
       <main className="editor-pane">
         {/* macOS Overlay titlebar med flikrad, snabbnotering och Fliköversikt (bara i Tauri-datorappen) */}
         {IS_DESKTOP_APP && !focusMode && (
@@ -3945,6 +3952,8 @@ export function App() {
         {IS_DESKTOP_APP && focusMode && (
           <div className="desktop-titlebar-focus" data-tauri-drag-region />
         )}
+
+        <div className={`chassis-card${hasStatusFloor ? ' has-status-floor' : ''}`}>
 
         {/* Utgången session (401) — behåller all text och erbjuder återinloggning */}
         {sessionExpired && doc && (
@@ -4161,7 +4170,7 @@ export function App() {
                 aria-label="Avsluta fokusläge"
                 onClick={() => setFocusMode(false)}
               >
-                <Minimize2 size={15} strokeWidth={1.9} />
+                <CornersIn size={16} weight="regular" />
               </button>
             )}
             {showDesktopSidebar && sidebarElement}
@@ -4386,7 +4395,7 @@ export function App() {
                       disabled={desktopSettingsBusy}
                       onClick={() => void handlePickMainFolder()}
                     >
-                      <FolderOpen size={15} strokeWidth={1.85} />
+                      <FolderOpen size={15} weight="regular" />
                       <span>Välj huvudmapp…</span>
                     </button>
                   </div>
@@ -4410,13 +4419,14 @@ export function App() {
           </div>
         </div>
 
-        {doc && viewport === 'desktop' && !focusMode && (
+        {hasStatusFloor && doc && (
           <StatusBar
             stats={docStats}
             mtime={doc.mtime}
             birthtime={doc.birthtime}
           />
         )}
+        </div>
 
         {doc && (viewport === 'mobile' || viewport === 'tablet') && (
           <MobileFormatBar
@@ -4465,25 +4475,29 @@ export function App() {
           aria-label="Osparade ändringar eller konflikt"
         >
           <div className="modal-card">
-            <h3>
-              {pendingCloseGuard.kind === 'app'
-                ? 'Osparade ändringar innan avslut'
-                : 'Kunde inte spara fliken'}
-            </h3>
-            <p className="modal-body-text">
-              {pendingCloseGuard.fileNames.length === 1 ? (
-                <>
-                  <strong>{pendingCloseGuard.fileNames[0]}</strong> har en olöst
-                  sparningskonflikt eller ett sparningsfel.
-                </>
-              ) : (
-                <>
-                  Följande flikar har olösta sparningskonflikter eller sparningsfel:{' '}
-                  <strong>{pendingCloseGuard.fileNames.join(', ')}</strong>.
-                </>
-              )}
-            </p>
-            <div className="modal-actions">
+            <div className="modal-header">
+              <h3 className="modal-title">
+                {pendingCloseGuard.kind === 'app'
+                  ? 'Osparade ändringar innan avslut'
+                  : 'Kunde inte spara fliken'}
+              </h3>
+            </div>
+            <div className="modal-body">
+              <p className="modal-body-text">
+                {pendingCloseGuard.fileNames.length === 1 ? (
+                  <>
+                    <strong>{pendingCloseGuard.fileNames[0]}</strong> har en olöst
+                    sparningskonflikt eller ett sparningsfel.
+                  </>
+                ) : (
+                  <>
+                    Följande flikar har olösta sparningskonflikter eller sparningsfel:{' '}
+                    <strong>{pendingCloseGuard.fileNames.join(', ')}</strong>.
+                  </>
+                )}
+              </p>
+            </div>
+            <div className="modal-footer">
               <button
                 type="button"
                 className="btn"

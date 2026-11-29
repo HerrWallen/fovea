@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { RotateCcw, Trash2, X } from 'lucide-react';
+import { ArrowCounterClockwise, Trash, X } from '@phosphor-icons/react';
 import { ApiError, listTrash, restoreTrashFile, TrashItem, TrashRestoreResponse } from '../api';
 import { getParentDir } from '../lib/storage';
 
@@ -104,8 +104,11 @@ export function TrashModal({ onRestored, onUnauthorized, onClose }: TrashModalPr
       <div className="modal-card trash-modal-card">
         <div className="modal-header">
           <h2 className="modal-title trash-modal-title">
-            <Trash2 size={16} strokeWidth={1.9} />
+            <Trash size={16} weight="regular" />
             <span>Papperskorg</span>
+            {!loading && items.length > 0 && (
+              <span className="modal-count-badge">{items.length}</span>
+            )}
           </h2>
           <button
             type="button"
@@ -114,7 +117,7 @@ export function TrashModal({ onRestored, onUnauthorized, onClose }: TrashModalPr
             disabled={restoringPath !== null}
             aria-label="Stäng"
           >
-            <X size={16} />
+            <X size={15} weight="regular" />
           </button>
         </div>
 
@@ -134,7 +137,7 @@ export function TrashModal({ onRestored, onUnauthorized, onClose }: TrashModalPr
                   <div className="trash-item-info">
                     <span className="trash-item-name">{item.name}</span>
                     <span className="trash-item-meta">
-                      {parent ? `${parent} · ` : ''}
+                      {parent ? `${parent.split('/').join(' / ')} · ` : ''}
                       {formatTrashDate(item.mtime)}
                     </span>
                   </div>
@@ -144,7 +147,7 @@ export function TrashModal({ onRestored, onUnauthorized, onClose }: TrashModalPr
                     disabled={restoringPath !== null}
                     onClick={() => void handleRestore(item)}
                   >
-                    <RotateCcw size={13} strokeWidth={2} />
+                    <ArrowCounterClockwise size={13} weight="regular" />
                     <span>{busy ? 'Återställer…' : 'Återställ'}</span>
                   </button>
                 </li>
@@ -152,6 +155,10 @@ export function TrashModal({ onRestored, onUnauthorized, onClose }: TrashModalPr
             })}
           </ul>
         )}
+
+        <div className="modal-footer-note">
+          Filer i papperskorgen ligger kvar i mappen tills de tas bort manuellt.
+        </div>
       </div>
     </div>
   );

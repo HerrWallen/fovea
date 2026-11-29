@@ -1,5 +1,5 @@
 import { KeyboardEvent, useEffect, useRef } from 'react';
-import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, CaretDown, CaretRight, X } from '@phosphor-icons/react';
 
 interface DocumentSearchBarProps {
   query: string;
@@ -89,7 +89,7 @@ export function DocumentSearchBar({
           aria-expanded={showReplace}
           onClick={onToggleReplace}
         >
-          {showReplace ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+          {showReplace ? <CaretDown size={13} weight="bold" /> : <CaretRight size={13} weight="bold" />}
         </button>
 
         <input
@@ -120,7 +120,7 @@ export function DocumentSearchBar({
           disabled={totalMatches === 0}
           onClick={() => onStepMatch(-1)}
         >
-          <ArrowUp size={14} />
+          <ArrowUp size={14} weight="regular" />
         </button>
         <button
           type="button"
@@ -130,7 +130,7 @@ export function DocumentSearchBar({
           disabled={totalMatches === 0}
           onClick={() => onStepMatch(1)}
         >
-          <ArrowDown size={14} />
+          <ArrowDown size={14} weight="regular" />
         </button>
         <button
           type="button"
@@ -139,7 +139,7 @@ export function DocumentSearchBar({
           aria-label="Stäng dokumentsök"
           onClick={onClose}
         >
-          <X size={14} />
+          <X size={14} weight="regular" />
         </button>
       </div>
 

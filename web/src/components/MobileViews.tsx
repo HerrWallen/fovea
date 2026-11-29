@@ -1,5 +1,5 @@
 import { FormEvent, useMemo, useState } from 'react';
-import { CloudOff } from 'lucide-react';
+import { CloudSlash, FileText, Folder } from '@phosphor-icons/react';
 import { getBaseName, getParentDir, matchesSearch } from '../lib/storage';
 
 interface MobileStartScreenProps {
@@ -37,7 +37,7 @@ export function MobileStartScreen({
 
         {pendingQueueCount > 0 && (
           <div className="mobile-queue-status" role="status">
-            <CloudOff size={15} strokeWidth={2} />
+            <CloudSlash size={15} weight="regular" />
             <span>
               {pendingQueueCount === 1
                 ? '1 ändring väntar på anslutning'
@@ -283,8 +283,12 @@ export function MobileFileBrowser({
                     }}
                   >
                     <span className="mobile-list-title">
-                      {item.type === 'dir' ? '📁 ' : ''}
-                      {item.name}
+                      {item.type === 'dir' ? (
+                        <Folder size={15} weight="regular" className="tree-node-icon" aria-hidden="true" />
+                      ) : (
+                        <FileText size={15} weight="regular" className="tree-node-icon" aria-hidden="true" />
+                      )}
+                      <span>{item.name}</span>
                     </span>
                     {item.parent && <span className="mobile-list-sub">{item.parent}</span>}
                   </button>
@@ -310,8 +314,12 @@ export function MobileFileBrowser({
                   }}
                 >
                   <span className="mobile-list-title">
-                    {entry.type === 'dir' ? '📁 ' : ''}
-                    {entry.name}
+                    {entry.type === 'dir' ? (
+                      <Folder size={15} weight="regular" className="tree-node-icon" aria-hidden="true" />
+                    ) : (
+                      <FileText size={15} weight="regular" className="tree-node-icon" aria-hidden="true" />
+                    )}
+                    <span>{entry.name}</span>
                   </span>
                 </button>
               </li>

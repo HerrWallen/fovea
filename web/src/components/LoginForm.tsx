@@ -1,5 +1,6 @@
 import { FormEvent, useState } from 'react';
 import { login } from '../api';
+import { SimpLogo } from './SimpLogo';
 
 interface LoginFormProps {
   title?: string;
@@ -9,7 +10,7 @@ interface LoginFormProps {
 }
 
 export function LoginForm({
-  title = 'simp-md',
+  title = 'Logga in',
   subtitle = 'Logga in för att komma åt dina anteckningar.',
   onSuccess,
   onCancel,
@@ -37,8 +38,9 @@ export function LoginForm({
   return (
     <div className="login-card">
       <div className="login-header">
+        <SimpLogo size={36} />
         <h1 className="login-title">{title}</h1>
-        <p className="login-subtitle">{subtitle}</p>
+        {subtitle && <p className="login-subtitle">{subtitle}</p>}
       </div>
 
       <form className="login-form" onSubmit={(e) => void handleSubmit(e)}>

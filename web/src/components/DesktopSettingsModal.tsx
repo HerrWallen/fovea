@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useState } from 'react';
-import { FolderOpen, Settings, X } from 'lucide-react';
+import { FolderOpen, GearSix, X } from '@phosphor-icons/react';
 import type { DesktopSettings } from '../lib/desktop';
 
 interface DesktopSettingsModalProps {
@@ -58,7 +58,7 @@ export function DesktopSettingsModal({
       <div className="modal-card desktop-settings-card">
         <div className="modal-header">
           <h2 className="modal-title desktop-settings-title">
-            <Settings size={16} strokeWidth={1.9} />
+            <GearSix size={16} weight="regular" />
             <span>Inställningar</span>
           </h2>
           <button
@@ -68,72 +68,74 @@ export function DesktopSettingsModal({
             disabled={busy}
             aria-label="Stäng"
           >
-            <X size={16} />
+            <X size={15} weight="regular" />
           </button>
         </div>
 
-        <div className="desktop-settings-section">
-          <div className="desktop-settings-label">Huvudmapp</div>
-          <div className="desktop-settings-folder-row">
-            <div
-              className={`desktop-settings-path ${
-                settings.mainFolderStatus === 'missing' ? 'is-missing' : ''
-              }`}
-              title={settings.mainFolder ?? 'Ingen huvudmapp vald'}
-            >
-              {settings.mainFolder ?? 'Ingen huvudmapp vald'}
-            </div>
-            <button
-              type="button"
-              className="btn"
-              disabled={busy}
-              onClick={() => void onPickMainFolder()}
-            >
-              <FolderOpen size={14} strokeWidth={1.85} />
-              <span>{settings.mainFolder ? 'Byt mapp…' : 'Välj mapp…'}</span>
-            </button>
-          </div>
-          {settings.mainFolderStatus === 'missing' && settings.mainFolderError && (
-            <div className="error-inline">{settings.mainFolderError}</div>
-          )}
-        </div>
-
         <form className="desktop-settings-form" onSubmit={handleSubmit}>
-          <label className="desktop-settings-field">
-            <span className="desktop-settings-label">Inkorgsmapp</span>
-            <input
-              type="text"
-              className="text-input"
-              placeholder="Tom = huvudmappens rot (eller inbox)"
-              value={inboxDir}
-              onChange={(e) => setInboxDir(e.target.value)}
-              disabled={busy}
-            />
-            <span className="desktop-settings-hint">
-              Relativ sökväg inuti huvudmappen för nya snabbanteckningar. Skapas automatiskt vid
-              behov.
-            </span>
-          </label>
+          <div className="modal-body">
+            <div className="desktop-settings-section">
+              <div className="desktop-settings-label">Huvudmapp</div>
+              <div className="desktop-settings-folder-row">
+                <div
+                  className={`desktop-settings-path ${
+                    settings.mainFolderStatus === 'missing' ? 'is-missing' : ''
+                  }`}
+                  title={settings.mainFolder ?? 'Ingen huvudmapp vald'}
+                >
+                  {settings.mainFolder ?? 'Ingen huvudmapp vald'}
+                </div>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={busy}
+                  onClick={() => void onPickMainFolder()}
+                >
+                  <FolderOpen size={14} weight="regular" />
+                  <span>{settings.mainFolder ? 'Byt mapp…' : 'Välj mapp…'}</span>
+                </button>
+              </div>
+              {settings.mainFolderStatus === 'missing' && settings.mainFolderError && (
+                <div className="error-inline">{settings.mainFolderError}</div>
+              )}
+            </div>
 
-          <label className="desktop-settings-field">
-            <span className="desktop-settings-label">Bilagemapp</span>
-            <input
-              type="text"
-              className="text-input"
-              placeholder="attachments"
-              value={assetsDir}
-              onChange={(e) => setAssetsDir(e.target.value)}
-              disabled={busy}
-            />
-            <span className="desktop-settings-hint">
-              Relativ sökväg inuti huvudmappen där inklistrade och släppta bilder sparas (standard:
-              attachments).
-            </span>
-          </label>
+            <label className="desktop-settings-field">
+              <span className="desktop-settings-label">Inkorgsmapp</span>
+              <input
+                type="text"
+                className="text-input"
+                placeholder="Tom = huvudmappens rot (eller inbox)"
+                value={inboxDir}
+                onChange={(e) => setInboxDir(e.target.value)}
+                disabled={busy}
+              />
+              <span className="desktop-settings-hint">
+                Relativ sökväg inuti huvudmappen för nya snabbanteckningar. Skapas automatiskt vid
+                behov.
+              </span>
+            </label>
 
-          {error && <div className="error-inline">{error}</div>}
+            <label className="desktop-settings-field">
+              <span className="desktop-settings-label">Bilagemapp</span>
+              <input
+                type="text"
+                className="text-input"
+                placeholder="attachments"
+                value={assetsDir}
+                onChange={(e) => setAssetsDir(e.target.value)}
+                disabled={busy}
+              />
+              <span className="desktop-settings-hint">
+                Relativ sökväg inuti huvudmappen där inklistrade och släppta bilder sparas (standard:
+                attachments).
+              </span>
+            </label>
 
-          <div className="desktop-settings-actions">
+            {error && <div className="error-inline">{error}</div>}
+          </div>
+
+          <div className="modal-footer">
             <button type="button" className="btn" onClick={onClose} disabled={busy}>
               Avbryt
             </button>

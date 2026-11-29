@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { X } from 'lucide-react';
+import { X } from '@phosphor-icons/react';
 
 interface ImageLightboxProps {
   src: string;
@@ -51,7 +51,7 @@ export function ImageLightbox({ src, alt, onClose }: ImageLightboxProps) {
         title="Stäng (Esc)"
         onClick={onClose}
       >
-        <X size={20} strokeWidth={2.2} />
+        <X size={19} weight="regular" />
       </button>
 
       <div
