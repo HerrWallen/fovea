@@ -3,14 +3,17 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 use std::cmp::Ordering;
 use std::collections::HashSet;
-use std::fs::{self, Metadata, OpenOptions};
-use std::io::Write;
+use std::fs::{self, File, Metadata, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use unicode_normalization::UnicodeNormalization;
 
 const TRASH_DIR_NAME: &str = ".trash";
-const MAX_SEARCH_FILE_BYTES: u64 = 2 * 1024 * 1024;
+pub const MAX_TEXT_FILE_BYTES: u64 = 2 * 1024 * 1024;
+pub const MAX_IMAGE_FILE_BYTES: u64 = 25 * 1024 * 1024;
+pub const MAX_PDF_FILE_BYTES: u64 = 50 * 1024 * 1024;
+const MAX_SEARCH_FILE_BYTES: u64 = MAX_TEXT_FILE_BYTES;
 const MAX_SEARCH_FILE_HITS: usize = 50;
 const DEFAULT_SEARCH_MAX_SNIPPETS: usize = 2;
 const MIN_SEARCH_MAX_SNIPPETS: usize = 1;
@@ -20,10 +23,11 @@ const MIN_SEARCH_CONTEXT_CHARS: usize = 40;
 const MAX_SEARCH_CONTEXT_CHARS: usize = 300;
 pub const MAX_UPLOAD_IMAGE_BYTES: usize = 10 * 1024 * 1024;
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct SearchContentOptions {
     pub max_snippets: Option<i64>,
     pub context_chars: Option<i64>,
+    pub assets_dir: Option<String>,
 }
 
 fn clamp_search_usize(raw: Option<i64>, fallback: usize, min: usize, max: usize) -> usize {
@@ -110,6 +114,8 @@ pub struct FileMeta {
     pub mtime: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub birthtime: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -122,6 +128,10 @@ pub struct FileResponse {
     pub mtime: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub birthtime: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+    pub read_only: bool,
+    pub encoding_warning: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -230,6 +240,8 @@ pub struct ImageAssetResponse {
     pub data: Vec<u8>,
     pub content_type: &'static str,
     pub is_svg: bool,
+    pub is_pdf: bool,
+    pub file_name: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -404,6 +416,47 @@ fn is_windows_drive_prefix(s: &str) -> bool {
     bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileCategory {
+    Markdown,
+    EditableText,
+    ReadOnlyLog,
+    Image,
+    Pdf,
+}
+
+pub fn get_file_category(name: &str) -> Option<FileCategory> {
+    let ext = Path::new(name)
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())?;
+    match ext.as_str() {
+        "md" => Some(FileCategory::Markdown),
+        "txt" | "json" | "yaml" | "yml" | "csv" => Some(FileCategory::EditableText),
+        "log" => Some(FileCategory::ReadOnlyLog),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" => Some(FileCategory::Image),
+        "pdf" => Some(FileCategory::Pdf),
+        _ => None,
+    }
+}
+
+pub fn is_allowed_file(name: &str) -> bool {
+    get_file_category(name).is_some()
+}
+
+pub fn is_searchable_text_file(name: &str) -> bool {
+    matches!(
+        get_file_category(name),
+        Some(FileCategory::Markdown | FileCategory::EditableText | FileCategory::ReadOnlyLog)
+    )
+}
+
+fn is_inside_assets_dir(rel_path: &str, normalized_assets_dir: &str) -> bool {
+    !normalized_assets_dir.is_empty()
+        && (rel_path == normalized_assets_dir
+            || rel_path.starts_with(&format!("{normalized_assets_dir}/")))
+}
+
 fn is_markdown_file(name: &str) -> bool {
     name.to_ascii_lowercase().ends_with(".md")
 }
@@ -420,6 +473,27 @@ fn get_allowed_image_mime(file_name: &str) -> Option<&'static str> {
         "webp" => Some("image/webp"),
         "svg" => Some("image/svg+xml"),
         _ => None,
+    }
+}
+
+fn get_download_mime(file_name: &str) -> &'static str {
+    let ext = Path::new(file_name)
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("md") => "text/markdown; charset=utf-8",
+        Some("txt") | Some("log") => "text/plain; charset=utf-8",
+        Some("csv") => "text/csv; charset=utf-8",
+        Some("json") => "application/json; charset=utf-8",
+        Some("yaml") | Some("yml") => "text/yaml; charset=utf-8",
+        Some("pdf") => "application/pdf",
+        Some("png") => "image/png",
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("svg") => "image/svg+xml",
+        _ => "application/octet-stream",
     }
 }
 
@@ -550,6 +624,40 @@ fn join_segments(root: &Path, segments: &[String]) -> PathBuf {
     path
 }
 
+fn validate_pdf_head_tail(real_path: &Path, size: u64) -> Result<(), ApiError> {
+    let invalid = || {
+        let mut details = Map::new();
+        details.insert("size".to_string(), Value::Number(size.into()));
+        ApiError::with_details(
+            422,
+            "invalid_pdf",
+            "PDF-filen är trasig eller ofullständig och kan inte förhandsvisas.",
+            details,
+        )
+    };
+    if size < 10 {
+        return Err(invalid());
+    }
+    let mut file = File::open(real_path)
+        .map_err(|e| ApiError::internal(format!("Kunde inte läsa PDF-filen: {e}")))?;
+    let mut head = [0u8; 5];
+    if file.read_exact(&mut head).is_err() || &head != b"%PDF-" {
+        return Err(invalid());
+    }
+    let tail_len = size.min(1024) as usize;
+    if file.seek(SeekFrom::End(-(tail_len as i64))).is_err() {
+        return Err(invalid());
+    }
+    let mut tail = vec![0u8; tail_len];
+    if file.read_exact(&mut tail).is_err() {
+        return Err(invalid());
+    }
+    if !tail.windows(5).any(|w| w == b"%%EOF") {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 fn split_ext(file_name: &str) -> (&str, &str) {
     match file_name.rfind('.') {
         Some(idx) if idx > 0 => (&file_name[..idx], &file_name[idx..]),
@@ -666,6 +774,40 @@ impl FsService {
         Ok(real)
     }
 
+    pub fn resolve_existing_allowed_path(&self, raw_path: &str) -> Result<PathBuf, ApiError> {
+        let segments = self.parse_relative_path(raw_path, false)?;
+        let file_name = segments.last().unwrap();
+        if !is_allowed_file(file_name) {
+            return Err(ApiError::new(
+                400,
+                "unsupported_file_type",
+                "Filtypen stöds inte.",
+            ));
+        }
+        let real = self.resolve_existing_path(&segments)?;
+        let meta = fs::metadata(&real)
+            .map_err(|e| ApiError::internal(format!("Kunde inte läsa filmetadata: {e}")))?;
+        if !meta.is_file() {
+            return Err(ApiError::new(
+                400,
+                "not_a_file",
+                "Angiven sökväg är inte en fil.",
+            ));
+        }
+        let real_name = real
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("");
+        if real_name.starts_with('.') || !is_allowed_file(real_name) {
+            return Err(ApiError::new(
+                400,
+                "unsupported_file_type",
+                "Filtypen stöds inte.",
+            ));
+        }
+        Ok(real)
+    }
+
     fn has_markdown_files_recursive(
         &self,
         dir_real: &Path,
@@ -746,12 +888,22 @@ impl FsService {
             let mut next_segs = segments.clone();
             next_segs.push(name.clone());
             let rel_path = next_segs.join("/");
+            let real_rel = entry_real
+                .strip_prefix(&self.root_real_path)
+                .ok()
+                .map(|p| {
+                    p.components()
+                        .map(|c| c.as_os_str().to_string_lossy().to_string())
+                        .collect::<Vec<_>>()
+                        .join("/")
+                })
+                .unwrap_or_default();
+            let inside_assets = is_inside_assets_dir(&rel_path, &normalized_assets_dir)
+                || (!real_rel.is_empty()
+                    && is_inside_assets_dir(&real_rel, &normalized_assets_dir));
 
             if meta.is_dir() {
-                if !normalized_assets_dir.is_empty()
-                    && (rel_path == normalized_assets_dir
-                        || rel_path.starts_with(&format!("{normalized_assets_dir}/")))
-                {
+                if inside_assets {
                     let mut visited = HashSet::new();
                     if !self.has_markdown_files_recursive(&entry_real, &mut visited) {
                         continue;
@@ -764,7 +916,13 @@ impl FsService {
                     mtime: None,
                     size: None,
                 });
-            } else if meta.is_file() && is_markdown_file(&name) {
+            } else if meta.is_file()
+                && if inside_assets {
+                    is_markdown_file(&name)
+                } else {
+                    is_allowed_file(&name)
+                }
+            {
                 entries.push(TreeEntry {
                     name,
                     path: rel_path,
@@ -783,6 +941,13 @@ impl FsService {
                     Ordering::Greater
                 };
             }
+            if a.entry_type == "file" {
+                let a_md = is_markdown_file(&a.name);
+                let b_md = is_markdown_file(&b.name);
+                if a_md != b_md {
+                    return if a_md { Ordering::Less } else { Ordering::Greater };
+                }
+            }
             natural_cmp(&a.name, &b.name)
         });
 
@@ -795,11 +960,15 @@ impl FsService {
     pub fn read_file(&self, raw_path: &str) -> Result<FileResponse, ApiError> {
         let segments = self.parse_relative_path(raw_path, false)?;
         let file_name = segments.last().unwrap().clone();
-        if !is_markdown_file(&file_name) {
+        let category = get_file_category(&file_name);
+        if !matches!(
+            category,
+            Some(FileCategory::Markdown | FileCategory::EditableText | FileCategory::ReadOnlyLog)
+        ) {
             return Err(ApiError::new(
                 400,
                 "unsupported_file_type",
-                "Endast .md-filer kan öppnas.",
+                "Endast .md och tillåtna textfiler kan öppnas som text.",
             ));
         }
 
@@ -814,8 +983,35 @@ impl FsService {
             ));
         }
 
-        let content = fs::read_to_string(&real_path)
+        let size = meta.len();
+        if category != Some(FileCategory::Markdown) && size > MAX_TEXT_FILE_BYTES {
+            let mut details = Map::new();
+            details.insert("size".to_string(), Value::Number(size.into()));
+            details.insert(
+                "maxBytes".to_string(),
+                Value::Number(MAX_TEXT_FILE_BYTES.into()),
+            );
+            details.insert("path".to_string(), Value::String(segments.join("/")));
+            details.insert("name".to_string(), Value::String(file_name));
+            details.insert("etag".to_string(), Value::String(format_etag(&meta)));
+            details.insert("mtime".to_string(), Value::String(format_mtime(&meta)));
+            if let Some(bt) = format_birthtime(&meta) {
+                details.insert("birthtime".to_string(), Value::String(bt));
+            }
+            return Err(ApiError::with_details(
+                413,
+                "file_too_large",
+                "Textfilen är större än 2 MiB och kan inte öppnas i editorn.",
+                details,
+            ));
+        }
+
+        let bytes = fs::read(&real_path)
             .map_err(|e| ApiError::internal(format!("Kunde inte läsa filen: {e}")))?;
+        let (content, encoding_warning) = match std::str::from_utf8(&bytes) {
+            Ok(valid) => (valid.to_string(), false),
+            Err(_) => (String::from_utf8_lossy(&bytes).into_owned(), true),
+        };
 
         Ok(FileResponse {
             path: segments.join("/"),
@@ -824,17 +1020,20 @@ impl FsService {
             etag: format_etag(&meta),
             mtime: format_mtime(&meta),
             birthtime: format_birthtime(&meta),
+            size: Some(size),
+            read_only: category == Some(FileCategory::ReadOnlyLog) || encoding_warning,
+            encoding_warning,
         })
     }
 
     pub fn get_file_meta(&self, raw_path: &str) -> Result<FileMeta, ApiError> {
         let segments = self.parse_relative_path(raw_path, false)?;
         let file_name = segments.last().unwrap();
-        if !is_markdown_file(file_name) {
+        if !is_allowed_file(file_name) {
             return Err(ApiError::new(
                 400,
                 "unsupported_file_type",
-                "Endast .md-filer stöds.",
+                "Filtypen stöds inte.",
             ));
         }
 
@@ -854,6 +1053,7 @@ impl FsService {
             etag: format_etag(&meta),
             mtime: format_mtime(&meta),
             birthtime: format_birthtime(&meta),
+            size: Some(meta.len()),
         })
     }
 
@@ -997,6 +1197,9 @@ impl FsService {
             etag: format_etag(&meta),
             mtime: format_mtime(&meta),
             birthtime: format_birthtime(&meta),
+            size: Some(meta.len()),
+            read_only: false,
+            encoding_warning: false,
         })
     }
 
@@ -1009,11 +1212,22 @@ impl FsService {
     ) -> Result<FileMeta, ApiError> {
         let segments = self.parse_relative_path(raw_path, false)?;
         let file_name = segments.last().unwrap();
-        if !is_markdown_file(file_name) {
+        let category = get_file_category(file_name);
+        if category == Some(FileCategory::ReadOnlyLog) {
+            return Err(ApiError::new(
+                403,
+                "read_only_file",
+                "Loggfiler (.log) öppnas alltid i läsläge och kan inte ändras.",
+            ));
+        }
+        if !matches!(
+            category,
+            Some(FileCategory::Markdown | FileCategory::EditableText)
+        ) {
             return Err(ApiError::new(
                 400,
                 "unsupported_file_type",
-                "Endast .md-filer kan sparas.",
+                "Endast Markdown- och redigerbara textfiler kan sparas.",
             ));
         }
 
@@ -1033,6 +1247,17 @@ impl FsService {
                 400,
                 "not_a_file",
                 "Angiven sökväg är inte en fil.",
+            ));
+        }
+
+        // Never overwrite a non-UTF-8 file from the editor
+        let existing_bytes = fs::read(&real_path)
+            .map_err(|e| ApiError::internal(format!("Kunde inte kontrollera filkodning: {e}")))?;
+        if std::str::from_utf8(&existing_bytes).is_err() {
+            return Err(ApiError::new(
+                403,
+                "invalid_utf8_readonly",
+                "Filen på disk är inte kodad i UTF-8 och är låst i läsläge för att undvika dataförlust.",
             ));
         }
 
@@ -1091,6 +1316,7 @@ impl FsService {
             etag: format_etag(&new_meta),
             mtime: format_mtime(&new_meta),
             birthtime: format_birthtime(&new_meta),
+            size: Some(new_meta.len()),
         })
     }
 
@@ -1110,7 +1336,14 @@ impl FsService {
         let mut visited = HashSet::new();
         visited.insert(self.root_real_path.clone());
 
-        self.walk_index(&self.root_real_path, &[], &mut visited, &mut dirs, &mut files);
+        self.walk_index(
+            &self.root_real_path,
+            &[],
+            &normalized_assets_dir,
+            &mut visited,
+            &mut dirs,
+            &mut files,
+        );
 
         let mut visible_dirs = dirs;
         if !normalized_assets_dir.is_empty() {
@@ -1136,6 +1369,7 @@ impl FsService {
         &self,
         current_dir: &Path,
         rel_segments: &[String],
+        normalized_assets_dir: &str,
         visited: &mut HashSet<PathBuf>,
         dirs: &mut Vec<String>,
         files: &mut Vec<String>,
@@ -1161,14 +1395,43 @@ impl FsService {
             let mut next_segs = rel_segments.to_vec();
             next_segs.push(name.clone());
             let rel_path = next_segs.join("/");
+            let real_rel = real
+                .strip_prefix(&self.root_real_path)
+                .ok()
+                .map(|p| {
+                    p.components()
+                        .map(|c| c.as_os_str().to_string_lossy().to_string())
+                        .collect::<Vec<_>>()
+                        .join("/")
+                })
+                .unwrap_or_default();
+            let inside_assets = is_inside_assets_dir(&rel_path, normalized_assets_dir)
+                || (!real_rel.is_empty() && is_inside_assets_dir(&real_rel, normalized_assets_dir));
 
             if meta.is_dir() {
                 if !visited.insert(real.clone()) {
                     continue;
                 }
-                dirs.push(rel_path);
-                self.walk_index(&real, &next_segs, visited, dirs, files);
-            } else if meta.is_file() && is_markdown_file(&name) {
+                if !inside_assets
+                    || self.has_markdown_files_recursive(&real, &mut HashSet::new())
+                {
+                    dirs.push(rel_path);
+                }
+                self.walk_index(
+                    &real,
+                    &next_segs,
+                    normalized_assets_dir,
+                    visited,
+                    dirs,
+                    files,
+                );
+            } else if meta.is_file()
+                && if inside_assets {
+                    is_markdown_file(&name)
+                } else {
+                    is_allowed_file(&name)
+                }
+            {
                 files.push(rel_path);
             }
         }
@@ -1253,18 +1516,101 @@ impl FsService {
         })
     }
 
-    pub fn rename_file(&self, raw_path: &str, raw_new_name: &str) -> Result<MoveRenameResponse, ApiError> {
-        let segments = self.parse_relative_path(raw_path, false)?;
-        let old_name = segments.last().unwrap().clone();
-        if !is_markdown_file(&old_name) {
+    fn normalize_renamed_file_name(&self, old_name: &str, raw_new_name: &str) -> Result<String, ApiError> {
+        let trimmed = raw_new_name.trim();
+        if trimmed.is_empty() {
             return Err(ApiError::new(
                 400,
-                "unsupported_file_type",
-                "Endast .md-filer kan döpas om.",
+                "invalid_filename",
+                "Filnamn får inte vara tomt.",
+            ));
+        }
+        if trimmed.contains('/')
+            || trimmed.contains('\\')
+            || trimmed.contains('\0')
+            || trimmed.contains("..")
+        {
+            return Err(ApiError::new(
+                400,
+                "invalid_filename",
+                "Filnamnet innehåller ogiltiga tecken.",
+            ));
+        }
+        if trimmed.starts_with('.') {
+            return Err(ApiError::new(
+                400,
+                "invalid_filename",
+                "Filnamnet får inte börja med punkt.",
             ));
         }
 
-        let new_name = self.normalize_new_file_name(raw_new_name)?;
+        let (_, old_ext) = split_ext(old_name);
+
+        if is_markdown_file(old_name) {
+            let lower = trimmed.to_ascii_lowercase();
+            if lower.ends_with(".md") {
+                if trimmed.len() <= 3 {
+                    return Err(ApiError::new(
+                        400,
+                        "invalid_filename",
+                        "Filnamnet saknar namn före filändelsen.",
+                    ));
+                }
+                let stem = &trimmed[..trimmed.len() - 3];
+                let ext = if old_ext.is_empty() { ".md" } else { old_ext };
+                return Ok(format!("{stem}{ext}"));
+            }
+            let (_, typed_ext) = split_ext(trimmed);
+            if !typed_ext.is_empty()
+                && !typed_ext.eq_ignore_ascii_case(".md")
+                && get_file_category(trimmed).is_some()
+            {
+                return Err(ApiError::new(
+                    400,
+                    "extension_change_forbidden",
+                    "Filändelsen är låst och kan inte ändras.",
+                ));
+            }
+            let ext = if old_ext.is_empty() { ".md" } else { old_ext };
+            return Ok(format!("{trimmed}{ext}"));
+        }
+
+        if !old_ext.is_empty() && trimmed.to_ascii_lowercase().ends_with(&old_ext.to_ascii_lowercase()) {
+            if trimmed.len() <= old_ext.len() {
+                return Err(ApiError::new(
+                    400,
+                    "invalid_filename",
+                    "Filnamnet saknar namn före filändelsen.",
+                ));
+            }
+            let stem = &trimmed[..trimmed.len() - old_ext.len()];
+            return Ok(format!("{stem}{old_ext}"));
+        }
+
+        let (_, typed_ext) = split_ext(trimmed);
+        if !typed_ext.is_empty() {
+            return Err(ApiError::new(
+                400,
+                "extension_change_forbidden",
+                "Filändelsen är låst och kan inte ändras.",
+            ));
+        }
+
+        Ok(format!("{trimmed}{old_ext}"))
+    }
+
+    pub fn rename_file(&self, raw_path: &str, raw_new_name: &str) -> Result<MoveRenameResponse, ApiError> {
+        let segments = self.parse_relative_path(raw_path, false)?;
+        let old_name = segments.last().unwrap().clone();
+        if !is_allowed_file(&old_name) {
+            return Err(ApiError::new(
+                400,
+                "unsupported_file_type",
+                "Filtypen kan inte döpas om.",
+            ));
+        }
+
+        let new_name = self.normalize_renamed_file_name(&old_name, raw_new_name)?;
         let source_real = self.resolve_existing_path(&segments)?;
         let source_meta = fs::metadata(&source_real)
             .map_err(|e| ApiError::internal(format!("Kunde inte läsa filmetadata: {e}")))?;
@@ -1325,11 +1671,11 @@ impl FsService {
     pub fn move_file(&self, raw_path: &str, raw_target_dir: &str) -> Result<MoveRenameResponse, ApiError> {
         let segments = self.parse_relative_path(raw_path, false)?;
         let file_name = segments.last().unwrap().clone();
-        if !is_markdown_file(&file_name) {
+        if !is_allowed_file(&file_name) {
             return Err(ApiError::new(
                 400,
                 "unsupported_file_type",
-                "Endast .md-filer kan flyttas.",
+                "Filtypen kan inte flyttas.",
             ));
         }
 
@@ -1475,6 +1821,9 @@ impl FsService {
             etag: format_etag(&meta),
             mtime: format_mtime(&meta),
             birthtime: format_birthtime(&meta),
+            size: Some(meta.len()),
+            read_only: false,
+            encoding_warning: false,
         })
     }
 
@@ -1483,14 +1832,38 @@ impl FsService {
         raw_path: &str,
         raw_from_dir: &str,
     ) -> Result<ImageAssetResponse, ApiError> {
+        self.read_asset_with_options(raw_path, raw_from_dir, false)
+    }
+
+    pub fn read_asset_with_options(
+        &self,
+        raw_path: &str,
+        raw_from_dir: &str,
+        download: bool,
+    ) -> Result<ImageAssetResponse, ApiError> {
         let segments = self.parse_relative_path(raw_path, false)?;
         let file_name = segments.last().unwrap().clone();
-        let Some(content_type) = get_allowed_image_mime(&file_name) else {
-            return Err(ApiError::new(
-                403,
-                "unsupported_asset_type",
-                "Endast tillåtna bildformat (png, jpg, jpeg, gif, webp, svg) kan visas.",
-            ));
+        let category = get_file_category(&file_name);
+        let content_type = if download {
+            if !is_allowed_file(&file_name) {
+                return Err(ApiError::new(
+                    403,
+                    "unsupported_asset_type",
+                    "Filtypen tillåts inte för nedladdning.",
+                ));
+            }
+            get_download_mime(&file_name)
+        } else if category == Some(FileCategory::Pdf) {
+            "application/pdf"
+        } else {
+            let Some(mime) = get_allowed_image_mime(&file_name) else {
+                return Err(ApiError::new(
+                    403,
+                    "unsupported_asset_type",
+                    "Endast tillåtna bildformat (png, jpg, jpeg, gif, webp, svg) och PDF kan visas.",
+                ));
+            };
+            mime
         };
 
         let from_segments = if raw_from_dir.is_empty() {
@@ -1507,13 +1880,13 @@ impl FsService {
         }
         candidates.push(segments.clone());
 
-        let mut resolved_real: Option<PathBuf> = None;
+        let mut resolved_real: Option<(PathBuf, u64)> = None;
         for cand in candidates {
             match self.resolve_existing_path(&cand) {
                 Ok(real) => {
                     if let Ok(meta) = fs::metadata(&real) {
                         if meta.is_file() {
-                            resolved_real = Some(real);
+                            resolved_real = Some((real, meta.len()));
                             break;
                         }
                     }
@@ -1523,21 +1896,74 @@ impl FsService {
             }
         }
 
-        if resolved_real.is_none() && segments.len() == 1 {
-            resolved_real = self.find_image_by_name(&file_name);
+        if resolved_real.is_none()
+            && segments.len() == 1
+            && !download
+            && category == Some(FileCategory::Image)
+        {
+            if let Some(found) = self.find_image_by_name(&file_name) {
+                if let Ok(meta) = fs::metadata(&found) {
+                    if meta.is_file() {
+                        resolved_real = Some((found, meta.len()));
+                    }
+                }
+            }
         }
 
-        let Some(real_path) = resolved_real else {
-            return Err(ApiError::new(404, "not_found", "Bilden hittades inte."));
+        let Some((real_path, size)) = resolved_real else {
+            return Err(ApiError::new(404, "not_found", "Filen hittades inte."));
         };
 
+        if !download {
+            if category == Some(FileCategory::Pdf) && size > MAX_PDF_FILE_BYTES {
+                let mut details = Map::new();
+                details.insert("size".to_string(), Value::Number(size.into()));
+                details.insert(
+                    "maxBytes".to_string(),
+                    Value::Number(MAX_PDF_FILE_BYTES.into()),
+                );
+                return Err(ApiError::with_details(
+                    413,
+                    "file_too_large",
+                    "PDF-filen är större än 50 MiB och kan inte visas i appen.",
+                    details,
+                ));
+            }
+            if category == Some(FileCategory::Image) && size > MAX_IMAGE_FILE_BYTES {
+                let mut details = Map::new();
+                details.insert("size".to_string(), Value::Number(size.into()));
+                details.insert(
+                    "maxBytes".to_string(),
+                    Value::Number(MAX_IMAGE_FILE_BYTES.into()),
+                );
+                return Err(ApiError::with_details(
+                    413,
+                    "file_too_large",
+                    "Bilden är större än 25 MiB och kan inte visas i appen.",
+                    details,
+                ));
+            }
+        }
+
+        if !download && category == Some(FileCategory::Pdf) {
+            validate_pdf_head_tail(&real_path, size)?;
+        }
+
         let data = fs::read(&real_path)
-            .map_err(|e| ApiError::internal(format!("Kunde inte läsa bilden: {e}")))?;
+            .map_err(|e| ApiError::internal(format!("Kunde inte läsa filen: {e}")))?;
+
+        let resolved_name = real_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&file_name)
+            .to_string();
 
         Ok(ImageAssetResponse {
             data,
             content_type,
             is_svg: content_type == "image/svg+xml",
+            is_pdf: content_type == "application/pdf",
+            file_name: resolved_name,
         })
     }
 
@@ -1675,11 +2101,11 @@ impl FsService {
     pub fn trash_file(&self, raw_path: &str) -> Result<TrashFileResponse, ApiError> {
         let segments = self.parse_relative_path(raw_path, false)?;
         let file_name = segments.last().unwrap().clone();
-        if !is_markdown_file(&file_name) {
+        if !is_allowed_file(&file_name) {
             return Err(ApiError::new(
                 400,
                 "unsupported_file_type",
-                "Endast .md-filer kan flyttas till papperskorgen.",
+                "Filtypen kan inte flyttas till papperskorgen.",
             ));
         }
 
@@ -1829,7 +2255,7 @@ impl FsService {
                     continue;
                 }
                 self.walk_trash(trash_root, &real, &next_segs, visited, collected);
-            } else if meta.is_file() && is_markdown_file(&name) {
+            } else if meta.is_file() && is_allowed_file(&name) {
                 let mtime_ns = meta.modified().map(system_time_to_nanos).unwrap_or(0);
                 collected.push((
                     TrashItem {
@@ -1847,11 +2273,11 @@ impl FsService {
     pub fn restore_trash_file(&self, raw_trash_path: &str) -> Result<TrashRestoreResponse, ApiError> {
         let segments = self.parse_relative_path(raw_trash_path, false)?;
         let file_name = segments.last().unwrap().clone();
-        if !is_markdown_file(&file_name) {
+        if !is_allowed_file(&file_name) {
             return Err(ApiError::new(
                 400,
                 "unsupported_file_type",
-                "Endast .md-filer kan återställas.",
+                "Filtypen kan inte återställas.",
             ));
         }
 
@@ -2029,10 +2455,25 @@ impl FsService {
             ));
         }
 
+        let normalized_assets_dir = validate_relative_dir_path(
+            match options.assets_dir.as_deref() {
+                Some(raw) if !raw.trim().is_empty() => raw,
+                _ => "attachments",
+            },
+            "ASSETS_DIR",
+        )?
+        .join("/");
+
         let mut candidates: Vec<(String, String, PathBuf)> = Vec::new();
         let mut visited = HashSet::new();
         visited.insert(start_real_dir.clone());
-        self.collect_search_candidates(&start_real_dir, &dir_segments, &mut visited, &mut candidates);
+        self.collect_search_candidates(
+            &start_real_dir,
+            &dir_segments,
+            &normalized_assets_dir,
+            &mut visited,
+            &mut candidates,
+        );
 
         candidates.sort_by(|a, b| natural_cmp(&a.0, &b.0));
 
@@ -2106,6 +2547,7 @@ impl FsService {
         &self,
         dir_real: &Path,
         rel_segments: &[String],
+        normalized_assets_dir: &str,
         visited: &mut HashSet<PathBuf>,
         candidates: &mut Vec<(String, String, PathBuf)>,
     ) {
@@ -2129,17 +2571,40 @@ impl FsService {
 
             let mut next_segs = rel_segments.to_vec();
             next_segs.push(name.clone());
+            let rel_path = next_segs.join("/");
+            let real_rel = real
+                .strip_prefix(&self.root_real_path)
+                .ok()
+                .map(|p| {
+                    p.components()
+                        .map(|c| c.as_os_str().to_string_lossy().to_string())
+                        .collect::<Vec<_>>()
+                        .join("/")
+                })
+                .unwrap_or_default();
+            let inside_assets = is_inside_assets_dir(&rel_path, normalized_assets_dir)
+                || (!real_rel.is_empty() && is_inside_assets_dir(&real_rel, normalized_assets_dir));
 
             if meta.is_dir() {
                 if !visited.insert(real.clone()) {
                     continue;
                 }
-                self.collect_search_candidates(&real, &next_segs, visited, candidates);
+                self.collect_search_candidates(
+                    &real,
+                    &next_segs,
+                    normalized_assets_dir,
+                    visited,
+                    candidates,
+                );
             } else if meta.is_file()
-                && is_markdown_file(&name)
+                && if inside_assets {
+                    is_markdown_file(&name)
+                } else {
+                    is_searchable_text_file(&name)
+                }
                 && meta.len() <= MAX_SEARCH_FILE_BYTES
             {
-                candidates.push((next_segs.join("/"), name, real));
+                candidates.push((rel_path, name, real));
             }
         }
     }
@@ -2447,6 +2912,7 @@ mod tests {
                 SearchContentOptions {
                     max_snippets: Some(4),
                     context_chars: Some(180),
+                    ..Default::default()
                 },
             )
             .unwrap();
@@ -2463,6 +2929,7 @@ mod tests {
                 SearchContentOptions {
                     max_snippets: Some(-5),
                     context_chars: Some(5),
+                    ..Default::default()
                 },
             )
             .unwrap();
@@ -2476,6 +2943,7 @@ mod tests {
                 SearchContentOptions {
                     max_snippets: Some(999),
                     context_chars: Some(9999),
+                    ..Default::default()
                 },
             )
             .unwrap();
@@ -2615,5 +3083,253 @@ mod tests {
                 .status,
             404
         );
+    }
+
+    #[test]
+    fn allowlist_sorting_assets_exclusion_and_text_search_parity() {
+        let (_tmp, svc) = make_service();
+        fs::create_dir_all(svc.root_real_path.join("Mapp")).unwrap();
+        fs::create_dir_all(svc.root_real_path.join("assets")).unwrap();
+        fs::create_dir_all(svc.root_real_path.join("attachments")).unwrap();
+
+        fs::write(svc.root_real_path.join(".DS_Store"), "junk").unwrap();
+        fs::write(svc.root_real_path.join("skiss.af"), "af").unwrap();
+        fs::write(svc.root_real_path.join("alfa.png"), "kanelbulle").unwrap();
+        fs::write(svc.root_real_path.join("zeta.md"), "Här finns kanelbulle.\n").unwrap();
+        fs::write(svc.root_real_path.join("beta.pdf"), "kanelbulle").unwrap();
+        fs::write(
+            svc.root_real_path.join("data.json"),
+            "{\"k\":\"kanelbulle\"}\n",
+        )
+        .unwrap();
+        fs::write(svc.root_real_path.join("app.log"), "[INFO] kanelbulle\n").unwrap();
+        fs::write(
+            svc.root_real_path.join("assets").join("ref.png"),
+            "png",
+        )
+        .unwrap();
+        // Även när en .md råkar ligga i ASSETS_DIR ska icke-.md där förbli dolda
+        fs::write(
+            svc.root_real_path.join("attachments").join("index.md"),
+            "attachments-md",
+        )
+        .unwrap();
+        fs::write(
+            svc.root_real_path.join("attachments").join("pasted.png"),
+            "png",
+        )
+        .unwrap();
+        fs::write(
+            svc.root_real_path.join("attachments").join("hemmis.txt"),
+            "kanelbulle",
+        )
+        .unwrap();
+        // Icke-UTF-8 CSV hoppas över i innehållssökning och flaggas som läsläge vid läsning
+        fs::write(
+            svc.root_real_path.join("win1252.csv"),
+            [0x6b, 0x61, 0x6e, 0x65, 0x6c, 0x62, 0x75, 0x6c, 0x6c, 0x65, 0xe5],
+        )
+        .unwrap();
+
+        let tree = svc.list_directory("", "attachments").unwrap();
+        let names: Vec<&str> = tree.entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "assets",
+                "attachments",
+                "Mapp",
+                "zeta.md",
+                "alfa.png",
+                "app.log",
+                "beta.pdf",
+                "data.json",
+                "win1252.csv",
+            ]
+        );
+
+        let att_tree = svc.list_directory("attachments", "attachments").unwrap();
+        assert_eq!(
+            att_tree
+                .entries
+                .iter()
+                .map(|e| e.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["index.md"]
+        );
+
+        let idx = svc.list_index("", "attachments").unwrap();
+        assert!(idx.files.contains(&"assets/ref.png".to_string()));
+        assert!(idx.files.contains(&"attachments/index.md".to_string()));
+        assert!(!idx.files.contains(&"attachments/pasted.png".to_string()));
+        assert!(!idx.files.contains(&"attachments/hemmis.txt".to_string()));
+        assert!(!idx.files.contains(&"skiss.af".to_string()));
+
+        let search = svc.search_content("kanelbulle", "").unwrap();
+        let hit_paths: Vec<&str> = search.hits.iter().map(|h| h.path.as_str()).collect();
+        assert_eq!(hit_paths, vec!["app.log", "data.json", "zeta.md"]);
+
+        // Läsläge för .log och icke-UTF-8
+        let log_res = svc.read_file("app.log").unwrap();
+        assert!(log_res.read_only);
+        assert!(!log_res.encoding_warning);
+        assert_eq!(
+            svc.save_file("app.log", "ny", Some(&log_res.etag), false)
+                .unwrap_err()
+                .status,
+            403
+        );
+
+        let csv_res = svc.read_file("win1252.csv").unwrap();
+        assert!(csv_res.read_only);
+        assert!(csv_res.encoding_warning);
+        assert_eq!(
+            svc.save_file("win1252.csv", "ny", Some(&csv_res.etag), true)
+                .unwrap_err()
+                .status,
+            403
+        );
+
+        // > 2 MiB textfil ger 413 file_too_large
+        let big = vec![b'a'; (MAX_TEXT_FILE_BYTES as usize) + 1];
+        fs::write(svc.root_real_path.join("stor.txt"), big).unwrap();
+        let too_big = svc.read_file("stor.txt").unwrap_err();
+        assert_eq!(too_big.status, 413);
+        assert_eq!(too_big.code, "file_too_large");
+    }
+
+    #[test]
+    fn rename_locked_ext_move_trash_restore_and_allowed_path_validation() {
+        let (_tmp, svc) = make_service();
+        fs::create_dir_all(svc.root_real_path.join("Arkiv")).unwrap();
+        fs::write(svc.root_real_path.join("bild.png"), b"png1").unwrap();
+        fs::write(svc.root_real_path.join("config.yml"), b"a: 1\n").unwrap();
+        fs::write(svc.root_real_path.join("rapport.pdf"), b"%PDF").unwrap();
+        fs::write(svc.root_real_path.join("program.exe"), b"exe").unwrap();
+
+        // Byte av filändelse avvisas
+        assert_eq!(
+            svc.rename_file("config.yml", "config.yaml")
+                .unwrap_err()
+                .status,
+            400
+        );
+        assert_eq!(
+            svc.rename_file("config.yml", "config.md")
+                .unwrap_err()
+                .status,
+            400
+        );
+
+        // Döp om + flytta icke-.md
+        let ren = svc.rename_file("bild.png", "skiss.png").unwrap();
+        assert_eq!(ren.path, "skiss.png");
+        let mov = svc.move_file("skiss.png", "Arkiv").unwrap();
+        assert_eq!(mov.path, "Arkiv/skiss.png");
+
+        // Krocksuffix före ändelsen i papperskorg och återställning
+        let t1 = svc.trash_file("Arkiv/skiss.png").unwrap();
+        assert_eq!(t1.trashed_path, "Arkiv/skiss.png");
+        fs::write(svc.root_real_path.join("Arkiv").join("skiss.png"), b"png2").unwrap();
+        let t2 = svc.trash_file("Arkiv/skiss.png").unwrap();
+        assert_eq!(t2.trashed_path, "Arkiv/skiss-2.png");
+
+        fs::write(svc.root_real_path.join("Arkiv").join("skiss.png"), b"png3").unwrap();
+        let rest = svc.restore_trash_file("Arkiv/skiss.png").unwrap();
+        assert_eq!(rest.restored_path, "Arkiv/skiss (återställd).png");
+
+        // Släng rapport.pdf
+        assert_eq!(svc.trash_file("rapport.pdf").unwrap().trashed_path, "rapport.pdf");
+
+        // Sökvägsvalidering för standardapp/Finder
+        assert!(svc.resolve_existing_allowed_path("config.yml").is_ok());
+        assert_eq!(
+            svc.resolve_existing_allowed_path("program.exe")
+                .unwrap_err()
+                .status,
+            400
+        );
+        assert_eq!(
+            svc.resolve_existing_allowed_path("../outside.md")
+                .unwrap_err()
+                .status,
+            403
+        );
+    }
+
+    #[test]
+    fn pdf_asset_inline_and_50_mib_limit_parity() {
+        let (_tmp, svc) = make_service();
+        fs::write(svc.root_real_path.join("bok.pdf"), b"%PDF-1.7\n%%EOF\n").unwrap();
+        let big_file = fs::File::create(svc.root_real_path.join("jatte.pdf")).unwrap();
+        big_file.set_len((MAX_PDF_FILE_BYTES + 1) as u64).unwrap();
+
+        let inline = svc.read_asset_with_options("bok.pdf", "", false).unwrap();
+        assert!(inline.is_pdf);
+        assert!(!inline.is_svg);
+        assert_eq!(inline.content_type, "application/pdf");
+
+        let too_large = svc
+            .read_asset_with_options("jatte.pdf", "", false)
+            .unwrap_err();
+        assert_eq!(too_large.status, 413);
+        assert_eq!(too_large.code, "file_too_large");
+
+        let download = svc.read_asset_with_options("jatte.pdf", "", true).unwrap();
+        assert!(download.is_pdf);
+        assert_eq!(download.data.len() as u64, MAX_PDF_FILE_BYTES + 1);
+
+        // Trasig PDF (saknar %%EOF) nekas inline men kan laddas ned
+        fs::write(svc.root_real_path.join("trasig.pdf"), b"%PDF-1.4\ntruncated").unwrap();
+        let corrupt = svc
+            .read_asset_with_options("trasig.pdf", "", false)
+            .unwrap_err();
+        assert_eq!(corrupt.status, 422);
+        assert_eq!(corrupt.code, "invalid_pdf");
+        let corrupt_dl = svc.read_asset_with_options("trasig.pdf", "", true).unwrap();
+        assert!(corrupt_dl.is_pdf);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            fs::create_dir_all(svc.root_real_path.join("attachments")).unwrap();
+            fs::write(
+                svc.root_real_path.join("attachments").join("dold.txt"),
+                b"hemligt ord",
+            )
+            .unwrap();
+            symlink(
+                svc.root_real_path.join("attachments").join("dold.txt"),
+                svc.root_real_path.join("genvag.txt"),
+            )
+            .unwrap();
+            let idx = svc.list_index("", "attachments").unwrap();
+            assert!(!idx.files.iter().any(|f| f == "genvag.txt"));
+            let search = svc
+                .search_content_with_options(
+                    "hemligt",
+                    "",
+                    SearchContentOptions {
+                        max_snippets: None,
+                        context_chars: None,
+                        assets_dir: Some("attachments".to_string()),
+                    },
+                )
+                .unwrap();
+            assert!(search.hits.is_empty());
+
+            fs::write(svc.root_real_path.join("binar.exe"), b"MZ").unwrap();
+            symlink(
+                svc.root_real_path.join("binar.exe"),
+                svc.root_real_path.join("farlig.txt"),
+            )
+            .unwrap();
+            assert_eq!(
+                svc.resolve_existing_allowed_path("farlig.txt")
+                    .unwrap_err()
+                    .status,
+                400
+            );
+        }
     }
 }

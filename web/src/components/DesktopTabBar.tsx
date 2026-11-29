@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, Plus, Tabs, X } from '@phosphor-icons/react';
+import { isMarkdownFileName } from '../lib/file-types';
 import { getParentDir } from '../lib/storage';
 import {
   getTabTitle,
@@ -7,6 +8,7 @@ import {
   RecentlyClosedTab,
   TabDocState,
 } from '../lib/tabs';
+import { FileTypeIcon } from './FileTypeIcon';
 
 interface DesktopTabBarProps {
   tabs: TabDocState[];
@@ -128,7 +130,16 @@ export function DesktopTabBar({
                 className="desktop-tab-main"
                 onClick={() => onSelectTab(tab.id)}
               >
-                <MarkdownDocBadgeIcon isActive={isActive} />
+                {tab.isDraft || isMarkdownFileName(tab.name) ? (
+                  <MarkdownDocBadgeIcon isActive={isActive} />
+                ) : (
+                  <FileTypeIcon
+                    fileName={tab.name}
+                    size={13}
+                    isActive={isActive}
+                    className="desktop-tab-icon"
+                  />
+                )}
                 <span className="desktop-tab-title">{title}</span>
                 {needsAttention && (
                   <span

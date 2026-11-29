@@ -5,6 +5,7 @@ interface DocumentSearchBarProps {
   query: string;
   replacement: string;
   showReplace: boolean;
+  allowReplace?: boolean;
   activeIndex: number;
   totalMatches: number;
   focusTrigger: number;
@@ -21,6 +22,7 @@ export function DocumentSearchBar({
   query,
   replacement,
   showReplace,
+  allowReplace = true,
   activeIndex,
   totalMatches,
   focusTrigger,
@@ -81,16 +83,18 @@ export function DocumentSearchBar({
   return (
     <div className="doc-search-bar" role="search" aria-label="Dokumentsök">
       <div className="doc-search-row">
-        <button
-          type="button"
-          className="sm-icon-btn doc-search-toggle-btn"
-          title={showReplace ? 'Dölj Ersätt' : 'Visa Ersätt'}
-          aria-label={showReplace ? 'Dölj Ersätt' : 'Visa Ersätt'}
-          aria-expanded={showReplace}
-          onClick={onToggleReplace}
-        >
-          {showReplace ? <CaretDown size={13} weight="bold" /> : <CaretRight size={13} weight="bold" />}
-        </button>
+        {allowReplace && (
+          <button
+            type="button"
+            className="sm-icon-btn doc-search-toggle-btn"
+            title={showReplace ? 'Dölj Ersätt' : 'Visa Ersätt'}
+            aria-label={showReplace ? 'Dölj Ersätt' : 'Visa Ersätt'}
+            aria-expanded={showReplace}
+            onClick={onToggleReplace}
+          >
+            {showReplace ? <CaretDown size={13} weight="bold" /> : <CaretRight size={13} weight="bold" />}
+          </button>
+        )}
 
         <input
           ref={queryInputRef}
@@ -143,7 +147,7 @@ export function DocumentSearchBar({
         </button>
       </div>
 
-      {showReplace && (
+      {allowReplace && showReplace && (
         <div className="doc-search-row doc-replace-row">
           <span className="doc-replace-spacer" aria-hidden="true" />
           <input

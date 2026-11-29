@@ -57,12 +57,13 @@ describe('simp-md backend API & filsystemssäkerhet', () => {
     expect(res.json()).toEqual({ status: 'ok' });
   });
 
-  it('listar endast vanliga undermappar och .md-filer och döljer dolda filer/mappar samt övriga filtyper', async () => {
+  it('listar undermappar, .md-filer och tillåtna referens-/textfiler i rätt ordning och döljer dolda/otillåtna filtyper', async () => {
     await fs.mkdir(path.join(dataDir, '.obsidian'));
     await fs.mkdir(path.join(dataDir, '.git'));
     await fs.mkdir(path.join(dataDir, 'Anteckningar'));
     await fs.writeFile(path.join(dataDir, '.DS_Store'), 'junk');
     await fs.writeFile(path.join(dataDir, '.obsidian', 'app.json'), '{}');
+    await fs.writeFile(path.join(dataDir, 'program.exe'), 'bin');
     await fs.writeFile(path.join(dataDir, 'bild.png'), 'pngdata');
     await fs.writeFile(path.join(dataDir, 'readme.txt'), 'text');
     await fs.writeFile(path.join(dataDir, 'Hem.md'), '# Hem\n');
@@ -75,6 +76,8 @@ describe('simp-md backend API & filsystemssäkerhet', () => {
     expect(rootBody.entries.map((e: { name: string; type: string }) => [e.name, e.type])).toEqual([
       ['Anteckningar', 'dir'],
       ['Hem.md', 'file'],
+      ['bild.png', 'file'],
+      ['readme.txt', 'file'],
     ]);
 
     const subRes = await app.inject({

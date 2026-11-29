@@ -1,7 +1,8 @@
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { CornersIn, FolderOpen } from '@phosphor-icons/react';
+import { CornersIn, FolderOpen, WarningCircle } from '@phosphor-icons/react';
 import {
   ApiError,
+  buildAssetUrl,
   configureApiClient,
   createFile,
   createFolder,
@@ -28,8 +29,10 @@ import { ConflictCompareView } from './components/ConflictCompareView';
 import { CreateItemModal } from './components/CreateItemModal';
 import { DocumentSearchBar } from './components/DocumentSearchBar';
 import { EditorToolbar } from './components/EditorToolbar';
+import { FileCard } from './components/FileCard';
 import { FolderPickerModal } from './components/FolderPickerModal';
 import { ImageLightbox } from './components/ImageLightbox';
+import { ImageViewer } from './components/ImageViewer';
 import { LoginForm } from './components/LoginForm';
 import {
   MarkdownEditor,
@@ -38,6 +41,7 @@ import {
 } from './components/MarkdownEditor';
 import { MobileFormatBar } from './components/MobileFormatBar';
 import { MobileFileBrowser, MobileStartScreen } from './components/MobileViews';
+import { PdfViewer } from './components/PdfViewer';
 import { RenameModal } from './components/RenameModal';
 import { StatusBar } from './components/StatusBar';
 import { TrashModal } from './components/TrashModal';
@@ -59,7 +63,9 @@ import {
   isTauriDesktop,
   listenDesktopCloseRequested,
   listenDesktopMenuAction,
+  openInDefaultApp,
   pickMainFolder,
+  revealInFinder,
   setDesktopWindowTheme,
   updateDesktopSettings,
 } from './lib/desktop';
@@ -79,6 +85,7 @@ import {
   isTabAttentionNeeded,
   isTabDirty,
   loadPersistedTabs,
+  NewTabDocInput,
   openDraftTab,
   openFileInActiveTab,
   openFileInNewTab,
@@ -92,6 +99,19 @@ import {
   updateTab,
 } from './lib/tabs';
 import { DocumentStats } from './lib/editor-stats';
+import {
+  extractTextFormatMeta,
+  FileCategory,
+  formatFileSize,
+  getFileCategory,
+  isCodeFontTextFile,
+  isMarkdownFileName,
+  MAX_IMAGE_FILE_BYTES,
+  MAX_PDF_FILE_BYTES,
+  MAX_TEXT_FILE_BYTES,
+  restoreTextFormat,
+  type TextFormatMeta,
+} from './lib/file-types';
 import { isDraftOnlyPlaceholders } from './lib/image-paste';
 import {
   clearSaveQueue,
@@ -168,11 +188,128 @@ interface OpenDocument {
   etag: string;
   mtime?: string;
   birthtime?: string;
+  size?: number;
+  fileCategory?: FileCategory;
+  readOnly?: boolean;
+  encodingWarning?: boolean;
+  hasBom?: boolean;
+  lineEnding?: '\r\n' | '\n';
+  textFormat?: TextFormatMeta;
+  tooLargeError?: { size: number; maxBytes: number } | null;
+  readError?: string | null;
   savedContent: string;
   content: string;
   docVersion: number;
   isDraft?: boolean;
   draftQueueId?: string;
+}
+
+function toDiskPayload(
+  content: string,
+  target?: { textFormat?: TextFormatMeta; hasBom?: boolean; lineEnding?: '\r\n' | '\n' } | null,
+): string {
+  return restoreTextFormat(
+    content,
+    target?.textFormat ?? { hasBom: target?.hasBom, lineEnding: target?.lineEnding },
+  );
+}
+
+async function loadDocumentForTab(filePath: string): Promise<NewTabDocInput> {
+  const category = getFileCategory(filePath) ?? 'markdown';
+  if (category === 'image' || category === 'pdf') {
+    try {
+      const meta = await getFileMeta(filePath);
+      const maxBytes = category === 'image' ? MAX_IMAGE_FILE_BYTES : MAX_PDF_FILE_BYTES;
+      const tooLargeError =
+        typeof meta.size === 'number' && meta.size > maxBytes
+          ? { size: meta.size, maxBytes }
+          : null;
+      return {
+        path: meta.path,
+        name: getBaseName(meta.path),
+        etag: meta.etag,
+        mtime: meta.mtime,
+        birthtime: meta.birthtime,
+        size: meta.size,
+        fileCategory: category,
+        readOnly: true,
+        tooLargeError,
+        readError: null,
+        savedContent: '',
+        content: '',
+      };
+    } catch (err) {
+      if (err instanceof ApiError && (err.status === 401 || err.status === 404)) {
+        throw err;
+      }
+      return {
+        path: filePath,
+        name: getBaseName(filePath),
+        etag: '',
+        fileCategory: category,
+        readOnly: true,
+        tooLargeError: null,
+        readError: err instanceof Error ? err.message : 'Filen kunde inte läsas.',
+        savedContent: '',
+        content: '',
+      };
+    }
+  }
+
+  try {
+    const file = await readFile(filePath);
+    const formatMeta = extractTextFormatMeta(file.content);
+    return {
+      path: file.path,
+      name: file.name,
+      etag: file.etag,
+      mtime: file.mtime,
+      birthtime: file.birthtime,
+      size: file.size,
+      fileCategory: getFileCategory(file.name) ?? category,
+      readOnly: Boolean(file.readOnly),
+      encodingWarning: Boolean(file.encodingWarning),
+      hasBom: formatMeta.hasBom,
+      lineEnding: formatMeta.lineEnding,
+      textFormat: formatMeta,
+      tooLargeError: null,
+      readError: null,
+      savedContent: formatMeta.normalized,
+      content: formatMeta.normalized,
+    };
+  } catch (err) {
+    if (err instanceof ApiError && err.code === 'file_too_large') {
+      return {
+        path: filePath,
+        name: getBaseName(filePath),
+        etag: '',
+        size: err.size,
+        fileCategory: category,
+        readOnly: true,
+        tooLargeError: {
+          size: err.size ?? 0,
+          maxBytes: err.maxBytes ?? MAX_TEXT_FILE_BYTES,
+        },
+        readError: null,
+        savedContent: '',
+        content: '',
+      };
+    }
+    if (err instanceof ApiError && (err.status === 401 || err.status === 404)) {
+      throw err;
+    }
+    return {
+      path: filePath,
+      name: getBaseName(filePath),
+      etag: '',
+      fileCategory: category,
+      readOnly: true,
+      tooLargeError: null,
+      readError: err instanceof Error ? err.message : 'Filen kunde inte läsas.',
+      savedContent: '',
+      content: '',
+    };
+  }
 }
 
 interface CompareSession {
@@ -269,6 +406,7 @@ export function App() {
   const [focusMode, setFocusMode] = useState(false);
   const [typewriterMode, setTypewriterMode] = useState(false);
   const [editorFocused, setEditorFocused] = useState(false);
+  const [imageDimensions, setImageDimensions] = useState<{ width: number; height: number } | null>(null);
   const [docStats, setDocStats] = useState<DocumentStats>({
     line: 1,
     column: 1,
@@ -386,6 +524,7 @@ export function App() {
   const tabsStateRef = useRef<TabsState>(tabsState);
   const mainFolderRef = useRef<string | null>(desktopSettings?.mainFolder ?? null);
   const tabsHydratedRef = useRef<boolean>(false);
+  const openRequestIdRef = useRef<number>(0);
   const lastPersistedTabsJsonRef = useRef<string>('');
   const openCompareForActiveRef = useRef<(() => Promise<void>) | null>(null);
   const refreshIndexRef = useRef<(() => Promise<unknown>) | null>(null);
@@ -825,6 +964,15 @@ export function App() {
     async (force = false): Promise<boolean> => {
       const current = docRef.current;
       if (!current || savingRef.current) return true;
+      if (
+        current.readOnly ||
+        current.tooLargeError ||
+        current.readError ||
+        current.fileCategory === 'image' ||
+        current.fileCategory === 'pdf'
+      ) {
+        return true;
+      }
 
       if (current.isDraft) {
         if (!current.content) return true;
@@ -913,9 +1061,10 @@ export function App() {
       }
 
       if (!IS_DESKTOP_APP && !force && typeof navigator !== 'undefined' && navigator.onLine === false) {
+        const diskPayload = toDiskPayload(current.content, current);
         const res = enqueueFileSave({
           path: current.path,
-          content: current.content,
+          content: diskPayload,
           baseEtag: current.etag,
         });
         applyQueueWrite(res);
@@ -929,10 +1078,12 @@ export function App() {
       autosaveRef.current?.cancel();
       try {
         const contentToSave = current.content;
-        const result = await saveFile(current.path, contentToSave, current.etag, force);
+        const diskPayload = toDiskPayload(contentToSave, current);
+        const savedFormat = extractTextFormatMeta(diskPayload);
+        const result = await saveFile(current.path, diskPayload, current.etag, force);
         if (!IS_DESKTOP_APP) {
           applyQueueWrite(
-            removeQueuedFileIfUnchanged(current.path, contentToSave, result.etag),
+            removeQueuedFileIfUnchanged(current.path, diskPayload, result.etag),
           );
         }
         setDoc((prev) =>
@@ -942,6 +1093,10 @@ export function App() {
                 etag: result.etag,
                 mtime: result.mtime,
                 birthtime: result.birthtime ?? prev.birthtime,
+                size: result.size ?? prev.size,
+                hasBom: savedFormat.hasBom,
+                lineEnding: savedFormat.lineEnding,
+                textFormat: savedFormat,
                 savedContent: contentToSave,
               }
             : prev,
@@ -955,6 +1110,10 @@ export function App() {
                 etag: result.etag,
                 mtime: result.mtime,
                 birthtime: result.birthtime ?? t.birthtime,
+                size: result.size ?? t.size,
+                hasBom: savedFormat.hasBom,
+                lineEnding: savedFormat.lineEnding,
+                textFormat: savedFormat,
                 savedContent: contentToSave,
                 hasConflict: false,
                 missingOnDisk: false,
@@ -1013,10 +1172,11 @@ export function App() {
             docRef.current && docRef.current.path === current.path
               ? docRef.current.content
               : current.content;
+          const diskPayload = toDiskPayload(latestContent, current);
           applyQueueWrite(
             enqueueFileSave({
               path: current.path,
-              content: latestContent,
+              content: diskPayload,
               baseEtag: current.etag,
             }),
           );
@@ -1067,7 +1227,7 @@ export function App() {
         return;
       }
 
-      if (tab.hasConflict || tab.missingOnDisk) {
+      if (tab.hasConflict || tab.missingOnDisk || tab.readOnly || tab.tooLargeError || tab.readError) {
         autosaveRef.current?.pause();
       } else {
         autosaveRef.current?.resume();
@@ -1079,6 +1239,15 @@ export function App() {
         etag: tab.etag,
         mtime: tab.mtime,
         birthtime: tab.birthtime,
+        size: tab.size,
+        fileCategory: tab.fileCategory ?? (tab.isDraft ? 'markdown' : getFileCategory(tab.name) ?? 'markdown'),
+        readOnly: tab.readOnly,
+        encodingWarning: tab.encodingWarning,
+        hasBom: tab.hasBom,
+        lineEnding: tab.lineEnding,
+        textFormat: tab.textFormat,
+        tooLargeError: tab.tooLargeError,
+        readError: tab.readError,
         savedContent: tab.savedContent,
         content: tab.content,
         docVersion: (prev?.docVersion ?? 0) + 1,
@@ -1209,17 +1378,32 @@ export function App() {
 
       if (tab.missingOnDisk) return 'missing';
       if (tab.hasConflict) return 'conflict';
+      if (
+        tab.readOnly ||
+        tab.tooLargeError ||
+        tab.readError ||
+        tab.fileCategory === 'image' ||
+        tab.fileCategory === 'pdf'
+      ) {
+        return 'ok';
+      }
       if (tab.content === tab.savedContent && !tab.saveError) return 'ok';
 
       try {
         const contentToSave = tab.content;
-        const result = await saveFile(tab.path, contentToSave, tab.etag, false);
+        const diskPayload = toDiskPayload(contentToSave, tab);
+        const savedFormat = extractTextFormatMeta(diskPayload);
+        const result = await saveFile(tab.path, diskPayload, tab.etag, false);
         commitTabsState((prev) =>
           updateTab(prev, tabId, (t) => ({
             ...t,
             etag: result.etag,
             mtime: result.mtime,
             birthtime: result.birthtime ?? t.birthtime,
+            size: result.size ?? t.size,
+            hasBom: savedFormat.hasBom,
+            lineEnding: savedFormat.lineEnding,
+            textFormat: savedFormat,
             savedContent: contentToSave,
             hasConflict: false,
             missingOnDisk: false,
@@ -1234,6 +1418,10 @@ export function App() {
                   etag: result.etag,
                   mtime: result.mtime,
                   birthtime: result.birthtime ?? prev.birthtime,
+                  size: result.size ?? prev.size,
+                  hasBom: savedFormat.hasBom,
+                  lineEnding: savedFormat.lineEnding,
+                  textFormat: savedFormat,
                   savedContent: contentToSave,
                 }
               : prev,
@@ -1316,9 +1504,11 @@ export function App() {
         return;
       }
 
+      const requestId = ++openRequestIdRef.current;
       if (prevActiveId) {
         snapshotActiveTabView();
         await saveTabRecord(prevActiveId);
+        if (requestId !== openRequestIdRef.current) return;
       }
 
       const targetTab = tabsStateRef.current.tabs.find((t) => t.id === targetTabId);
@@ -1347,8 +1537,8 @@ export function App() {
         if (!latestTab || latestTab.path !== targetTab.path) return;
 
         if (meta.etag !== latestTab.etag) {
-          if (!isTabDirty(latestTab)) {
-            const fresh = await readFile(targetTab.path);
+          if (!isTabDirty(latestTab) || latestTab.readOnly || latestTab.tooLargeError) {
+            const fresh = await loadDocumentForTab(targetTab.path);
             if (tabsStateRef.current.activeTabId !== targetTabId) return;
             commitTabsState((prev) =>
               updateTab(prev, targetTabId, (t) => ({
@@ -1356,7 +1546,16 @@ export function App() {
                 etag: fresh.etag,
                 mtime: fresh.mtime,
                 birthtime: fresh.birthtime ?? t.birthtime,
-                savedContent: fresh.content,
+                size: fresh.size,
+                fileCategory: fresh.fileCategory,
+                readOnly: fresh.readOnly,
+                encodingWarning: fresh.encodingWarning,
+                hasBom: fresh.hasBom,
+                lineEnding: fresh.lineEnding,
+                textFormat: fresh.textFormat,
+                tooLargeError: fresh.tooLargeError,
+                readError: fresh.readError,
+                savedContent: fresh.savedContent,
                 content: fresh.content,
                 hasConflict: false,
                 missingOnDisk: false,
@@ -1370,7 +1569,16 @@ export function App() {
                     etag: fresh.etag,
                     mtime: fresh.mtime,
                     birthtime: fresh.birthtime ?? prev.birthtime,
-                    savedContent: fresh.content,
+                    size: fresh.size,
+                    fileCategory: fresh.fileCategory,
+                    readOnly: fresh.readOnly,
+                    encodingWarning: fresh.encodingWarning,
+                    hasBom: fresh.hasBom,
+                    lineEnding: fresh.lineEnding,
+                    textFormat: fresh.textFormat,
+                    tooLargeError: fresh.tooLargeError,
+                    readError: fresh.readError,
+                    savedContent: fresh.savedContent,
                     content: fresh.content,
                     docVersion: prev.docVersion + 1,
                   }
@@ -1432,11 +1640,15 @@ export function App() {
           return { ok: true };
         }
 
+        const requestId = ++openRequestIdRef.current;
         const activeId = tabsStateRef.current.activeTabId;
         let effectiveMode = mode;
         if (activeId) {
           snapshotActiveTabView();
           const saveRes = await saveTabRecord(activeId);
+          if (requestId !== openRequestIdRef.current) {
+            return { ok: true };
+          }
           // If active tab has an unresolved conflict/error, preserve its buffer in its tab and open clicked file in a new tab
           if (saveRes !== 'ok' && effectiveMode === 'active') {
             effectiveMode = 'new-tab';
@@ -1444,17 +1656,11 @@ export function App() {
         }
 
         try {
-          const file = await readFile(filePath);
+          const docInput = await loadDocumentForTab(filePath);
+          if (requestId !== openRequestIdRef.current) {
+            return { ok: true };
+          }
           const nextId = generateTabId();
-          const docInput = {
-            path: file.path,
-            name: file.name,
-            etag: file.etag,
-            mtime: file.mtime,
-            birthtime: file.birthtime,
-            savedContent: file.content,
-            content: file.content,
-          };
           let openedTabId = nextId;
           commitTabsState((prev) => {
             const res =
@@ -1468,6 +1674,9 @@ export function App() {
           hydrateEditorFromTab(openedTab, { target });
           return { ok: true };
         } catch (err) {
+          if (requestId !== openRequestIdRef.current) {
+            return { ok: true };
+          }
           if (err instanceof ApiError && err.status === 404) {
             commitTabsState((prev) => removeRecentlyClosed(prev, filePath));
             removeScopedRecentFile(filePath);
@@ -1492,8 +1701,12 @@ export function App() {
         return { ok: true };
       }
 
+      const requestId = ++openRequestIdRef.current;
       if (docRef.current && docRef.current.path !== filePath) {
         const savedOk = await ensureCurrentSaved();
+        if (requestId !== openRequestIdRef.current) {
+          return { ok: true };
+        }
         if (!savedOk) {
           return {
             ok: false,
@@ -1517,7 +1730,7 @@ export function App() {
         blockedReason?: 'conflict' | 'missing',
       ) => {
         autosaveRef.current?.cancel();
-        if (blockedReason) {
+        if (blockedReason || nextDoc.readOnly || nextDoc.tooLargeError || nextDoc.readError) {
           autosaveRef.current?.pause();
         } else {
           autosaveRef.current?.resume();
@@ -1546,23 +1759,36 @@ export function App() {
 
       const queuedItem = IS_DESKTOP_APP ? undefined : findQueuedFile(loadSaveQueue(), filePath);
       if (queuedItem) {
+        const queuedName = getBaseName(filePath);
+        const queuedCategory = getFileCategory(queuedName) ?? 'markdown';
+        const queuedFormat = extractTextFormatMeta(queuedItem.content);
+        const queuedOfflineDoc = {
+          path: filePath,
+          name: queuedName,
+          etag: queuedItem.baseEtag,
+          fileCategory: queuedCategory,
+          readOnly: queuedCategory === 'log',
+          encodingWarning: false,
+          hasBom: queuedFormat.hasBom,
+          lineEnding: queuedFormat.lineEnding,
+          textFormat: queuedFormat,
+          savedContent: '',
+          content: queuedFormat.normalized,
+          isDraft: false,
+        };
+
         if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-          finishOpen(
-            {
-              path: filePath,
-              name: getBaseName(filePath),
-              etag: queuedItem.baseEtag,
-              savedContent: '',
-              content: queuedItem.content,
-              isDraft: false,
-            },
-            queuedItem.blocked,
-          );
+          finishOpen(queuedOfflineDoc, queuedItem.blocked);
           return { ok: true };
         }
 
         try {
           const file = await readFile(filePath);
+          if (requestId !== openRequestIdRef.current) {
+            return { ok: true };
+          }
+          const diskMeta = extractTextFormatMeta(file.content);
+          const queuedMeta = extractTextFormatMeta(queuedItem.content);
           if (file.content === queuedItem.content) {
             applyQueueWrite(removeQueuedFile(filePath));
             finishOpen({
@@ -1571,8 +1797,15 @@ export function App() {
               etag: file.etag,
               mtime: file.mtime,
               birthtime: file.birthtime,
-              savedContent: file.content,
-              content: file.content,
+              size: file.size,
+              fileCategory: getFileCategory(file.name) ?? 'markdown',
+              readOnly: Boolean(file.readOnly),
+              encodingWarning: Boolean(file.encodingWarning),
+              hasBom: diskMeta.hasBom,
+              lineEnding: diskMeta.lineEnding,
+              textFormat: diskMeta,
+              savedContent: diskMeta.normalized,
+              content: diskMeta.normalized,
               isDraft: false,
             });
             return { ok: true };
@@ -1586,8 +1819,15 @@ export function App() {
                 etag: queuedItem.baseEtag,
                 mtime: file.mtime,
                 birthtime: file.birthtime,
-                savedContent: file.content,
-                content: queuedItem.content,
+                size: file.size,
+                fileCategory: getFileCategory(file.name) ?? 'markdown',
+                readOnly: Boolean(file.readOnly),
+                encodingWarning: Boolean(file.encodingWarning),
+                hasBom: diskMeta.hasBom,
+                lineEnding: diskMeta.lineEnding,
+                textFormat: diskMeta,
+                savedContent: diskMeta.normalized,
+                content: queuedMeta.normalized,
                 isDraft: false,
               },
               'conflict',
@@ -1600,43 +1840,33 @@ export function App() {
             etag: queuedItem.baseEtag,
             mtime: file.mtime,
             birthtime: file.birthtime,
-            savedContent: file.content,
-            content: queuedItem.content,
+            size: file.size,
+            fileCategory: getFileCategory(file.name) ?? 'markdown',
+            readOnly: Boolean(file.readOnly),
+            encodingWarning: Boolean(file.encodingWarning),
+            hasBom: diskMeta.hasBom,
+            lineEnding: diskMeta.lineEnding,
+            textFormat: diskMeta,
+            savedContent: diskMeta.normalized,
+            content: queuedMeta.normalized,
             isDraft: false,
           });
           return { ok: true };
         } catch (err) {
+          if (requestId !== openRequestIdRef.current) {
+            return { ok: true };
+          }
           if (err instanceof ApiError && err.status === 401) {
             handleUnauthorized();
             return { ok: false, error: 'Sessionen har löpt ut. Logga in igen.' };
           }
           if (err instanceof ApiError && err.status === 404) {
             applyQueueWrite(markQueuedFileBlocked(filePath, 'missing'));
-            finishOpen(
-              {
-                path: filePath,
-                name: getBaseName(filePath),
-                etag: queuedItem.baseEtag,
-                savedContent: '',
-                content: queuedItem.content,
-                isDraft: false,
-              },
-              'missing',
-            );
+            finishOpen(queuedOfflineDoc, 'missing');
             return { ok: true };
           }
           if (isRetryableNetworkError(err)) {
-            finishOpen(
-              {
-                path: filePath,
-                name: getBaseName(filePath),
-                etag: queuedItem.baseEtag,
-                savedContent: '',
-                content: queuedItem.content,
-                isDraft: false,
-              },
-              queuedItem.blocked,
-            );
+            finishOpen(queuedOfflineDoc, queuedItem.blocked);
             return { ok: true };
           }
           const message = err instanceof Error ? err.message : 'Kunde inte öppna filen.';
@@ -1646,19 +1876,19 @@ export function App() {
       }
 
       try {
-        const file = await readFile(filePath);
+        const loaded = await loadDocumentForTab(filePath);
+        if (requestId !== openRequestIdRef.current) {
+          return { ok: true };
+        }
         finishOpen({
-          path: file.path,
-          name: file.name,
-          etag: file.etag,
-          mtime: file.mtime,
-          birthtime: file.birthtime,
-          savedContent: file.content,
-          content: file.content,
+          ...loaded,
           isDraft: false,
         });
         return { ok: true };
       } catch (err) {
+        if (requestId !== openRequestIdRef.current) {
+          return { ok: true };
+        }
         if (err instanceof ApiError && err.status === 401) {
           handleUnauthorized();
           return { ok: false, error: 'Sessionen har löpt ut. Logga in igen.' };
@@ -1840,23 +2070,11 @@ export function App() {
       }
 
       try {
-        const file = await readFile(targetPath);
+        const docInput = await loadDocumentForTab(targetPath);
         const nextId = generateTabId();
         let openedTabId = nextId;
         commitTabsState((prev) => {
-          const res = openFileInNewTab(
-            prev,
-            {
-              path: file.path,
-              name: file.name,
-              etag: file.etag,
-              mtime: file.mtime,
-              birthtime: file.birthtime,
-              savedContent: file.content,
-              content: file.content,
-            },
-            nextId,
-          );
+          const res = openFileInNewTab(prev, docInput, nextId);
           openedTabId = res.tabId;
           return res.state;
         });
@@ -2008,21 +2226,17 @@ export function App() {
           : { openPaths: [], activePath: null, recentlyClosed: [] };
 
         if (filtered.openPaths.length > 0) {
-          const settled = await Promise.allSettled(filtered.openPaths.map((p) => readFile(p)));
+          const settled = await Promise.allSettled(
+            filtered.openPaths.map((p) => loadDocumentForTab(p)),
+          );
           if (cancelled) return;
           const restoredTabs: TabDocState[] = [];
           for (const item of settled) {
             if (item.status === 'fulfilled') {
-              const file = item.value;
+              const docInput = item.value;
               restoredTabs.push({
                 id: generateTabId(),
-                path: file.path,
-                name: file.name,
-                etag: file.etag,
-                mtime: file.mtime,
-                birthtime: file.birthtime,
-                savedContent: file.content,
-                content: file.content,
+                ...docInput,
                 isDraft: false,
                 hasConflict: false,
                 missingOnDisk: false,
@@ -2191,10 +2405,12 @@ export function App() {
       const current = docRef.current;
       if (!current || current.isDraft) return;
       try {
-        const file = await readFile(current.path);
+        const fresh = await loadDocumentForTab(current.path);
         if (docRef.current?.path !== current.path) return;
         if (
           options.preserveView &&
+          !current.readOnly &&
+          !current.tooLargeError &&
           docRef.current &&
           docRef.current.content !== docRef.current.savedContent
         ) {
@@ -2209,37 +2425,64 @@ export function App() {
           }
           return;
         }
-        const canPreserveView = Boolean(options.preserveView && editorHandleRef.current);
+        const canPreserveView = Boolean(
+          options.preserveView &&
+            editorHandleRef.current &&
+            !fresh.tooLargeError &&
+            !fresh.readError &&
+            fresh.readOnly === current.readOnly &&
+            (fresh.fileCategory === 'markdown' ||
+              fresh.fileCategory === 'text' ||
+              fresh.fileCategory === 'log'),
+        );
         if (canPreserveView) {
-          editorHandleRef.current!.replaceContentPreserveView(file.content, {
+          editorHandleRef.current!.replaceContentPreserveView(fresh.content, {
             addToHistory: false,
             emitChange: false,
           });
         }
         setDoc((prev) =>
-          prev && prev.path === file.path
+          prev && prev.path === fresh.path
             ? {
                 ...prev,
-                etag: file.etag,
-                mtime: file.mtime,
-                birthtime: file.birthtime ?? prev.birthtime,
-                savedContent: file.content,
-                content: file.content,
+                etag: fresh.etag,
+                mtime: fresh.mtime,
+                birthtime: fresh.birthtime ?? prev.birthtime,
+                size: fresh.size,
+                fileCategory: fresh.fileCategory,
+                readOnly: fresh.readOnly,
+                encodingWarning: fresh.encodingWarning,
+                hasBom: fresh.hasBom,
+                lineEnding: fresh.lineEnding,
+                textFormat: fresh.textFormat,
+                tooLargeError: fresh.tooLargeError,
+                readError: fresh.readError,
+                savedContent: fresh.savedContent,
+                content: fresh.content,
                 docVersion: canPreserveView ? prev.docVersion : prev.docVersion + 1,
               }
             : prev,
         );
         if (IS_DESKTOP_APP) {
-          const matchingTab = findTabByPath(tabsStateRef.current, file.path);
+          const matchingTab = findTabByPath(tabsStateRef.current, fresh.path);
           if (matchingTab) {
             commitTabsState((prev) =>
               updateTab(prev, matchingTab.id, (t) => ({
                 ...t,
-                etag: file.etag,
-                mtime: file.mtime,
-                birthtime: file.birthtime ?? t.birthtime,
-                savedContent: file.content,
-                content: file.content,
+                etag: fresh.etag,
+                mtime: fresh.mtime,
+                birthtime: fresh.birthtime ?? t.birthtime,
+                size: fresh.size,
+                fileCategory: fresh.fileCategory,
+                readOnly: fresh.readOnly,
+                encodingWarning: fresh.encodingWarning,
+                hasBom: fresh.hasBom,
+                lineEnding: fresh.lineEnding,
+                textFormat: fresh.textFormat,
+                tooLargeError: fresh.tooLargeError,
+                readError: fresh.readError,
+                savedContent: fresh.savedContent,
+                content: fresh.content,
                 hasConflict: false,
                 missingOnDisk: false,
                 saveError: null,
@@ -2247,7 +2490,11 @@ export function App() {
             );
           }
         }
-        autosaveRef.current?.resume();
+        if (fresh.readOnly || fresh.tooLargeError || fresh.readError) {
+          autosaveRef.current?.pause();
+        } else {
+          autosaveRef.current?.resume();
+        }
         if (!IS_DESKTOP_APP) {
           applyQueueWrite(removeQueuedFile(current.path));
         }
@@ -2309,7 +2556,7 @@ export function App() {
       }
 
       if (meta.etag !== current.etag) {
-        if (!isDirtyRef.current) {
+        if (!isDirtyRef.current || current.readOnly || current.tooLargeError) {
           await reloadFromDisk('Uppdaterad från disk', { preserveView: true });
         } else {
           setConflictActive(true);
@@ -2350,13 +2597,14 @@ export function App() {
 
   const handleOpenCompare = useCallback(async () => {
     const current = docRef.current;
-    if (!current || current.isDraft || compareLoading) return;
+    if (!current || current.isDraft || current.readOnly || compareLoading) return;
     setCompareLoading(true);
     setEditorError(null);
     try {
       const file = await readFile(current.path);
       if (docRef.current?.path !== current.path) return;
-      if (file.content === docRef.current.content) {
+      const diskMeta = extractTextFormatMeta(file.content);
+      if (diskMeta.normalized === docRef.current.content) {
         setDoc((prev) =>
           prev && prev.path === file.path
             ? {
@@ -2364,7 +2612,11 @@ export function App() {
                 etag: file.etag,
                 mtime: file.mtime,
                 birthtime: file.birthtime ?? prev.birthtime,
-                savedContent: file.content,
+                size: file.size ?? prev.size,
+                hasBom: diskMeta.hasBom,
+                lineEnding: diskMeta.lineEnding,
+                textFormat: diskMeta,
+                savedContent: diskMeta.normalized,
               }
             : prev,
         );
@@ -2377,8 +2629,12 @@ export function App() {
                 etag: file.etag,
                 mtime: file.mtime,
                 birthtime: file.birthtime ?? t.birthtime,
-                savedContent: file.content,
-                content: file.content,
+                size: file.size ?? t.size,
+                hasBom: diskMeta.hasBom,
+                lineEnding: diskMeta.lineEnding,
+                textFormat: diskMeta,
+                savedContent: diskMeta.normalized,
+                content: diskMeta.normalized,
                 hasConflict: false,
                 missingOnDisk: false,
                 saveError: null,
@@ -2396,7 +2652,7 @@ export function App() {
       setFocusMode(false);
       setCompareSession({
         filePath: file.path,
-        diskContent: file.content,
+        diskContent: diskMeta.normalized,
         diskEtag: file.etag,
         diskMtime: file.mtime,
         diskBirthtime: file.birthtime,
@@ -2441,7 +2697,8 @@ export function App() {
     try {
       const file = await readFile(current.path);
       if (docRef.current?.path !== current.path) return;
-      if (file.content === docRef.current.content) {
+      const diskMeta = extractTextFormatMeta(file.content);
+      if (diskMeta.normalized === docRef.current.content) {
         setDoc((prev) =>
           prev && prev.path === file.path
             ? {
@@ -2449,7 +2706,11 @@ export function App() {
                 etag: file.etag,
                 mtime: file.mtime,
                 birthtime: file.birthtime ?? prev.birthtime,
-                savedContent: file.content,
+                size: file.size ?? prev.size,
+                hasBom: diskMeta.hasBom,
+                lineEnding: diskMeta.lineEnding,
+                textFormat: diskMeta,
+                savedContent: diskMeta.normalized,
               }
             : prev,
         );
@@ -2462,8 +2723,12 @@ export function App() {
                 etag: file.etag,
                 mtime: file.mtime,
                 birthtime: file.birthtime ?? t.birthtime,
-                savedContent: file.content,
-                content: file.content,
+                size: file.size ?? t.size,
+                hasBom: diskMeta.hasBom,
+                lineEnding: diskMeta.lineEnding,
+                textFormat: diskMeta,
+                savedContent: diskMeta.normalized,
+                content: diskMeta.normalized,
                 hasConflict: false,
                 missingOnDisk: false,
                 saveError: null,
@@ -2480,7 +2745,7 @@ export function App() {
       }
       setCompareSession({
         filePath: file.path,
-        diskContent: file.content,
+        diskContent: diskMeta.normalized,
         diskEtag: file.etag,
         diskMtime: file.mtime,
         diskBirthtime: file.birthtime,
@@ -2532,7 +2797,9 @@ export function App() {
       setCompareSession((prev) => (prev ? { ...prev, busy: true, error: null } : prev));
       autosaveRef.current?.cancel();
       try {
-        const result = await saveFile(current.path, mergedContent, session.diskEtag, false);
+        const diskPayload = toDiskPayload(mergedContent, current);
+        const savedFormat = extractTextFormatMeta(diskPayload);
+        const result = await saveFile(current.path, diskPayload, session.diskEtag, false);
         if (docRef.current?.path !== current.path) return;
         editorHandleRef.current?.replaceContentPreserveView(mergedContent, {
           addToHistory: true,
@@ -2545,6 +2812,10 @@ export function App() {
                 etag: result.etag,
                 mtime: result.mtime,
                 birthtime: result.birthtime ?? prev.birthtime,
+                size: result.size ?? prev.size,
+                hasBom: savedFormat.hasBom,
+                lineEnding: savedFormat.lineEnding,
+                textFormat: savedFormat,
                 savedContent: mergedContent,
                 content: mergedContent,
               }
@@ -2559,6 +2830,10 @@ export function App() {
                 etag: result.etag,
                 mtime: result.mtime,
                 birthtime: result.birthtime ?? t.birthtime,
+                size: result.size ?? t.size,
+                hasBom: savedFormat.hasBom,
+                lineEnding: savedFormat.lineEnding,
+                textFormat: savedFormat,
                 savedContent: mergedContent,
                 content: mergedContent,
                 hasConflict: false,
@@ -2574,7 +2849,7 @@ export function App() {
         setSessionExpired(false);
         if (!IS_DESKTOP_APP) {
           applyQueueWrite(
-            removeQueuedFileIfUnchanged(current.path, mergedContent, result.etag),
+            removeQueuedFileIfUnchanged(current.path, diskPayload, result.etag),
           );
         }
         autosaveRef.current?.resume();
@@ -3003,11 +3278,17 @@ export function App() {
         viewport === 'desktop' &&
         finePointer &&
         docRef.current &&
+        !docRef.current.tooLargeError &&
+        (docRef.current.fileCategory === undefined ||
+          docRef.current.fileCategory === 'markdown' ||
+          docRef.current.fileCategory === 'text' ||
+          docRef.current.fileCategory === 'log') &&
         !compareSessionRef.current
       ) {
         const isOpenReplaceCombo =
-          (e.metaKey && e.altKey && key === 'f') ||
-          (e.ctrlKey && !e.metaKey && !e.altKey && key === 'h');
+          !docRef.current.readOnly &&
+          ((e.metaKey && e.altKey && key === 'f') ||
+            (e.ctrlKey && !e.metaKey && !e.altKey && key === 'h'));
         const isOpenFindCombo = mod && !e.altKey && !e.shiftKey && key === 'f';
 
         if (isOpenFindCombo || isOpenReplaceCombo) {
@@ -3017,6 +3298,8 @@ export function App() {
           setDocSearchOpen(true);
           if (isOpenReplaceCombo) {
             setDocSearchShowReplace(true);
+          } else if (docRef.current.readOnly) {
+            setDocSearchShowReplace(false);
           }
           if (selectedText !== null) {
             setDocSearchQuery(selectedText);
@@ -3082,11 +3365,15 @@ export function App() {
         }
         return;
       }
+      if (current.readOnly || current.tooLargeError || current.readError) {
+        return;
+      }
       if (current.content !== current.savedContent && !controller.isPaused) {
+        const diskPayload = toDiskPayload(current.content, current);
         applyQueueWrite(
           enqueueFileSave({
             path: current.path,
-            content: current.content,
+            content: diskPayload,
             baseEtag: current.etag,
           }),
         );
@@ -3095,13 +3382,14 @@ export function App() {
 
     const sendBackgroundKeepalive = () => {
       const current = docRef.current;
-      if (!current) return;
+      if (!current || current.readOnly || current.tooLargeError || current.readError) return;
       persistPendingToLocalQueue();
+      const diskPayload = toDiskPayload(current.content, current);
       triggerBackgroundSave(
         {
           path: current.path,
-          content: current.content,
-          savedContent: current.savedContent,
+          content: diskPayload,
+          savedContent: toDiskPayload(current.savedContent, current),
           etag: current.etag,
           isDraft: current.isDraft,
           blocked: controller.isPaused,
@@ -3167,12 +3455,20 @@ export function App() {
       if (!match) {
         match = currentFiles.find((f) => {
           const base = getBaseName(f).toLowerCase();
-          return base === lowerWithMd || base.slice(0, -3) === lower;
+          return (
+            base === lower ||
+            base === lowerWithMd ||
+            (base.endsWith('.md') && base.slice(0, -3) === lower)
+          );
         });
       }
 
       if (match) {
-        void openFile(match);
+        if (IS_DESKTOP_APP && !isMarkdownFileName(match)) {
+          void openFile(match, { mode: 'new-tab' });
+        } else {
+          void openFile(match);
+        }
       } else {
         showToast(`Hittade ingen fil som matchar "[[${target}]]"`);
       }
@@ -3305,12 +3601,13 @@ export function App() {
         return;
       }
 
-      if (current && !current.isDraft) {
+      if (current && !current.isDraft && !current.readOnly && !current.tooLargeError && !current.readError) {
         if (!IS_DESKTOP_APP && findQueuedFile(saveQueueRef.current, current.path)) {
+          const diskPayload = toDiskPayload(nextContent, current);
           applyQueueWrite(
             enqueueFileSave({
               path: current.path,
-              content: nextContent,
+              content: diskPayload,
               baseEtag: current.etag,
             }),
           );
@@ -3904,7 +4201,7 @@ export function App() {
           showToast('Lös sparningskonflikten i filen innan du flyttar den till papperskorgen.');
           return;
         }
-      } else if (isActive && current) {
+      } else if (isActive && current && !current.readOnly && !current.tooLargeError) {
         if (current.content !== current.savedContent) {
           if (!IS_DESKTOP_APP && typeof navigator !== 'undefined' && navigator.onLine === false) {
             setEditorError('Anslutning krävs för att spara och flytta filen till papperskorgen.');
@@ -3914,8 +4211,9 @@ export function App() {
           setEditorError(null);
           autosaveRef.current?.cancel();
           try {
-            const saved = await saveFile(current.path, current.content, current.etag, false);
-            applyQueueWrite(removeQueuedFileIfUnchanged(current.path, current.content, saved.etag));
+            const diskPayload = toDiskPayload(current.content, current);
+            const saved = await saveFile(current.path, diskPayload, current.etag, false);
+            applyQueueWrite(removeQueuedFileIfUnchanged(current.path, diskPayload, saved.etag));
             setDoc((prev) =>
               prev && prev.path === current.path
                 ? {
@@ -3923,6 +4221,7 @@ export function App() {
                     etag: saved.etag,
                     mtime: saved.mtime,
                     birthtime: saved.birthtime ?? prev.birthtime,
+                    size: saved.size ?? prev.size,
                     savedContent: current.content,
                   }
                 : prev,
@@ -4026,6 +4325,42 @@ export function App() {
       commitTabsState,
       hydrateEditorFromTab,
     ],
+  );
+
+  const handleOpenInDefaultApp = useCallback(
+    async (filePath: string) => {
+      if (!IS_DESKTOP_APP || !hasMainFolderRef.current) return;
+      try {
+        await openInDefaultApp(filePath);
+      } catch (err) {
+        showToast(
+          typeof err === 'string'
+            ? err
+            : err instanceof Error
+              ? err.message
+              : 'Kunde inte öppna filen i standardapp.',
+        );
+      }
+    },
+    [showToast],
+  );
+
+  const handleRevealInFinder = useCallback(
+    async (filePath: string) => {
+      if (!IS_DESKTOP_APP || !hasMainFolderRef.current) return;
+      try {
+        await revealInFinder(filePath);
+      } catch (err) {
+        showToast(
+          typeof err === 'string'
+            ? err
+            : err instanceof Error
+              ? err.message
+              : 'Kunde inte visa filen i Finder.',
+        );
+      }
+    },
+    [showToast],
   );
 
   const handleDeleteEmptyFolder = useCallback(
@@ -4146,6 +4481,12 @@ export function App() {
               setShowMoveModal(true);
             }
           : undefined
+      }
+      onOpenInDefaultApp={
+        IS_DESKTOP_APP && hasMainFolder ? (p) => void handleOpenInDefaultApp(p) : undefined
+      }
+      onRevealInFinder={
+        IS_DESKTOP_APP && hasMainFolder ? (p) => void handleRevealInFinder(p) : undefined
       }
       onTrashFile={viewport === 'desktop' && hasMainFolder ? (p) => void handleTrashFile(p) : undefined}
       onDeleteEmptyFolder={
@@ -4411,6 +4752,9 @@ export function App() {
             docPath={doc?.path ?? ''}
             docName={doc?.name ?? ''}
             isDraft={Boolean(doc?.isDraft)}
+            fileCategory={doc?.fileCategory ?? 'markdown'}
+            isReadOnly={Boolean(doc?.readOnly)}
+            tooLarge={Boolean(doc?.tooLargeError || doc?.readError)}
             missingOnDisk={missingOnDisk}
             isDirty={isDirty}
             saving={saving}
@@ -4453,6 +4797,22 @@ export function App() {
               void refreshIndex();
               setShowMoveModal(true);
             }}
+            onOpenInDefaultApp={
+              IS_DESKTOP_APP && hasMainFolder && doc && !doc.isDraft && !missingOnDisk
+                ? () => {
+                    setMenuOpen(false);
+                    void handleOpenInDefaultApp(doc.path);
+                  }
+                : undefined
+            }
+            onRevealInFinder={
+              IS_DESKTOP_APP && hasMainFolder && doc && !doc.isDraft && !missingOnDisk
+                ? () => {
+                    setMenuOpen(false);
+                    void handleRevealInFinder(doc.path);
+                  }
+                : undefined
+            }
             onTrashFile={
               viewport === 'desktop' && doc && !doc.isDraft
                 ? () => {
@@ -4500,7 +4860,12 @@ export function App() {
         <div className="paper-stage">
           <div
             className={
-              editorDragActive && doc && desktopHelpers && !(compareSession && viewport === 'desktop')
+              editorDragActive &&
+              doc &&
+              (doc.fileCategory ?? 'markdown') === 'markdown' &&
+              !doc.readOnly &&
+              desktopHelpers &&
+              !(compareSession && viewport === 'desktop')
                 ? 'paper-card is-drop-active'
                 : 'paper-card'
             }
@@ -4521,13 +4886,27 @@ export function App() {
             <div
               className="paper-card-main"
               onDragEnter={(e) => {
-                if (!doc || !desktopHelpers || (compareSession && viewport === 'desktop')) return;
+                if (
+                  !doc ||
+                  (doc.fileCategory ?? 'markdown') !== 'markdown' ||
+                  doc.readOnly ||
+                  !desktopHelpers ||
+                  (compareSession && viewport === 'desktop')
+                )
+                  return;
                 if (!Array.from(e.dataTransfer?.types ?? []).includes('Files')) return;
                 dragDepthRef.current += 1;
                 setEditorDragActive(true);
               }}
               onDragOver={(e) => {
-                if (!doc || !desktopHelpers || (compareSession && viewport === 'desktop')) return;
+                if (
+                  !doc ||
+                  (doc.fileCategory ?? 'markdown') !== 'markdown' ||
+                  doc.readOnly ||
+                  !desktopHelpers ||
+                  (compareSession && viewport === 'desktop')
+                )
+                  return;
                 if (!Array.from(e.dataTransfer?.types ?? []).includes('Files')) return;
                 e.preventDefault();
                 e.dataTransfer.dropEffect = 'copy';
@@ -4542,7 +4921,14 @@ export function App() {
               onDrop={(e) => {
                 dragDepthRef.current = 0;
                 setEditorDragActive(false);
-                if (!doc || !desktopHelpers || (compareSession && viewport === 'desktop')) return;
+                if (
+                  !doc ||
+                  (doc.fileCategory ?? 'markdown') !== 'markdown' ||
+                  doc.readOnly ||
+                  !desktopHelpers ||
+                  (compareSession && viewport === 'desktop')
+                )
+                  return;
                 if (e.defaultPrevented) return;
                 const droppedFiles = e.dataTransfer?.files ? Array.from(e.dataTransfer.files) : [];
                 if (droppedFiles.length === 0) return;
@@ -4592,14 +4978,35 @@ export function App() {
 
                   {editorError && <div className="error-inline">{editorError}</div>}
 
+                  {doc.readOnly &&
+                    !doc.tooLargeError &&
+                    !doc.readError &&
+                    (doc.fileCategory === 'log' || doc.encodingWarning) && (
+                      <div className="readonly-notice-banner" role="status">
+                        <WarningCircle size={15} weight="regular" aria-hidden="true" />
+                        <span>
+                          {doc.encodingWarning
+                            ? 'Filen kunde inte avkodas som UTF-8 och visas i läsläge så att teckenkodningen inte skrivs sönder.'
+                            : 'Loggfil (.log) visas i läsläge.'}
+                        </span>
+                      </div>
+                    )}
+
                   {docSearchOpen &&
                     viewport === 'desktop' &&
                     finePointer &&
+                    !doc.tooLargeError &&
+                    !doc.readError &&
+                    (doc.fileCategory === undefined ||
+                      doc.fileCategory === 'markdown' ||
+                      doc.fileCategory === 'text' ||
+                      doc.fileCategory === 'log') &&
                     !(compareSession && viewport === 'desktop') && (
                       <DocumentSearchBar
                         query={docSearchQuery}
                         replacement={docSearchReplacement}
                         showReplace={docSearchShowReplace}
+                        allowReplace={!doc.readOnly}
                         activeIndex={docSearchActiveIndex}
                         totalMatches={docSearchTotalMatches}
                         focusTrigger={docSearchFocusTrigger}
@@ -4671,53 +5078,123 @@ export function App() {
                     />
                   )}
 
-                  <div
-                    className={
-                      compareSession && viewport === 'desktop'
-                        ? 'editor-cm-hidden'
-                        : 'editor-cm-wrapper'
-                    }
-                  >
-                    <MarkdownEditor
-                      filePath={
-                        doc.isDraft
-                          ? inboxDir
-                            ? `${inboxDir}/__draft__.md`
-                            : '__draft__.md'
-                          : doc.path
+                  {doc.tooLargeError || doc.readError ? (
+                    <FileCard
+                      fileName={doc.name}
+                      filePath={doc.path}
+                      size={doc.tooLargeError?.size ?? doc.size}
+                      reason={
+                        doc.tooLargeError
+                          ? `Filen överskrider maxgränsen (${formatFileSize(doc.tooLargeError.maxBytes) ?? ''}) för förhandsvisning i appen.`
+                          : doc.readError ?? 'Filen kunde inte öppnas i appen.'
                       }
-                      isDraft={doc.isDraft}
-                      inboxDir={inboxDir}
-                      docVersion={doc.docVersion}
-                      initialContent={doc.content}
-                      lineWidth={lineWidth}
-                      focusMode={focusMode}
-                      typewriterMode={typewriterMode}
-                      desktopHelpers={desktopHelpers}
-                      pendingJump={pendingJump}
-                      onJumpHandled={() => setPendingJump(null)}
-                      onDocSearchMatchesChange={(total, activeIdx) => {
-                        if (docSearchOpenRef.current) {
-                          setDocSearchTotalMatches(total);
-                          setDocSearchActiveIndex(activeIdx);
-                        }
-                      }}
-                      onChange={handleEditorChange}
-                      onSave={() => {
-                        if (!missingOnDisk && !showReloginModal && !compareSession) {
-                          void handleSave(false);
-                        }
-                      }}
-                      onStatsChange={setDocStats}
-                      onOpenWikiLink={handleOpenWikiLink}
-                      onOpenImage={(src, alt) => setLightboxImage({ src, alt })}
-                      onImageError={(message) => showToast(message, { durationMs: 4500 })}
-                      onUnauthorized={handleImageUploadUnauthorized}
-                      onUploadAsset={uploadAsset}
-                      onFocusChange={setEditorFocused}
-                      editorHandleRef={editorHandleRef}
+                      isError
+                      primaryLabel={IS_DESKTOP_APP ? 'Öppna i standardapp' : 'Ladda ned'}
+                      primaryKind={IS_DESKTOP_APP ? 'open' : 'download'}
+                      primaryHref={
+                        IS_DESKTOP_APP
+                          ? undefined
+                          : buildAssetUrl(doc.path, '', { download: true })
+                      }
+                      onPrimaryAction={
+                        IS_DESKTOP_APP
+                          ? () => void handleOpenInDefaultApp(doc.path)
+                          : undefined
+                      }
                     />
-                  </div>
+                  ) : doc.fileCategory === 'image' ? (
+                    <ImageViewer
+                      key={`${doc.path}:${doc.docVersion}`}
+                      filePath={doc.path}
+                      fileName={doc.name}
+                      size={doc.size}
+                      cacheKey={doc.mtime || doc.etag}
+                      isDesktopApp={IS_DESKTOP_APP}
+                      onDimensionsChange={setImageDimensions}
+                      onOpenInDefaultApp={
+                        IS_DESKTOP_APP
+                          ? () => void handleOpenInDefaultApp(doc.path)
+                          : undefined
+                      }
+                    />
+                  ) : doc.fileCategory === 'pdf' ? (
+                    <PdfViewer
+                      key={`${doc.path}:${doc.docVersion}`}
+                      filePath={doc.path}
+                      fileName={doc.name}
+                      size={doc.size}
+                      cacheKey={doc.mtime || doc.etag}
+                      finePointer={finePointer}
+                      isDesktopApp={IS_DESKTOP_APP}
+                      onOpenInDefaultApp={
+                        IS_DESKTOP_APP
+                          ? () => void handleOpenInDefaultApp(doc.path)
+                          : undefined
+                      }
+                    />
+                  ) : (
+                    <div
+                      className={
+                        compareSession && viewport === 'desktop'
+                          ? 'editor-cm-hidden'
+                          : 'editor-cm-wrapper'
+                      }
+                    >
+                      <MarkdownEditor
+                        filePath={
+                          doc.isDraft
+                            ? inboxDir
+                              ? `${inboxDir}/__draft__.md`
+                              : '__draft__.md'
+                            : doc.path
+                        }
+                        isDraft={doc.isDraft}
+                        inboxDir={inboxDir}
+                        docVersion={doc.docVersion}
+                        initialContent={doc.content}
+                        mode={
+                          (doc.fileCategory ?? 'markdown') === 'markdown'
+                            ? 'markdown'
+                            : 'plain-text'
+                        }
+                        readOnly={Boolean(doc.readOnly)}
+                        isCodeFont={!doc.isDraft && isCodeFontTextFile(doc.name)}
+                        lineWidth={lineWidth}
+                        focusMode={focusMode}
+                        typewriterMode={typewriterMode}
+                        desktopHelpers={desktopHelpers}
+                        pendingJump={pendingJump}
+                        onJumpHandled={() => setPendingJump(null)}
+                        onDocSearchMatchesChange={(total, activeIdx) => {
+                          if (docSearchOpenRef.current) {
+                            setDocSearchTotalMatches(total);
+                            setDocSearchActiveIndex(activeIdx);
+                          }
+                        }}
+                        onChange={handleEditorChange}
+                        onSave={() => {
+                          if (
+                            !missingOnDisk &&
+                            !showReloginModal &&
+                            !compareSession &&
+                            !doc.readOnly &&
+                            !doc.tooLargeError &&
+                            !doc.readError
+                          ) {
+                            void handleSave(false);
+                          }
+                        }}
+                        onStatsChange={setDocStats}
+                        onOpenWikiLink={handleOpenWikiLink}
+                        onOpenImage={(src, alt) => setLightboxImage({ src, alt })}
+                        onImageError={(message) => showToast(message, { durationMs: 4500 })}
+                        onUnauthorized={handleImageUploadUnauthorized}
+                        onUploadAsset={uploadAsset}
+                        onFocusChange={setEditorFocused}
+                        editorHandleRef={editorHandleRef}
+                      />
+                    </div>
+                  )}
                 </>
               ) : IS_DESKTOP_APP && !hasMainFolder ? (
                 <div className="editor-placeholder desktop-empty-folder">
@@ -4763,16 +5240,25 @@ export function App() {
           </div>
         </div>
 
-        {hasStatusFloor && doc && (
+        {hasStatusFloor && doc && !doc.tooLargeError && !doc.readError && (
           <StatusBar
             stats={docStats}
             mtime={doc.mtime}
             birthtime={doc.birthtime}
+            size={doc.size}
+            fileCategory={doc.fileCategory ?? 'markdown'}
+            readOnly={Boolean(doc.readOnly)}
+            imageDimensions={doc.fileCategory === 'image' ? imageDimensions : null}
           />
         )}
         </div>
 
-        {doc && (viewport === 'mobile' || viewport === 'tablet') && (
+        {doc &&
+          (doc.fileCategory ?? 'markdown') === 'markdown' &&
+          !doc.readOnly &&
+          !doc.tooLargeError &&
+          !doc.readError &&
+          (viewport === 'mobile' || viewport === 'tablet') && (
           <MobileFormatBar
             visible={editorFocused}
             onFormat={(cmd) => editorHandleRef.current?.runFormat(cmd)}

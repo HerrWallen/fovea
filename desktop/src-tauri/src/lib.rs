@@ -142,6 +142,79 @@ fn confirm_close_app(app: AppHandle, runtime: State<'_, DesktopRuntime>) {
     app.exit(0);
 }
 
+fn resolve_main_folder_file(
+    runtime: &DesktopRuntime,
+    relative_path: &str,
+) -> Result<PathBuf, String> {
+    let guard = runtime
+        .settings
+        .read()
+        .map_err(|_| "Kunde inte läsa inställningar.".to_string())?;
+    let Some(ref root) = guard.root_real_path else {
+        return Err("Ingen giltig huvudmapp är vald.".to_string());
+    };
+    crate::fs_service::FsService::new(root.clone())
+        .resolve_existing_allowed_path(relative_path)
+        .map_err(|e| e.message)
+}
+
+#[tauri::command]
+async fn open_in_default_app(
+    runtime: State<'_, DesktopRuntime>,
+    relative_path: String,
+) -> Result<(), String> {
+    let real_path = resolve_main_folder_file(&runtime, &relative_path)?;
+    tokio::task::spawn_blocking(move || {
+        #[cfg(target_os = "macos")]
+        {
+            let status = std::process::Command::new("open")
+                .arg(&real_path)
+                .status()
+                .map_err(|e| format!("Kunde inte starta standardapp: {e}"))?;
+            if !status.success() {
+                return Err("Kunde inte öppna filen i standardapp.".to_string());
+            }
+            return Ok(());
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = real_path;
+            Err("Stöds enbart på macOS.".to_string())
+        }
+    })
+    .await
+    .map_err(|e| format!("Kunde inte starta standardapp: {e}"))?
+}
+
+#[tauri::command]
+async fn reveal_in_finder(
+    runtime: State<'_, DesktopRuntime>,
+    relative_path: String,
+) -> Result<(), String> {
+    let real_path = resolve_main_folder_file(&runtime, &relative_path)?;
+    tokio::task::spawn_blocking(move || {
+        #[cfg(target_os = "macos")]
+        {
+            let status = std::process::Command::new("open")
+                .arg("-R")
+                .arg(&real_path)
+                .status()
+                .map_err(|e| format!("Kunde inte öppna Finder: {e}"))?;
+            if !status.success() {
+                return Err("Kunde inte visa filen i Finder.".to_string());
+            }
+            return Ok(());
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = real_path;
+            Err("Stöds enbart på macOS.".to_string())
+        }
+    })
+    .await
+    .map_err(|e| format!("Kunde inte öppna Finder: {e}"))?
+}
+
 #[tauri::command]
 fn set_window_theme(window: tauri::WebviewWindow, theme: String) -> Result<(), String> {
     let target = match theme.as_str() {
@@ -310,6 +383,8 @@ pub fn run() {
             pick_main_folder,
             set_window_theme,
             confirm_close_app,
+            open_in_default_app,
+            reveal_in_finder,
             api_request,
             api_upload_asset
         ])

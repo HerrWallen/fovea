@@ -91,9 +91,10 @@ describe('Innehållssökning API (GET /api/search)', () => {
       path.join(dataDir, 'Annat', 'utanfor.md'),
       'Även här finns återhämtning i texten.\n',
     );
-    // Dold mapp, icke-.md, symlink ut ur rot och > 2 MiB-fil ska ignoreras
+    // Dold mapp, otillåten filtyp, binär/PDF, symlink ut ur rot och > 2 MiB-fil ska ignoreras
     await fs.writeFile(path.join(dataDir, '.hidden', 'secret.md'), 'återhämtning');
-    await fs.writeFile(path.join(dataDir, 'bild.txt'), 'återhämtning');
+    await fs.writeFile(path.join(dataDir, 'dokument.pdf'), 'återhämtning');
+    await fs.writeFile(path.join(dataDir, 'skript.exe'), 'återhämtning');
     await fs.writeFile(path.join(outsideDir, 'ext.md'), 'återhämtning');
     await fs.symlink(path.join(outsideDir, 'ext.md'), path.join(dataDir, 'escape.md'));
     await fs.writeFile(

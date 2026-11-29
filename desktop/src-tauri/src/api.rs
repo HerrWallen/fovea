@@ -368,12 +368,13 @@ async fn search_handler(
     State(state): State<AppState>,
     Query(query): Query<SearchQuery>,
 ) -> ApiResult<impl IntoResponse> {
-    let (svc, _, _) = to_api_result(state.get_service_and_dirs())?;
+    let (svc, _, assets_dir) = to_api_result(state.get_service_and_dirs())?;
     let q = query.q.unwrap_or_default();
     let dir = query.dir.unwrap_or_default();
     let options = crate::fs_service::SearchContentOptions {
         max_snippets: parse_optional_search_int(query.max_snippets),
         context_chars: parse_optional_search_int(query.context_chars),
+        assets_dir: Some(assets_dir),
     };
     let res = to_api_result(
         tokio::task::spawn_blocking(move || svc.search_content_with_options(&q, &dir, options))
@@ -609,6 +610,21 @@ async fn create_inbox_handler(
 struct AssetQuery {
     path: Option<String>,
     from: Option<String>,
+    download: Option<String>,
+}
+
+fn percent_encode_rfc5987(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.as_bytes() {
+        let b = *byte;
+        let safe = b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~');
+        if safe {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 async fn read_asset_handler(
@@ -616,16 +632,44 @@ async fn read_asset_handler(
     Query(query): Query<AssetQuery>,
 ) -> ApiResult<Response> {
     let (svc, _, _) = to_api_result(state.get_service_and_dirs())?;
-    let asset = to_api_result(svc.read_image_asset(
-        query.path.as_deref().unwrap_or(""),
-        query.from.as_deref().unwrap_or(""),
-    ))?;
+    let download = matches!(query.download.as_deref(), Some("1") | Some("true"));
+    let path_str = query.path.unwrap_or_default();
+    let from_str = query.from.unwrap_or_default();
+    let asset = to_api_result(
+        tokio::task::spawn_blocking(move || {
+            svc.read_asset_with_options(&path_str, &from_str, download)
+        })
+        .await
+        .map_err(|e| ApiError::internal(format!("Tillgångsfel: {e}")))
+        .and_then(|r| r),
+    )?;
 
     let mut builder = Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, asset.content_type)
         .header("x-content-type-options", "nosniff")
         .header(header::CACHE_CONTROL, "private, max-age=60");
+
+    if download {
+        let ascii_name: String = asset
+            .file_name
+            .chars()
+            .map(|c| {
+                if c.is_ascii() && !c.is_control() && c != '"' && c != '\\' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let encoded = percent_encode_rfc5987(&asset.file_name);
+        builder = builder.header(
+            header::CONTENT_DISPOSITION,
+            format!("attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{encoded}"),
+        );
+    } else if asset.is_pdf {
+        builder = builder.header(header::CONTENT_DISPOSITION, "inline");
+    }
 
     if asset.is_svg {
         builder = builder.header(
@@ -1047,6 +1091,72 @@ mod tests {
             .to_str()
             .unwrap()
             .contains("sandbox"));
+
+        // GET /api/asset for PDF sets inline disposition and nosniff, and enforces 50 MiB inline limit
+        std::fs::write(
+            dir.path().join("rapport.pdf"),
+            b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n",
+        )
+        .unwrap();
+        let pdf_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/asset?path=rapport.pdf&token={token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(pdf_resp.status(), StatusCode::OK);
+        assert_eq!(pdf_resp.headers().get(header::CONTENT_TYPE).unwrap(), "application/pdf");
+        assert_eq!(pdf_resp.headers().get("x-content-type-options").unwrap(), "nosniff");
+        assert_eq!(
+            pdf_resp
+                .headers()
+                .get(header::CONTENT_DISPOSITION)
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "inline"
+        );
+
+        let big_pdf_path = dir.path().join("stor.pdf");
+        let big_pdf = std::fs::File::create(&big_pdf_path).unwrap();
+        big_pdf
+            .set_len((crate::fs_service::MAX_PDF_FILE_BYTES + 10) as u64)
+            .unwrap();
+
+        let big_pdf_inline = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/asset?path=stor.pdf&token={token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(big_pdf_inline.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+        let big_pdf_download = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/asset?path=stor.pdf&download=1&token={token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(big_pdf_download.status(), StatusCode::OK);
+        assert!(big_pdf_download
+            .headers()
+            .get(header::CONTENT_DISPOSITION)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("attachment;"));
     }
 
     #[tokio::test]

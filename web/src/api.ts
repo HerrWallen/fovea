@@ -18,11 +18,14 @@ export interface FileMeta {
   etag: string;
   mtime: string;
   birthtime?: string;
+  size?: number;
 }
 
 export interface FileResponse extends FileMeta {
   name: string;
   content: string;
+  readOnly?: boolean;
+  encodingWarning?: boolean;
 }
 
 export interface IndexResponse {
@@ -86,13 +89,24 @@ export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
   readonly currentEtag?: string;
+  readonly size?: number;
+  readonly maxBytes?: number;
 
-  constructor(status: number, code: string, message: string, currentEtag?: string) {
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    currentEtag?: string,
+    size?: number,
+    maxBytes?: number,
+  ) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
     this.currentEtag = currentEtag;
+    this.size = size;
+    this.maxBytes = maxBytes;
   }
 }
 
@@ -128,6 +142,8 @@ function parseJsonResponse<T>(status: number, text: string, defaultCode = 'reque
       typeof data.error === 'string' ? data.error : defaultCode,
       typeof data.message === 'string' ? data.message : `Fel ${status}`,
       typeof data.currentEtag === 'string' ? data.currentEtag : undefined,
+      typeof data.size === 'number' ? data.size : undefined,
+      typeof data.maxBytes === 'number' ? data.maxBytes : undefined,
     );
   }
 
@@ -347,11 +363,21 @@ export interface UploadedAssetResponse {
   size: number;
 }
 
-export function buildAssetUrl(assetPath: string, fromDir = ''): string {
+export function buildAssetUrl(
+  assetPath: string,
+  fromDir = '',
+  options?: { version?: string; download?: boolean },
+): string {
   const params = new URLSearchParams();
   params.set('path', assetPath);
   if (fromDir) {
     params.set('from', fromDir);
+  }
+  if (options?.version) {
+    params.set('v', options.version);
+  }
+  if (options?.download) {
+    params.set('download', '1');
   }
   if (apiSessionToken) {
     params.set('token', apiSessionToken);

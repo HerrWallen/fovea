@@ -1,5 +1,6 @@
 import {
   AlignCenterVertical,
+  ArrowSquareOut,
   Check,
   CheckCircle,
   CheckSquare,
@@ -12,6 +13,7 @@ import {
   GearSix,
   ListBullets,
   ListNumbers,
+  MagnifyingGlass,
   Monitor,
   Moon,
   PencilSimple,
@@ -22,6 +24,7 @@ import {
   Trash,
 } from '@phosphor-icons/react';
 import type { RefObject } from 'react';
+import type { FileCategory } from '../lib/file-types';
 import type { FormatCommand } from '../lib/markdown-format';
 import { getBaseName, getParentDir, LineWidthMode, ThemeMode } from '../lib/storage';
 
@@ -33,6 +36,9 @@ interface EditorToolbarProps {
   docPath: string;
   docName: string;
   isDraft: boolean;
+  fileCategory?: FileCategory;
+  isReadOnly?: boolean;
+  tooLarge?: boolean;
   missingOnDisk: boolean;
   isDirty: boolean;
   saving: boolean;
@@ -56,6 +62,8 @@ interface EditorToolbarProps {
   onToggleMenu: () => void;
   onOpenRename: () => void;
   onOpenMove: () => void;
+  onOpenInDefaultApp?: () => void;
+  onRevealInFinder?: () => void;
   onTrashFile?: () => void;
   onOpenTrash?: () => void;
   onPickMainFolder?: () => void;
@@ -72,6 +80,9 @@ export function EditorToolbar({
   docPath,
   docName,
   isDraft,
+  fileCategory = 'markdown',
+  isReadOnly = false,
+  tooLarge = false,
   missingOnDisk,
   isDirty,
   saving,
@@ -95,6 +106,8 @@ export function EditorToolbar({
   onToggleMenu,
   onOpenRename,
   onOpenMove,
+  onOpenInDefaultApp,
+  onRevealInFinder,
   onTrashFile,
   onOpenTrash,
   onPickMainFolder,
@@ -172,8 +185,8 @@ export function EditorToolbar({
         </div>
       </div>
 
-      {/* Mitten: Visuella grundformat (dator & liggande surfplatta; stående tablet & mobil använder formatraden ovanför tangentbordet) */}
-      {hasDoc && viewport === 'desktop' && (
+      {/* Mitten: Visuella grundformat (dator & liggande surfplatta; enbart för redigerbar Markdown) */}
+      {hasDoc && viewport === 'desktop' && fileCategory === 'markdown' && !isReadOnly && (
         <div className="toolbar-center" role="toolbar" aria-label="Textformatering">
           <button
             type="button"
@@ -306,7 +319,10 @@ export function EditorToolbar({
 
       {/* Höger: Radbredd, Skrivmaskin, Fokusläge, Sparstatus-knapp, ⋯-meny */}
       <div className="toolbar-right">
-        {hasDoc && viewport === 'desktop' && (
+        {hasDoc &&
+          viewport === 'desktop' &&
+          !tooLarge &&
+          (fileCategory === 'markdown' || fileCategory === 'text' || fileCategory === 'log') && (
           <>
             <div
               className="width-segmented"
@@ -360,7 +376,10 @@ export function EditorToolbar({
           </>
         )}
 
-        {hasDoc && (
+        {hasDoc &&
+          !isReadOnly &&
+          !tooLarge &&
+          (fileCategory === 'markdown' || fileCategory === 'text') && (
           <button
             type="button"
             className={`save-dot-btn save-dot-${saveButtonState}`}
@@ -421,6 +440,32 @@ export function EditorToolbar({
                       <span>Flytta till mapp…</span>
                     </span>
                   </button>
+                  {isDesktopApp && onOpenInDefaultApp && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="dropdown-item dropdown-item-row"
+                      onClick={onOpenInDefaultApp}
+                    >
+                      <span className="dropdown-item-left">
+                        <ArrowSquareOut size={15} weight="regular" />
+                        <span>Öppna i standardapp</span>
+                      </span>
+                    </button>
+                  )}
+                  {isDesktopApp && onRevealInFinder && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="dropdown-item dropdown-item-row"
+                      onClick={onRevealInFinder}
+                    >
+                      <span className="dropdown-item-left">
+                        <MagnifyingGlass size={15} weight="regular" />
+                        <span>Visa i Finder</span>
+                      </span>
+                    </button>
+                  )}
                   {viewport === 'desktop' && onTrashFile && (
                     <button
                       type="button"

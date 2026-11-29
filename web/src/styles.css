@@ -4654,3 +4654,304 @@ html[data-desktop='true'] #root {
   font-weight: 500;
   color: var(--sm-text-sec);
 }
+
+/* --- Non-Markdown file icons, plain text mode, read-only banner & file card --- */
+
+.is-secondary-file-icon:not(.is-active-file-icon) {
+  color: var(--sm-muted);
+  opacity: 0.78;
+}
+
+.is-active-file-icon {
+  color: var(--sm-accent);
+  opacity: 1;
+}
+
+.cm-plain-text .cm-scroller {
+  font-size: 15px;
+  line-height: 1.62;
+}
+
+.cm-plain-mono .cm-scroller {
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  font-size: 13.5px;
+  line-height: 1.6;
+  tab-size: 2;
+}
+
+.readonly-notice-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 14px;
+  border-bottom: 1px solid var(--sm-border);
+  background: var(--sm-subtle);
+  color: var(--sm-text-sec);
+  font-size: 12.5px;
+  line-height: 1.4;
+  flex-shrink: 0;
+}
+
+.readonly-notice-banner svg {
+  color: var(--sm-amber);
+  flex-shrink: 0;
+}
+
+.status-bar-readonly {
+  color: var(--sm-muted);
+  font-weight: 500;
+}
+
+.file-card-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  overflow: auto;
+}
+
+.file-card {
+  width: 100%;
+  max-width: 420px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 14px;
+  padding: 28px 24px;
+  border: 1px solid var(--sm-border);
+  border-radius: 12px;
+  background: var(--sm-subtle);
+}
+
+.file-card-icon-wrap {
+  width: 56px;
+  height: 56px;
+  border-radius: 14px;
+  background: var(--sm-paper);
+  border: 1px solid var(--sm-border);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--sm-accent);
+}
+
+.file-card.is-error .file-card-icon-wrap {
+  color: var(--sm-amber);
+}
+
+.file-card-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 100%;
+}
+
+.file-card-name {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--sm-text);
+  word-break: break-word;
+}
+
+.file-card-size {
+  font-size: 12.5px;
+  color: var(--sm-muted);
+}
+
+.file-card-reason {
+  margin-top: 2px;
+  font-size: 13px;
+  color: var(--sm-text-sec);
+  line-height: 1.45;
+}
+
+.file-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.file-card-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  text-decoration: none;
+}
+
+/* --- Locked extension suffix in RenameModal --- */
+
+.rename-input-group {
+  display: flex;
+  align-items: stretch;
+  width: 100%;
+  border: 1px solid var(--sm-border-strong);
+  border-radius: 8px;
+  background: var(--sm-input-bg);
+  overflow: hidden;
+}
+
+.rename-input-group:focus-within {
+  border-color: var(--sm-accent);
+  box-shadow: 0 0 0 2px var(--sm-accent-soft);
+}
+
+.rename-stem-input {
+  flex: 1;
+  min-width: 0;
+  border: none !important;
+  box-shadow: none !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+}
+
+.rename-ext-suffix {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 11px;
+  background: var(--sm-subtle);
+  border-left: 1px solid var(--sm-border);
+  color: var(--sm-muted);
+  font-size: 13px;
+  font-weight: 500;
+  user-select: none;
+  flex-shrink: 0;
+}
+
+.trash-item-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+/* --- Image viewer --- */
+
+.image-viewer-root {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+}
+
+.image-viewer-controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--sm-border);
+  background: var(--sm-subtle);
+  flex-shrink: 0;
+}
+
+.image-zoom-btn {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--sm-text-sec);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.image-zoom-btn:hover {
+  background: var(--sm-hover);
+  color: var(--sm-text);
+}
+
+.image-zoom-btn.is-active {
+  background: var(--sm-paper);
+  border-color: var(--sm-border-strong);
+  color: var(--sm-accent-ink);
+}
+
+.image-zoom-status {
+  margin-left: 6px;
+  font-size: 11.5px;
+  color: var(--sm-muted);
+  min-width: 56px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.image-viewer-stage {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  touch-action: pan-x pan-y pinch-zoom;
+}
+
+.image-viewer-stage.is-scaled {
+  align-items: safe center;
+  justify-content: safe center;
+}
+
+.image-viewer-img {
+  display: block;
+  border-radius: 4px;
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.08);
+  user-select: none;
+}
+
+.image-viewer-img.is-fit {
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+}
+
+/* --- PDF viewer --- */
+
+.pdf-viewer-root {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.pdf-viewer-controls {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--sm-border);
+  background: var(--sm-subtle);
+  flex-shrink: 0;
+}
+
+.pdf-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  font-size: 12px;
+  text-decoration: none;
+}
+
+.pdf-viewer-frame {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  border: none;
+  background: var(--sm-paper);
+}
+
+
+

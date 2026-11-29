@@ -243,6 +243,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     return fsService.searchContent(request.query.q ?? '', request.query.dir ?? '', {
       maxSnippets: parseOptInt(request.query.maxSnippets),
       contextChars: parseOptInt(request.query.contextChars),
+      assetsDir: normalizedAssetsDir,
     });
   });
 
@@ -306,23 +307,39 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     return fsService.getFileMeta(request.query.path ?? '');
   });
 
-  app.get<{ Querystring: { path?: string; from?: string } }>(
+  app.get<{ Querystring: { path?: string; from?: string; download?: string } }>(
     '/api/asset',
     async (request, reply) => {
+      const download = request.query.download === '1' || request.query.download === 'true';
       const asset = await fsService.readImageAsset(
         request.query.path ?? '',
         request.query.from ?? '',
+        { download },
       );
       reply.header('Content-Type', asset.contentType);
+      reply.header('Content-Length', String(asset.size));
       reply.header('X-Content-Type-Options', 'nosniff');
       reply.header('Cache-Control', 'private, max-age=60');
+      if (download && asset.fileName) {
+        const asciiName = asset.fileName.replace(/["\\\r\n]/g, '_').replace(/[^\x20-\x7e]/g, '_');
+        const encodedName = encodeURIComponent(asset.fileName);
+        reply.header(
+          'Content-Disposition',
+          `attachment; filename="${asciiName}"; filename*=UTF-8''${encodedName}`,
+        );
+      } else if (asset.isPdf) {
+        reply.header('Content-Disposition', 'inline');
+      }
       if (asset.isSvg) {
         reply.header(
           'Content-Security-Policy',
           "default-src 'none'; style-src 'unsafe-inline'; sandbox",
         );
       }
-      return reply.send(asset.data);
+      if (request.method === 'HEAD') {
+        return reply.send();
+      }
+      return reply.send(fs.createReadStream(asset.realPath));
     },
   );
 

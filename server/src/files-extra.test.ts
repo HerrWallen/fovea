@@ -56,13 +56,14 @@ describe('Filbläddring & filhantering API', () => {
     await fs.rm(tmpBase, { recursive: true, force: true });
   });
 
-  it('returnerar rekursivt sorterat index över synliga mappar och .md-filer och exkluderar dolda/symlänkar', async () => {
+  it('returnerar rekursivt sorterat index över synliga mappar och tillåtna filer och exkluderar dolda/otillåtna/symlänkar', async () => {
     await fs.mkdir(path.join(dataDir, '.obsidian'), { recursive: true });
     await fs.mkdir(path.join(dataDir, '.git'), { recursive: true });
     await fs.mkdir(path.join(dataDir, 'Projekt', 'simp-md', 'spec'), { recursive: true });
     await fs.mkdir(path.join(dataDir, 'Anteckningar'), { recursive: true });
     await fs.writeFile(path.join(dataDir, '.DS_Store'), 'x');
     await fs.writeFile(path.join(dataDir, '.obsidian', 'hidden.md'), 'x');
+    await fs.writeFile(path.join(dataDir, 'design.af'), 'x');
     await fs.writeFile(path.join(dataDir, 'foto.png'), 'x');
     await fs.writeFile(path.join(dataDir, 'Hem.md'), '# Hem');
     await fs.writeFile(path.join(dataDir, 'Anteckningar', 'Övrigt.md'), 'x');
@@ -78,6 +79,7 @@ describe('Filbläddring & filhantering API', () => {
     expect(body.dirs).toEqual(['Anteckningar', 'Projekt', 'Projekt/simp-md', 'Projekt/simp-md/spec']);
     expect(body.files).toEqual([
       'Anteckningar/Övrigt.md',
+      'foto.png',
       'Hem.md',
       'Projekt/simp-md/spec/grundstomme.md',
     ]);

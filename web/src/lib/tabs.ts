@@ -1,3 +1,5 @@
+import type { FileCategory, TextFormatMeta } from './file-types';
+
 export const MAX_RECENTLY_CLOSED_TABS = 15;
 
 const TABS_STORAGE_PREFIX = 'simp-md:desktop-tabs:';
@@ -9,6 +11,15 @@ export interface TabDocState {
   etag: string;
   mtime?: string;
   birthtime?: string;
+  size?: number;
+  fileCategory?: FileCategory;
+  readOnly?: boolean;
+  encodingWarning?: boolean;
+  hasBom?: boolean;
+  lineEnding?: '\r\n' | '\n';
+  textFormat?: TextFormatMeta;
+  tooLargeError?: { size: number; maxBytes: number } | null;
+  readError?: string | null;
   savedContent: string;
   content: string;
   isDraft: boolean;
@@ -26,6 +37,15 @@ export interface NewTabDocInput {
   etag: string;
   mtime?: string;
   birthtime?: string;
+  size?: number;
+  fileCategory?: FileCategory;
+  readOnly?: boolean;
+  encodingWarning?: boolean;
+  hasBom?: boolean;
+  lineEnding?: '\r\n' | '\n';
+  textFormat?: TextFormatMeta;
+  tooLargeError?: { size: number; maxBytes: number } | null;
+  readError?: string | null;
   savedContent: string;
   content: string;
 }
@@ -103,6 +123,15 @@ function makeSavedTab(id: string, doc: NewTabDocInput): TabDocState {
     etag: doc.etag,
     mtime: doc.mtime,
     birthtime: doc.birthtime,
+    size: doc.size,
+    fileCategory: doc.fileCategory,
+    readOnly: doc.readOnly,
+    encodingWarning: doc.encodingWarning,
+    hasBom: doc.hasBom,
+    lineEnding: doc.lineEnding,
+    textFormat: doc.textFormat,
+    tooLargeError: doc.tooLargeError,
+    readError: doc.readError,
     savedContent: doc.savedContent,
     content: doc.content,
     isDraft: false,

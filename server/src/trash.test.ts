@@ -124,8 +124,8 @@ describe('Papperskorg (.trash/) med ångra API', () => {
     expect(idx.json().files).toEqual([]);
   });
 
-  it('avvisar ogiltiga sökvägar, icke-.md, dolda filer, symlänkar och saknade filer', async () => {
-    await fs.writeFile(path.join(dataDir, 'bild.png'), 'png');
+  it('avvisar ogiltiga sökvägar, otillåtna filtyper, dolda filer, symlänkar och saknade filer', async () => {
+    await fs.writeFile(path.join(dataDir, 'program.exe'), 'exe');
     await fs.mkdir(path.join(dataDir, '.hidden'), { recursive: true });
     await fs.writeFile(path.join(dataDir, '.hidden', 's.md'), 'x');
     await fs.writeFile(path.join(outsideDir, 'ext.md'), 'x');
@@ -137,7 +137,7 @@ describe('Papperskorg (.trash/) med ångra API', () => {
           method: 'POST',
           url: '/api/trash/file',
           cookies,
-          payload: { path: 'bild.png' },
+          payload: { path: 'program.exe' },
         })
       ).statusCode,
     ).toBe(400);

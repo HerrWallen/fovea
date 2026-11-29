@@ -1,5 +1,6 @@
 import { FormEvent, useEffect, useRef, useState } from 'react';
 import { PencilSimple, X } from '@phosphor-icons/react';
+import { getFileCategory, getFileExtension } from '../lib/file-types';
 
 interface RenameModalProps {
   currentName: string;
@@ -16,24 +17,40 @@ export function RenameModal({
   onSubmit,
   onCancel,
 }: RenameModalProps) {
-  const [name, setName] = useState(currentName);
+  const lockedExt = getFileExtension(currentName);
+  const initialStem = lockedExt ? currentName.slice(0, -lockedExt.length) : currentName;
+  const [stem, setStem] = useState(initialStem);
+  const [localError, setLocalError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
+    setStem(initialStem);
+    setLocalError(null);
     const el = inputRef.current;
     if (!el) return;
     el.focus();
-    const dotIdx = currentName.toLowerCase().endsWith('.md')
-      ? currentName.length - 3
-      : currentName.length;
-    el.setSelectionRange(0, dotIdx);
-  }, [currentName]);
+    el.select();
+  }, [currentName, initialStem]);
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) return;
-    onSubmit(name.trim());
+    const trimmed = stem.trim();
+    if (!trimmed) {
+      setLocalError('Ange ett filnamn.');
+      return;
+    }
+    if (lockedExt) {
+      const typedExt = getFileExtension(trimmed).toLowerCase();
+      if (typedExt && typedExt !== lockedExt.toLowerCase() && getFileCategory(trimmed) !== null) {
+        setLocalError(`Filändelsen (${lockedExt}) är låst och kan inte ändras.`);
+        return;
+      }
+    }
+    setLocalError(null);
+    onSubmit(lockedExt ? `${trimmed}${lockedExt}` : trimmed);
   };
+
+  const displayError = localError || error;
 
   return (
     <div
@@ -58,22 +75,32 @@ export function RenameModal({
 
         <form className="desktop-settings-form" onSubmit={handleSubmit}>
           <div className="modal-body">
-            <input
-              ref={inputRef}
-              type="text"
-              className="text-input"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Escape' && !busy) onCancel();
-              }}
-              disabled={busy}
-              placeholder="Nytt filnamn (.md läggs till automatiskt)"
-            />
+            <div className="rename-input-group">
+              <input
+                ref={inputRef}
+                type="text"
+                className="text-input rename-stem-input"
+                value={stem}
+                onChange={(e) => {
+                  setStem(e.target.value);
+                  if (localError) setLocalError(null);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape' && !busy) onCancel();
+                }}
+                disabled={busy}
+                placeholder="Nytt filnamn"
+              />
+              {lockedExt && (
+                <span className="rename-ext-suffix" title="Filändelsen är låst">
+                  {lockedExt}
+                </span>
+              )}
+            </div>
 
-            {error && (
+            {displayError && (
               <div className="login-error" role="alert">
-                {error}
+                {displayError}
               </div>
             )}
           </div>

@@ -126,6 +126,14 @@ export function confirmDesktopClose(): Promise<void> {
   return invokeTauri<void>('confirm_close_app');
 }
 
+export function openInDefaultApp(relativePath: string): Promise<void> {
+  return invokeTauri<void>('open_in_default_app', { relativePath });
+}
+
+export function revealInFinder(relativePath: string): Promise<void> {
+  return invokeTauri<void>('reveal_in_finder', { relativePath });
+}
+
 export type DesktopMenuAction =
   | 'create-item'
   | 'new-tab'

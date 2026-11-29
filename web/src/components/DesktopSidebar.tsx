@@ -13,7 +13,6 @@ import {
   CaretDown,
   CaretRight,
   FilePlus,
-  FileText,
   Folder,
   FolderOpen,
   FolderPlus,
@@ -37,6 +36,7 @@ import {
   isPathInsideDir,
   matchesSearch,
 } from '../lib/storage';
+import { FileTypeIcon } from './FileTypeIcon';
 import { SimpLogo } from './SimpLogo';
 
 interface DesktopSidebarProps {
@@ -64,6 +64,8 @@ interface DesktopSidebarProps {
   onOpenCreate: (opts?: { mode?: CreateItemMode; contextDir?: string | null }) => void;
   onRenameFile?: (filePath: string) => void;
   onMoveFile?: (filePath: string) => void;
+  onOpenInDefaultApp?: (filePath: string) => void;
+  onRevealInFinder?: (filePath: string) => void;
   onTrashFile?: (filePath: string) => void;
   onDeleteEmptyFolder?: (dirPath: string) => void;
 }
@@ -103,6 +105,8 @@ export function DesktopSidebar({
   onOpenCreate,
   onRenameFile,
   onMoveFile,
+  onOpenInDefaultApp,
+  onRevealInFinder,
   onTrashFile,
   onDeleteEmptyFolder,
 }: DesktopSidebarProps) {
@@ -416,11 +420,11 @@ export function DesktopSidebar({
               }}
               title={node.path}
             >
-              <FileText
+              <FileTypeIcon
+                fileName={node.name}
                 size={14}
-                weight={isActive ? 'duotone' : 'regular'}
+                isActive={isActive}
                 className="tree-node-icon"
-                aria-hidden="true"
               />
               <span className="entry-name">{node.name}</span>
             </button>
@@ -651,11 +655,11 @@ export function DesktopSidebar({
                               {item.type === 'dir' ? (
                                 <Folder size={13} weight="regular" className="tree-node-icon" aria-hidden="true" />
                               ) : (
-                                <FileText
+                                <FileTypeIcon
+                                  fileName={item.name}
                                   size={13}
-                                  weight={activeFilePath === item.path ? 'duotone' : 'regular'}
+                                  isActive={activeFilePath === item.path}
                                   className="tree-node-icon"
-                                  aria-hidden="true"
                                 />
                               )}
                               <span>{item.name}</span>
@@ -754,6 +758,12 @@ export function DesktopSidebar({
                                   }}
                                   title={hit.path}
                                 >
+                                  <FileTypeIcon
+                                    fileName={hit.name}
+                                    size={13}
+                                    isActive={activeFilePath === hit.path}
+                                    className="tree-node-icon"
+                                  />
                                   <span className="entry-name">{hit.name}</span>
                                   {parent && <span className="search-path">{parent}</span>}
                                 </button>
@@ -982,6 +992,40 @@ export function DesktopSidebar({
                   <span className="dropdown-item-left">
                     <Folders size={15} weight="regular" />
                     <span>Flytta till mapp…</span>
+                  </span>
+                </button>
+              )}
+              {isDesktopApp && onOpenInDefaultApp && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="dropdown-item dropdown-item-row"
+                  onClick={() => {
+                    const target = contextMenu.path;
+                    setContextMenu(null);
+                    onOpenInDefaultApp(target);
+                  }}
+                >
+                  <span className="dropdown-item-left">
+                    <ArrowSquareOut size={15} weight="regular" />
+                    <span>Öppna i standardapp</span>
+                  </span>
+                </button>
+              )}
+              {isDesktopApp && onRevealInFinder && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="dropdown-item dropdown-item-row"
+                  onClick={() => {
+                    const target = contextMenu.path;
+                    setContextMenu(null);
+                    onRevealInFinder(target);
+                  }}
+                >
+                  <span className="dropdown-item-left">
+                    <FolderOpen size={15} weight="regular" />
+                    <span>Visa i Finder</span>
                   </span>
                 </button>
               )}

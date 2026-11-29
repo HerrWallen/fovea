@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { ArrowCounterClockwise, Trash, X } from '@phosphor-icons/react';
 import { ApiError, listTrash, restoreTrashFile, TrashItem, TrashRestoreResponse } from '../api';
 import { getParentDir } from '../lib/storage';
+import { FileTypeIcon } from './FileTypeIcon';
 
 interface TrashModalProps {
   onRestored: (res: TrashRestoreResponse) => void;
@@ -135,7 +136,10 @@ export function TrashModal({ onRestored, onUnauthorized, onClose }: TrashModalPr
               return (
                 <li key={item.trashPath} className="trash-item-row">
                   <div className="trash-item-info">
-                    <span className="trash-item-name">{item.name}</span>
+                    <span className="trash-item-name">
+                      <FileTypeIcon fileName={item.name} size={14} className="tree-node-icon" />
+                      <span>{item.name}</span>
+                    </span>
                     <span className="trash-item-meta">
                       {parent ? `${parent.split('/').join(' / ')} · ` : ''}
                       {formatTrashDate(item.mtime)}

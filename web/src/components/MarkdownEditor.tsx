@@ -84,6 +84,10 @@ interface MarkdownEditorProps {
   docVersion: number;
   /** Content to load when docVersion changes. */
   initialContent: string;
+  /** 'markdown' (Live Preview + formatting) or 'plain-text' (raw text without Markdown extensions). */
+  mode?: 'markdown' | 'plain-text';
+  readOnly?: boolean;
+  isCodeFont?: boolean;
   lineWidth: LineWidthMode;
   focusMode: boolean;
   typewriterMode: boolean;
@@ -149,6 +153,9 @@ export function MarkdownEditor({
   inboxDir = '',
   docVersion,
   initialContent,
+  mode = 'markdown',
+  readOnly = false,
+  isCodeFont = false,
   lineWidth,
   focusMode,
   typewriterMode,
@@ -178,6 +185,8 @@ export function MarkdownEditor({
   const filePathRef = useRef(filePath);
   const isDraftRef = useRef(isDraft);
   const inboxDirRef = useRef(inboxDir);
+  const modeRef = useRef(mode);
+  const readOnlyRef = useRef(readOnly);
   const desktopHelpersRef = useRef(desktopHelpers);
   const onChangeRef = useRef(onChange);
   const onSaveRef = useRef(onSave);
@@ -194,6 +203,8 @@ export function MarkdownEditor({
   filePathRef.current = filePath;
   isDraftRef.current = isDraft;
   inboxDirRef.current = inboxDir;
+  modeRef.current = mode;
+  readOnlyRef.current = readOnly;
   desktopHelpersRef.current = desktopHelpers;
   onChangeRef.current = onChange;
   onSaveRef.current = onSave;
@@ -318,87 +329,114 @@ export function MarkdownEditor({
       );
     };
 
+    const isMarkdown = mode === 'markdown';
+
     const state = EditorState.create({
       doc: initialContent,
       extensions: [
         history(),
         saveKeymap,
         keymap.of([...defaultKeymap, ...historyKeymap]),
-        markdown({ base: markdownLanguage }),
-        placeholder('Börja skriv…'),
+        ...(readOnly ? [EditorState.readOnly.of(true), EditorView.editable.of(false)] : []),
+        ...(isMarkdown ? [markdown({ base: markdownLanguage })] : []),
+        placeholder(isMarkdown ? 'Börja skriv…' : ''),
         EditorView.lineWrapping,
-        EditorView.contentAttributes.of({
-          spellcheck: 'true',
-          autocorrect: 'on',
-          autocapitalize: 'sentences',
-          lang: 'sv',
-          'aria-label': 'Markdown-editor',
-        }),
+        EditorView.contentAttributes.of(
+          isMarkdown
+            ? {
+                spellcheck: 'true',
+                autocorrect: 'on',
+                autocapitalize: 'sentences',
+                lang: 'sv',
+                'aria-label': 'Markdown-editor',
+              }
+            : {
+                spellcheck: !readOnly && !isCodeFont ? 'true' : 'false',
+                autocorrect: 'off',
+                autocapitalize: 'off',
+                lang: 'sv',
+                'aria-label': readOnly ? 'Textvisare (läsläge)' : 'Texteditor',
+              },
+        ),
         editorTheme,
-        createLivePreviewExtension({
-          getFilePath: () => filePathRef.current,
-          onOpenWikiLink: (target) => onOpenWikiLinkRef.current?.(target),
-          onOpenImage: (src, alt) => onOpenImageRef.current?.(src, alt),
-        }),
+        ...(isMarkdown
+          ? [
+              createLivePreviewExtension({
+                getFilePath: () => filePathRef.current,
+                onOpenWikiLink: (target) => onOpenWikiLinkRef.current?.(target),
+                onOpenImage: (src, alt) => onOpenImageRef.current?.(src, alt),
+              }),
+              createImagePlaceholderExtension(),
+            ]
+          : []),
         createDocSearchExtension(),
-        createImagePlaceholderExtension(),
-        EditorView.domEventHandlers({
-          keydown: (event) => {
-            if (
-              (event.metaKey || event.ctrlKey) &&
-              event.shiftKey &&
-              event.key.toLowerCase() === 'v'
-            ) {
-              lastShiftPasteAtRef.current = performance.now();
-            }
-            return false;
-          },
-          paste: (event, editorView) => {
-            const shiftHeld =
-              lastShiftPasteAtRef.current > 0 &&
-              performance.now() - lastShiftPasteAtRef.current < 400;
-            lastShiftPasteAtRef.current = 0;
+        ...(isMarkdown && !readOnly
+          ? [
+              EditorView.domEventHandlers({
+                keydown: (event) => {
+                  if (
+                    (event.metaKey || event.ctrlKey) &&
+                    event.shiftKey &&
+                    event.key.toLowerCase() === 'v'
+                  ) {
+                    lastShiftPasteAtRef.current = performance.now();
+                  }
+                  return false;
+                },
+                paste: (event, editorView) => {
+                  const shiftHeld =
+                    lastShiftPasteAtRef.current > 0 &&
+                    performance.now() - lastShiftPasteAtRef.current < 400;
+                  lastShiftPasteAtRef.current = 0;
 
-            const images = extractClipboardImages(event.clipboardData, shiftHeld);
-            if (images.length === 0) {
-              return false;
-            }
-            event.preventDefault();
-            const sel = editorView.state.selection.main;
-            void startImageUploadBatch(editorView, images, { from: sel.from, to: sel.to });
-            return true;
-          },
-          dragover: (event) => {
-            if (!desktopHelpersRef.current) return false;
-            const types = Array.from(event.dataTransfer?.types ?? []);
-            if (!types.includes('Files')) return false;
-            event.preventDefault();
-            return true;
-          },
-          drop: (event, editorView) => {
-            if (!desktopHelpersRef.current) return false;
-            const files = event.dataTransfer?.files ? Array.from(event.dataTransfer.files) : [];
-            if (files.length === 0) return false;
-            event.preventDefault();
-            const dropPos = editorView.posAtCoords({ x: event.clientX, y: event.clientY });
-            const range =
-              dropPos !== null
-                ? { from: dropPos, to: dropPos }
-                : {
-                    from: editorView.state.selection.main.from,
-                    to: editorView.state.selection.main.to,
-                  };
-            editorView.focus();
-            void startImageUploadBatch(editorView, files, range);
-            return true;
-          },
-        }),
-        desktopComp.of([
-          createAutoPairsExtension(desktopHelpers),
-          createWordHighlightExtension(desktopHelpers),
-          createListHelpersExtension(desktopHelpers),
-          createTableWidgetExtension(desktopHelpers, (target) => onOpenWikiLinkRef.current?.(target)),
-        ]),
+                  const images = extractClipboardImages(event.clipboardData, shiftHeld);
+                  if (images.length === 0) {
+                    return false;
+                  }
+                  event.preventDefault();
+                  const sel = editorView.state.selection.main;
+                  void startImageUploadBatch(editorView, images, { from: sel.from, to: sel.to });
+                  return true;
+                },
+                dragover: (event) => {
+                  if (!desktopHelpersRef.current) return false;
+                  const types = Array.from(event.dataTransfer?.types ?? []);
+                  if (!types.includes('Files')) return false;
+                  event.preventDefault();
+                  return true;
+                },
+                drop: (event, editorView) => {
+                  if (!desktopHelpersRef.current) return false;
+                  const files = event.dataTransfer?.files ? Array.from(event.dataTransfer.files) : [];
+                  if (files.length === 0) return false;
+                  event.preventDefault();
+                  const dropPos = editorView.posAtCoords({ x: event.clientX, y: event.clientY });
+                  const range =
+                    dropPos !== null
+                      ? { from: dropPos, to: dropPos }
+                      : {
+                          from: editorView.state.selection.main.from,
+                          to: editorView.state.selection.main.to,
+                        };
+                  editorView.focus();
+                  void startImageUploadBatch(editorView, files, range);
+                  return true;
+                },
+              }),
+            ]
+          : []),
+        desktopComp.of(
+          isMarkdown
+            ? [
+                createAutoPairsExtension(desktopHelpers),
+                createWordHighlightExtension(desktopHelpers),
+                createListHelpersExtension(desktopHelpers),
+                createTableWidgetExtension(desktopHelpers, (target) =>
+                  onOpenWikiLinkRef.current?.(target),
+                ),
+              ]
+            : [createWordHighlightExtension(desktopHelpers)],
+        ),
         focusComp.of(createFocusParagraphExtension(focusMode)),
         typewriterComp.of(createTypewriterExtension(typewriterMode)),
         EditorView.updateListener.of((update) => {
@@ -438,13 +476,13 @@ export function MarkdownEditor({
     if (editorHandleRef) {
       editorHandleRef.current = {
         runFormat: (cmd) => {
-          if (viewRef.current) {
+          if (viewRef.current && modeRef.current === 'markdown' && !readOnlyRef.current) {
             applyFormatCommand(viewRef.current, cmd);
           }
         },
         indentList: (direction) => {
           const v = viewRef.current;
-          if (!v) return;
+          if (!v || modeRef.current !== 'markdown' || readOnlyRef.current) return;
           const tr = computeListIndentTransaction(v.state, direction);
           if (tr) {
             v.dispatch(tr);
@@ -607,12 +645,18 @@ export function MarkdownEditor({
     const view = viewRef.current;
     if (!view) return;
     view.dispatch({
-      effects: desktopHelpersCompartmentRef.current.reconfigure([
-        createAutoPairsExtension(desktopHelpers),
-        createWordHighlightExtension(desktopHelpers),
-        createListHelpersExtension(desktopHelpers),
-        createTableWidgetExtension(desktopHelpers, (target) => onOpenWikiLinkRef.current?.(target)),
-      ]),
+      effects: desktopHelpersCompartmentRef.current.reconfigure(
+        modeRef.current === 'markdown'
+          ? [
+              createAutoPairsExtension(desktopHelpers),
+              createWordHighlightExtension(desktopHelpers),
+              createListHelpersExtension(desktopHelpers),
+              createTableWidgetExtension(desktopHelpers, (target) =>
+                onOpenWikiLinkRef.current?.(target),
+              ),
+            ]
+          : [createWordHighlightExtension(desktopHelpers)],
+      ),
     });
   }, [desktopHelpers]);
 
@@ -632,7 +676,11 @@ export function MarkdownEditor({
   return (
     <div
       ref={containerRef}
-      className={`editor-cm-host cm-width-${lineWidth}${typewriterMode ? ' cm-typewriter' : ''}`}
+      className={`editor-cm-host cm-width-${lineWidth}${typewriterMode ? ' cm-typewriter' : ''}${
+        mode === 'plain-text' ? ' cm-plain-text' : ''
+      }${mode === 'plain-text' && isCodeFont ? ' cm-plain-mono' : ''}${
+        readOnly ? ' cm-read-only' : ''
+      }`}
       onClick={(e) => {
         const target = e.target as HTMLElement | null;
         if (

@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react';
-import { CloudSlash, FileText, Folder, Plus } from '@phosphor-icons/react';
+import { CloudSlash, Folder, Plus } from '@phosphor-icons/react';
+import { isMarkdownFileName } from '../lib/file-types';
 import { getBaseName, getParentDir, matchesSearch } from '../lib/storage';
+import { FileTypeIcon } from './FileTypeIcon';
 
 interface MobileStartScreenProps {
   recentFiles: string[];
@@ -105,14 +107,23 @@ export function MobileFileBrowser({
 
   const breadcrumbs = currentDir ? currentDir.split('/') : [];
 
-  // Direct children of currentDir (folders first, then files, sorted A–Ö)
+  // Direct children of currentDir (folders A–Ö, then .md A–Ö, then other allowed files A–Ö)
   const currentEntries = useMemo(() => {
+    const cmp = (a: string, b: string) =>
+      a.localeCompare(b, 'sv', { numeric: true, sensitivity: 'base' });
     const childDirs = dirs
       .filter((d) => getParentDir(d) === currentDir)
-      .map((d) => ({ type: 'dir' as const, path: d, name: getBaseName(d) }));
+      .map((d) => ({ type: 'dir' as const, path: d, name: getBaseName(d) }))
+      .sort((a, b) => cmp(a.name, b.name));
     const childFiles = files
       .filter((f) => getParentDir(f) === currentDir)
-      .map((f) => ({ type: 'file' as const, path: f, name: getBaseName(f) }));
+      .map((f) => ({ type: 'file' as const, path: f, name: getBaseName(f) }))
+      .sort((a, b) => {
+        const aMd = isMarkdownFileName(a.name);
+        const bMd = isMarkdownFileName(b.name);
+        if (aMd !== bMd) return aMd ? -1 : 1;
+        return cmp(a.name, b.name);
+      });
     return [...childDirs, ...childFiles];
   }, [dirs, files, currentDir]);
 
@@ -218,7 +229,7 @@ export function MobileFileBrowser({
                       {item.type === 'dir' ? (
                         <Folder size={15} weight="regular" className="tree-node-icon" aria-hidden="true" />
                       ) : (
-                        <FileText size={15} weight="regular" className="tree-node-icon" aria-hidden="true" />
+                        <FileTypeIcon fileName={item.name} size={15} className="tree-node-icon" />
                       )}
                       <span>{item.name}</span>
                     </span>
@@ -249,7 +260,7 @@ export function MobileFileBrowser({
                     {entry.type === 'dir' ? (
                       <Folder size={15} weight="regular" className="tree-node-icon" aria-hidden="true" />
                     ) : (
-                      <FileText size={15} weight="regular" className="tree-node-icon" aria-hidden="true" />
+                      <FileTypeIcon fileName={entry.name} size={15} className="tree-node-icon" />
                     )}
                     <span>{entry.name}</span>
                   </span>

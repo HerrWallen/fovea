@@ -40,17 +40,23 @@ export interface FileMeta {
   etag: string;
   mtime: string;
   birthtime?: string;
+  size?: number;
 }
 
 export interface ImageAssetResponse {
-  data: Buffer;
+  realPath: string;
+  size: number;
   contentType: string;
   isSvg: boolean;
+  isPdf?: boolean;
+  fileName?: string;
 }
 
 export interface FileResponse extends FileMeta {
   name: string;
   content: string;
+  readOnly?: boolean;
+  encodingWarning?: boolean;
 }
 
 export interface IndexResponse {
@@ -118,7 +124,10 @@ export interface ContentSearchResponse {
 }
 
 const TRASH_DIR_NAME = '.trash';
-const MAX_SEARCH_FILE_BYTES = 2 * 1024 * 1024;
+export const MAX_TEXT_FILE_BYTES = 2 * 1024 * 1024;
+export const MAX_IMAGE_FILE_BYTES = 25 * 1024 * 1024;
+export const MAX_PDF_FILE_BYTES = 50 * 1024 * 1024;
+const MAX_SEARCH_FILE_BYTES = MAX_TEXT_FILE_BYTES;
 const MAX_SEARCH_FILE_HITS = 50;
 const SEARCH_CONCURRENCY = 12;
 const DEFAULT_SEARCH_MAX_SNIPPETS = 2;
@@ -132,6 +141,7 @@ const MAX_UPLOAD_IMAGE_BYTES = 10 * 1024 * 1024;
 export interface SearchContentOptions {
   maxSnippets?: number;
   contextChars?: number;
+  assetsDir?: string;
 }
 
 function clampSearchInt(
@@ -277,9 +287,59 @@ const IMAGE_MIME_TYPES: Record<string, string> = {
   '.svg': 'image/svg+xml',
 };
 
+const EDITABLE_TEXT_EXTS = new Set(['.txt', '.json', '.yaml', '.yml', '.csv']);
+const READONLY_TEXT_EXTS = new Set(['.log']);
+const STRICT_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+const LOSSY_UTF8_DECODER = new TextDecoder('utf-8', { fatal: false, ignoreBOM: true });
+
+export type FileCategory = 'markdown' | 'text' | 'log' | 'image' | 'pdf';
+
+export function getFileCategory(fileName: string): FileCategory | null {
+  const ext = path.extname(fileName).toLowerCase();
+  if (ext === '.md') return 'markdown';
+  if (EDITABLE_TEXT_EXTS.has(ext)) return 'text';
+  if (READONLY_TEXT_EXTS.has(ext)) return 'log';
+  if (ext in IMAGE_MIME_TYPES) return 'image';
+  if (ext === '.pdf') return 'pdf';
+  return null;
+}
+
+export function isAllowedFile(fileName: string): boolean {
+  return getFileCategory(fileName) !== null;
+}
+
+export function isSearchableTextFile(fileName: string): boolean {
+  const cat = getFileCategory(fileName);
+  return cat === 'markdown' || cat === 'text' || cat === 'log';
+}
+
+function isInsideAssetsDir(relPath: string, normalizedAssetsDir: string): boolean {
+  return Boolean(
+    normalizedAssetsDir &&
+      (relPath === normalizedAssetsDir || relPath.startsWith(`${normalizedAssetsDir}/`)),
+  );
+}
+
 function getAllowedImageMime(fileName: string): string | null {
   const ext = path.extname(fileName).toLowerCase();
   return IMAGE_MIME_TYPES[ext] ?? null;
+}
+
+const DOWNLOAD_MIME_TYPES: Record<string, string> = {
+  '.md': 'text/markdown; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8',
+  '.log': 'text/plain; charset=utf-8',
+  '.csv': 'text/csv; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.yaml': 'text/yaml; charset=utf-8',
+  '.yml': 'text/yaml; charset=utf-8',
+  '.pdf': 'application/pdf',
+  ...IMAGE_MIME_TYPES,
+};
+
+function getDownloadMime(fileName: string): string {
+  const ext = path.extname(fileName).toLowerCase();
+  return DOWNLOAD_MIME_TYPES[ext] ?? 'application/octet-stream';
 }
 
 function isMarkdownFile(name: string): boolean {
@@ -522,12 +582,13 @@ export class FsService {
       }
 
       const relPath = [...segments, entry.name].join('/');
+      const realRelPath = path.relative(this.rootRealPath, entryRealPath).split(path.sep).join('/');
+      const insideAssets =
+        isInsideAssetsDir(relPath, normalizedAssetsDir) ||
+        isInsideAssetsDir(realRelPath, normalizedAssetsDir);
 
       if (entryStat.isDirectory()) {
-        if (
-          normalizedAssetsDir &&
-          (relPath === normalizedAssetsDir || relPath.startsWith(`${normalizedAssetsDir}/`))
-        ) {
+        if (insideAssets) {
           const hasMd = await this.hasMarkdownFilesRecursive(entryRealPath);
           if (!hasMd) continue;
         }
@@ -536,7 +597,10 @@ export class FsService {
           path: relPath,
           type: 'dir',
         });
-      } else if (entryStat.isFile() && isMarkdownFile(entry.name)) {
+      } else if (
+        entryStat.isFile() &&
+        (insideAssets ? isMarkdownFile(entry.name) : isAllowedFile(entry.name))
+      ) {
         entries.push({
           name: entry.name,
           path: relPath,
@@ -549,6 +613,11 @@ export class FsService {
 
     entries.sort((a, b) => {
       if (a.type !== b.type) return a.type === 'dir' ? -1 : 1;
+      if (a.type === 'file') {
+        const aMd = isMarkdownFile(a.name);
+        const bMd = isMarkdownFile(b.name);
+        if (aMd !== bMd) return aMd ? -1 : 1;
+      }
       return a.name.localeCompare(b.name, 'sv', { numeric: true, sensitivity: 'base' });
     });
 
@@ -561,8 +630,13 @@ export class FsService {
   async readFile(rawPath: string): Promise<FileResponse> {
     const segments = this.parseRelativePath(rawPath, false);
     const fileName = segments[segments.length - 1];
-    if (!isMarkdownFile(fileName)) {
-      throw new HttpError(400, 'unsupported_file_type', 'Endast .md-filer kan öppnas.');
+    const category = getFileCategory(fileName);
+    if (category !== 'markdown' && category !== 'text' && category !== 'log') {
+      throw new HttpError(
+        400,
+        'unsupported_file_type',
+        'Endast .md och tillåtna textfiler kan öppnas som text.',
+      );
     }
 
     const { realPath } = await this.resolveExistingPath(segments);
@@ -571,7 +645,34 @@ export class FsService {
       throw new HttpError(400, 'not_a_file', 'Angiven sökväg är inte en fil.');
     }
 
-    const content = await fs.readFile(realPath, 'utf8');
+    const size = Number(stat.size);
+    if (category !== 'markdown' && size > MAX_TEXT_FILE_BYTES) {
+      throw new HttpError(
+        413,
+        'file_too_large',
+        'Textfilen är större än 2 MiB och kan inte öppnas i editorn.',
+        {
+          size,
+          maxBytes: MAX_TEXT_FILE_BYTES,
+          path: segments.join('/'),
+          name: fileName,
+          etag: formatEtag(stat),
+          mtime: formatMtime(stat),
+          birthtime: formatBirthtime(stat),
+        },
+      );
+    }
+
+    const buf = await fs.readFile(realPath);
+    let content: string;
+    let encodingWarning = false;
+    try {
+      content = STRICT_UTF8_DECODER.decode(buf);
+    } catch {
+      content = LOSSY_UTF8_DECODER.decode(buf);
+      encodingWarning = true;
+    }
+
     return {
       path: segments.join('/'),
       name: fileName,
@@ -579,14 +680,17 @@ export class FsService {
       etag: formatEtag(stat),
       mtime: formatMtime(stat),
       birthtime: formatBirthtime(stat),
+      size,
+      readOnly: category === 'log' || encodingWarning,
+      encodingWarning,
     };
   }
 
   async getFileMeta(rawPath: string): Promise<FileMeta> {
     const segments = this.parseRelativePath(rawPath, false);
     const fileName = segments[segments.length - 1];
-    if (!isMarkdownFile(fileName)) {
-      throw new HttpError(400, 'unsupported_file_type', 'Endast .md-filer stöds.');
+    if (!isAllowedFile(fileName)) {
+      throw new HttpError(400, 'unsupported_file_type', 'Filtypen stöds inte.');
     }
 
     const { realPath } = await this.resolveExistingPath(segments);
@@ -600,6 +704,7 @@ export class FsService {
       etag: formatEtag(stat),
       mtime: formatMtime(stat),
       birthtime: formatBirthtime(stat),
+      size: Number(stat.size),
     };
   }
 
@@ -711,8 +816,20 @@ export class FsService {
   ): Promise<FileMeta> {
     const segments = this.parseRelativePath(rawPath, false);
     const fileName = segments[segments.length - 1];
-    if (!isMarkdownFile(fileName)) {
-      throw new HttpError(400, 'unsupported_file_type', 'Endast .md-filer kan sparas.');
+    const category = getFileCategory(fileName);
+    if (category === 'log') {
+      throw new HttpError(
+        403,
+        'read_only_file',
+        'Loggfiler (.log) öppnas alltid i läsläge och kan inte ändras.',
+      );
+    }
+    if (category !== 'markdown' && category !== 'text') {
+      throw new HttpError(
+        400,
+        'unsupported_file_type',
+        'Endast Markdown- och redigerbara textfiler kan sparas.',
+      );
     }
 
     if (!force && (!expectedEtag || typeof expectedEtag !== 'string')) {
@@ -728,6 +845,18 @@ export class FsService {
     const existingStat = await fs.stat(realPath, { bigint: true });
     if (!existingStat.isFile()) {
       throw new HttpError(400, 'not_a_file', 'Angiven sökväg är inte en fil.');
+    }
+
+    // Never overwrite a non-UTF-8 file from the plain-text editor
+    const existingBytes = await fs.readFile(realPath);
+    try {
+      STRICT_UTF8_DECODER.decode(existingBytes);
+    } catch {
+      throw new HttpError(
+        403,
+        'invalid_utf8_readonly',
+        'Filen på disk är inte kodad i UTF-8 och är låst i läsläge för att undvika dataförlust.',
+      );
     }
 
     const currentEtag = formatEtag(existingStat);
@@ -763,6 +892,7 @@ export class FsService {
       etag: formatEtag(newStat),
       mtime: formatMtime(newStat),
       birthtime: formatBirthtime(newStat),
+      size: Number(newStat.size),
     };
   }
 
@@ -810,13 +940,25 @@ export class FsService {
 
         const nextSegments = [...relSegments, entry.name];
         const relPath = nextSegments.join('/');
+        const realRelPath = path
+          .relative(this.rootRealPath, entryRealPath)
+          .split(path.sep)
+          .join('/');
+        const insideAssets =
+          isInsideAssetsDir(relPath, normalizedAssetsDir) ||
+          isInsideAssetsDir(realRelPath, normalizedAssetsDir);
 
         if (entryStat.isDirectory()) {
           if (visitedRealDirs.has(entryRealPath)) continue;
           visitedRealDirs.add(entryRealPath);
-          dirs.push(relPath);
+          if (!insideAssets || (await this.hasMarkdownFilesRecursive(entryRealPath))) {
+            dirs.push(relPath);
+          }
           await walk(entryRealPath, nextSegments);
-        } else if (entryStat.isFile() && isMarkdownFile(entry.name)) {
+        } else if (
+          entryStat.isFile() &&
+          (insideAssets ? isMarkdownFile(entry.name) : isAllowedFile(entry.name))
+        ) {
           files.push(relPath);
         }
       }
@@ -897,14 +1039,70 @@ export class FsService {
     };
   }
 
+  private normalizeRenamedFileName(oldName: string, rawNewName: string | undefined): string {
+    const trimmed = (rawNewName ?? '').trim();
+    if (!trimmed) {
+      throw new HttpError(400, 'invalid_filename', 'Filnamn får inte vara tomt.');
+    }
+    if (
+      trimmed.includes('/') ||
+      trimmed.includes('\\') ||
+      trimmed.includes('\0') ||
+      trimmed.includes('..')
+    ) {
+      throw new HttpError(400, 'invalid_filename', 'Filnamnet innehåller ogiltiga tecken.');
+    }
+    if (trimmed.startsWith('.')) {
+      throw new HttpError(400, 'invalid_filename', 'Filnamnet får inte börja med punkt.');
+    }
+
+    const oldDotIdx = oldName.lastIndexOf('.');
+    const oldExt = oldDotIdx > 0 ? oldName.slice(oldDotIdx) : '';
+
+    if (isMarkdownFile(oldName)) {
+      if (trimmed.toLowerCase().endsWith('.md')) {
+        if (trimmed.length <= 3) {
+          throw new HttpError(400, 'invalid_filename', 'Filnamnet saknar namn före filändelsen.');
+        }
+        return `${trimmed.slice(0, -3)}${oldExt || '.md'}`;
+      }
+      const typedExt = path.extname(trimmed).toLowerCase();
+      if (typedExt && typedExt !== '.md' && getFileCategory(trimmed) !== null) {
+        throw new HttpError(
+          400,
+          'extension_change_forbidden',
+          'Filändelsen är låst och kan inte ändras.',
+        );
+      }
+      return `${trimmed}${oldExt || '.md'}`;
+    }
+
+    if (oldExt && trimmed.toLowerCase().endsWith(oldExt.toLowerCase())) {
+      if (trimmed.length <= oldExt.length) {
+        throw new HttpError(400, 'invalid_filename', 'Filnamnet saknar namn före filändelsen.');
+      }
+      return `${trimmed.slice(0, trimmed.length - oldExt.length)}${oldExt}`;
+    }
+
+    if (path.extname(trimmed)) {
+      throw new HttpError(
+        400,
+        'extension_change_forbidden',
+        'Filändelsen är låst och kan inte ändras.',
+      );
+    }
+
+    return `${trimmed}${oldExt}`;
+  }
+
   async renameFile(rawPath: string, rawNewName: string): Promise<MoveRenameResponse> {
     const segments = this.parseRelativePath(rawPath, false);
     const oldName = segments[segments.length - 1];
-    if (!isMarkdownFile(oldName)) {
-      throw new HttpError(400, 'unsupported_file_type', 'Endast .md-filer kan döpas om.');
+    if (!isAllowedFile(oldName)) {
+      throw new HttpError(400, 'unsupported_file_type', 'Filtypen kan inte döpas om.');
     }
 
-    const newName = this.normalizeNewFileName(rawNewName);
+    const newName = this.normalizeRenamedFileName(oldName, rawNewName);
     const { realPath: sourceRealPath } = await this.resolveExistingPath(segments);
     const sourceStat = await fs.stat(sourceRealPath, { bigint: true });
     if (!sourceStat.isFile()) {
@@ -923,6 +1121,7 @@ export class FsService {
         etag: formatEtag(sourceStat),
         mtime: formatMtime(sourceStat),
         birthtime: formatBirthtime(sourceStat),
+        size: Number(sourceStat.size),
       };
     }
 
@@ -949,14 +1148,15 @@ export class FsService {
       etag: formatEtag(updatedStat),
       mtime: formatMtime(updatedStat),
       birthtime: formatBirthtime(updatedStat),
+      size: Number(updatedStat.size),
     };
   }
 
   async moveFile(rawPath: string, rawTargetDir = ''): Promise<MoveRenameResponse> {
     const segments = this.parseRelativePath(rawPath, false);
     const fileName = segments[segments.length - 1];
-    if (!isMarkdownFile(fileName)) {
-      throw new HttpError(400, 'unsupported_file_type', 'Endast .md-filer kan flyttas.');
+    if (!isAllowedFile(fileName)) {
+      throw new HttpError(400, 'unsupported_file_type', 'Filtypen kan inte flyttas.');
     }
 
     const targetDirSegments = this.parseRelativePath(rawTargetDir, true);
@@ -1081,21 +1281,39 @@ export class FsService {
    * Applies the same traversal, hidden-segment, and symlink-containment checks as the file API,
    * and restricts responses strictly to whitelisted image extensions.
    */
-  async readImageAsset(rawPath: string, rawFromDir = ''): Promise<ImageAssetResponse> {
+  async readImageAsset(
+    rawPath: string,
+    rawFromDir = '',
+    options: { download?: boolean } = {},
+  ): Promise<ImageAssetResponse> {
     const segments = this.parseRelativePath(rawPath, false);
     const fileName = segments[segments.length - 1];
-    const contentType = getAllowedImageMime(fileName);
-    if (!contentType) {
-      throw new HttpError(
-        403,
-        'unsupported_asset_type',
-        'Endast tillåtna bildformat (png, jpg, jpeg, gif, webp, svg) kan visas.',
-      );
+    const download = Boolean(options.download);
+    const category = getFileCategory(fileName);
+
+    let contentType: string;
+    if (download) {
+      if (!isAllowedFile(fileName)) {
+        throw new HttpError(403, 'unsupported_asset_type', 'Filtypen tillåts inte för nedladdning.');
+      }
+      contentType = getDownloadMime(fileName);
+    } else if (category === 'pdf') {
+      contentType = 'application/pdf';
+    } else {
+      const imageMime = getAllowedImageMime(fileName);
+      if (!imageMime) {
+        throw new HttpError(
+          403,
+          'unsupported_asset_type',
+          'Endast tillåtna bildformat (png, jpg, jpeg, gif, webp, svg) och PDF kan visas.',
+        );
+      }
+      contentType = imageMime;
     }
 
     const fromSegments = rawFromDir ? this.parseRelativePath(rawFromDir, true) : [];
 
-    // Try: 1) relative to fromDir (if provided), 2) relative to root, 3) recursive basename search for wikilinks (single segment)
+    // Try: 1) relative to fromDir (if provided), 2) relative to root, 3) recursive basename search for image wikilinks (single segment)
     const candidates: string[][] = [];
     if (fromSegments.length > 0) {
       candidates.push([...fromSegments, ...segments]);
@@ -1103,12 +1321,14 @@ export class FsService {
     candidates.push(segments);
 
     let resolvedRealPath: string | null = null;
+    let resolvedSize = 0;
     for (const candidate of candidates) {
       try {
         const { realPath } = await this.resolveExistingPath(candidate);
         const stat = await fs.stat(realPath);
         if (stat.isFile()) {
           resolvedRealPath = realPath;
+          resolvedSize = stat.size;
           break;
         }
       } catch (err) {
@@ -1119,20 +1339,86 @@ export class FsService {
       }
     }
 
-    if (!resolvedRealPath && segments.length === 1) {
+    if (!resolvedRealPath && segments.length === 1 && !download && category === 'image') {
       resolvedRealPath = await this.findImageByName(fileName);
+      if (resolvedRealPath) {
+        const stat = await fs.stat(resolvedRealPath);
+        resolvedSize = stat.size;
+      }
     }
 
     if (!resolvedRealPath) {
-      throw new HttpError(404, 'not_found', 'Bilden hittades inte.');
+      throw new HttpError(404, 'not_found', 'Filen hittades inte.');
     }
 
-    const data = await fs.readFile(resolvedRealPath);
+    if (!download) {
+      if (category === 'pdf' && resolvedSize > MAX_PDF_FILE_BYTES) {
+        throw new HttpError(
+          413,
+          'file_too_large',
+          'PDF-filen är större än 50 MiB och kan inte visas i appen.',
+          { size: resolvedSize, maxBytes: MAX_PDF_FILE_BYTES },
+        );
+      }
+      if (category === 'image' && resolvedSize > MAX_IMAGE_FILE_BYTES) {
+        throw new HttpError(
+          413,
+          'file_too_large',
+          'Bilden är större än 25 MiB och kan inte visas i appen.',
+          { size: resolvedSize, maxBytes: MAX_IMAGE_FILE_BYTES },
+        );
+      }
+    }
+
+    if (!download && category === 'pdf') {
+      await this.validatePdfFileHeadTail(resolvedRealPath, resolvedSize);
+    }
+
     return {
-      data,
+      realPath: resolvedRealPath,
+      size: resolvedSize,
       contentType,
       isSvg: contentType === 'image/svg+xml',
+      isPdf: contentType === 'application/pdf',
+      fileName: path.basename(resolvedRealPath),
     };
+  }
+
+  private async validatePdfFileHeadTail(realPath: string, size: number): Promise<void> {
+    if (size < 10) {
+      throw new HttpError(
+        422,
+        'invalid_pdf',
+        'PDF-filen är trasig eller ofullständig och kan inte förhandsvisas.',
+        { size },
+      );
+    }
+    const handle = await fs.open(realPath, 'r');
+    try {
+      const headBuf = Buffer.alloc(5);
+      const { bytesRead: headRead } = await handle.read(headBuf, 0, 5, 0);
+      if (headRead < 5 || headBuf.toString('latin1') !== '%PDF-') {
+        throw new HttpError(
+          422,
+          'invalid_pdf',
+          'PDF-filen är trasig eller ofullständig och kan inte förhandsvisas.',
+          { size },
+        );
+      }
+      const tailLen = Math.min(size, 1024);
+      const tailBuf = Buffer.alloc(tailLen);
+      await handle.read(tailBuf, 0, tailLen, size - tailLen);
+      if (!tailBuf.toString('latin1').includes('%%EOF')) {
+        throw new HttpError(
+          422,
+          'invalid_pdf',
+          'PDF-filen är trasig eller ofullständig och kan inte förhandsvisas.',
+          { size },
+        );
+      }
+    } finally {
+      await handle.close();
+    }
   }
 
   private async findImageByName(targetName: string): Promise<string | null> {
@@ -1255,8 +1541,8 @@ export class FsService {
   async trashFile(rawPath: string): Promise<TrashFileResponse> {
     const segments = this.parseRelativePath(rawPath, false);
     const fileName = segments[segments.length - 1];
-    if (!isMarkdownFile(fileName)) {
-      throw new HttpError(400, 'unsupported_file_type', 'Endast .md-filer kan flyttas till papperskorgen.');
+    if (!isAllowedFile(fileName)) {
+      throw new HttpError(400, 'unsupported_file_type', 'Filtypen kan inte flyttas till papperskorgen.');
     }
 
     const { realPath: sourceRealPath } = await this.resolveExistingPath(segments);
@@ -1364,7 +1650,7 @@ export class FsService {
           if (visitedDirs.has(real)) continue;
           visitedDirs.add(real);
           await walk(real, nextSegments);
-        } else if (stat.isFile() && isMarkdownFile(entry.name)) {
+        } else if (stat.isFile() && isAllowedFile(entry.name)) {
           collected.push({
             trashPath: relPath,
             originalPath: relPath,
@@ -1393,8 +1679,8 @@ export class FsService {
   async restoreTrashFile(rawTrashPath: string): Promise<TrashRestoreResponse> {
     const segments = this.parseRelativePath(rawTrashPath, false);
     const fileName = segments[segments.length - 1];
-    if (!isMarkdownFile(fileName)) {
-      throw new HttpError(400, 'unsupported_file_type', 'Endast .md-filer kan återställas.');
+    if (!isAllowedFile(fileName)) {
+      throw new HttpError(400, 'unsupported_file_type', 'Filtypen kan inte återställas.');
     }
 
     const trashRoot = await this.ensureTrashRoot(false);
@@ -1526,6 +1812,11 @@ export class FsService {
       throw new HttpError(400, 'not_a_directory', 'Angiven sökmapp är inte en mapp.');
     }
 
+    const normalizedAssetsDir = validateRelativeDirPath(
+      options.assetsDir?.trim() || 'attachments',
+      'ASSETS_DIR',
+    ).join('/');
+
     const candidates: Array<{ relPath: string; name: string; realPath: string }> = [];
     const visitedDirs = new Set<string>([startRealDir]);
 
@@ -1557,17 +1848,22 @@ export class FsService {
         }
 
         const nextSegments = [...relSegments, entry.name];
+        const relPath = nextSegments.join('/');
+        const realRelPath = path.relative(this.rootRealPath, real).split(path.sep).join('/');
+        const insideAssets =
+          isInsideAssetsDir(relPath, normalizedAssetsDir) ||
+          isInsideAssetsDir(realRelPath, normalizedAssetsDir);
         if (stat.isDirectory()) {
           if (visitedDirs.has(real)) continue;
           visitedDirs.add(real);
           await collect(real, nextSegments);
         } else if (
           stat.isFile() &&
-          isMarkdownFile(entry.name) &&
+          (insideAssets ? isMarkdownFile(entry.name) : isSearchableTextFile(entry.name)) &&
           stat.size <= MAX_SEARCH_FILE_BYTES
         ) {
           candidates.push({
-            relPath: nextSegments.join('/'),
+            relPath,
             name: entry.name,
             realPath: real,
           });
@@ -1591,7 +1887,8 @@ export class FsService {
     }): Promise<ContentSearchFileHit | null> => {
       let text: string;
       try {
-        text = await fs.readFile(candidate.realPath, 'utf8');
+        const buf = await fs.readFile(candidate.realPath);
+        text = STRICT_UTF8_DECODER.decode(buf);
       } catch {
         return null;
       }

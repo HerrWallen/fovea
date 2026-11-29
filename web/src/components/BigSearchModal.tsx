@@ -9,13 +9,13 @@ import {
 import {
   ArrowSquareOut,
   ClockCounterClockwise,
-  FileText,
   Folder,
   FolderOpen,
   MagnifyingGlass,
   X,
 } from '@phosphor-icons/react';
 import { ApiError, ContentSearchFileHit, searchContent } from '../api';
+import { FileTypeIcon } from './FileTypeIcon';
 import {
   BIG_SEARCH_CONTEXT_CHARS,
   BIG_SEARCH_DEBOUNCE_MS,
@@ -719,9 +719,10 @@ export function BigSearchModal({
                               {item.kind === 'dir' ? (
                                 <Folder size={15} weight="regular" />
                               ) : (
-                                <FileText
+                                <FileTypeIcon
+                                  fileName={item.name}
                                   size={15}
-                                  weight={isActiveDoc ? 'duotone' : 'regular'}
+                                  isActive={isActiveDoc}
                                 />
                               )}
                             </span>
@@ -851,11 +852,11 @@ export function BigSearchModal({
                               )
                             }
                           >
-                            <FileText
+                            <FileTypeIcon
+                              fileName={hit.name}
                               size={14}
-                              weight={isActiveDoc ? 'duotone' : 'regular'}
+                              isActive={isActiveDoc}
                               className="big-search-row-icon"
-                              aria-hidden="true"
                             />
                             <span className="big-search-hit-filename">{hit.name}</span>
                             {parent && (

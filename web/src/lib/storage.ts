@@ -320,6 +320,11 @@ export function buildFileTree(dirs: string[], files: string[]): TreeNode[] {
   const sortNodes = (nodes: TreeNode[]) => {
     nodes.sort((a, b) => {
       if (a.type !== b.type) return a.type === 'dir' ? -1 : 1;
+      if (a.type === 'file') {
+        const aMd = a.name.toLowerCase().endsWith('.md');
+        const bMd = b.name.toLowerCase().endsWith('.md');
+        if (aMd !== bMd) return aMd ? -1 : 1;
+      }
       return a.name.localeCompare(b.name, 'sv', { numeric: true, sensitivity: 'base' });
     });
     for (const n of nodes) {
