@@ -68,7 +68,9 @@ import {
   revealInFinder,
   setDesktopWindowTheme,
   updateDesktopSettings,
+  type UpdateDesktopSettingsInput,
 } from './lib/desktop';
+import { useFocusMode } from './lib/useFocusMode';
 import {
   applyFileRenamedOrMoved,
   applyFileTrashed,
@@ -403,8 +405,9 @@ export function App() {
   // Theme, writing modes & status bar state
   const [themeMode, setThemeMode] = useState<ThemeMode>(loadThemeMode);
   const [lineWidth, setLineWidth] = useState<LineWidthMode>(loadLineWidth);
-  const [focusMode, setFocusMode] = useState(false);
-  const [typewriterMode, setTypewriterMode] = useState(false);
+  const { focusMode, setFocusMode, typewriterMode, setTypewriterMode } = useFocusMode({
+    autoTypewriterInFocus: Boolean(IS_DESKTOP_APP && desktopSettings?.focusWithTypewriter),
+  });
   const [editorFocused, setEditorFocused] = useState(false);
   const [imageDimensions, setImageDimensions] = useState<{ width: number; height: number } | null>(null);
   const [docStats, setDocStats] = useState<DocumentStats>({
@@ -4152,16 +4155,13 @@ export function App() {
     showToast,
   ]);
 
-  const handleSaveDesktopDirs = useCallback(
-    async (nextInboxDir: string, nextAssetsDir: string) => {
+  const handleSaveDesktopSettings = useCallback(
+    async (input: UpdateDesktopSettingsInput) => {
       if (!IS_DESKTOP_APP) return;
       setDesktopSettingsBusy(true);
       setDesktopSettingsError(null);
       try {
-        const updated = await updateDesktopSettings({
-          inboxDir: nextInboxDir,
-          assetsDir: nextAssetsDir,
-        });
+        const updated = await updateDesktopSettings(input);
         setDesktopSettings(updated);
         setShowDesktopSettings(false);
         if (updated.mainFolderStatus === 'ok') {
@@ -5380,7 +5380,7 @@ export function App() {
           busy={desktopSettingsBusy}
           error={desktopSettingsError}
           onPickMainFolder={handlePickMainFolder}
-          onSaveDirs={handleSaveDesktopDirs}
+          onSaveSettings={handleSaveDesktopSettings}
           onClose={() => setShowDesktopSettings(false)}
         />
       )}

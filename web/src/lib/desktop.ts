@@ -10,12 +10,14 @@ export interface DesktopSettings {
   inboxDir: string;
   inboxDirCustom: boolean;
   assetsDir: string;
+  focusWithTypewriter: boolean;
 }
 
 export interface UpdateDesktopSettingsInput {
   mainFolder?: string;
   inboxDir?: string;
   assetsDir?: string;
+  focusWithTypewriter?: boolean;
 }
 
 export interface DesktopApiProxyResponse {

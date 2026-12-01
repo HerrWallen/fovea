@@ -1,13 +1,13 @@
-import { FormEvent, useEffect, useState } from 'react';
+import { FormEvent, KeyboardEvent as ReactKeyboardEvent, useEffect, useRef, useState } from 'react';
 import { FolderOpen, GearSix, X } from '@phosphor-icons/react';
-import type { DesktopSettings } from '../lib/desktop';
+import type { DesktopSettings, UpdateDesktopSettingsInput } from '../lib/desktop';
 
 interface DesktopSettingsModalProps {
   settings: DesktopSettings;
   busy: boolean;
   error: string | null;
   onPickMainFolder: () => Promise<void>;
-  onSaveDirs: (inboxDir: string, assetsDir: string) => Promise<void>;
+  onSaveSettings: (input: UpdateDesktopSettingsInput) => Promise<void>;
   onClose: () => void;
 }
 
@@ -16,16 +16,20 @@ export function DesktopSettingsModal({
   busy,
   error,
   onPickMainFolder,
-  onSaveDirs,
+  onSaveSettings,
   onClose,
 }: DesktopSettingsModalProps) {
   const [inboxDir, setInboxDir] = useState(settings.inboxDir);
   const [assetsDir, setAssetsDir] = useState(settings.assetsDir);
+  const [focusWithTypewriter, setFocusWithTypewriter] = useState(settings.focusWithTypewriter);
+  const withoutTypewriterBtnRef = useRef<HTMLButtonElement | null>(null);
+  const withTypewriterBtnRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     setInboxDir(settings.inboxDir);
     setAssetsDir(settings.assetsDir);
-  }, [settings.inboxDir, settings.assetsDir]);
+    setFocusWithTypewriter(settings.focusWithTypewriter);
+  }, [settings.inboxDir, settings.assetsDir, settings.focusWithTypewriter]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -40,7 +44,27 @@ export function DesktopSettingsModal({
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
-    void onSaveDirs(inboxDir, assetsDir);
+    const payload: UpdateDesktopSettingsInput = { focusWithTypewriter };
+    if (inboxDir !== settings.inboxDir || settings.inboxDirCustom) {
+      payload.inboxDir = inboxDir;
+    }
+    if (assetsDir !== settings.assetsDir) {
+      payload.assetsDir = assetsDir;
+    }
+    void onSaveSettings(payload);
+  };
+
+  const handleFocusRadioKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (busy) return;
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      setFocusWithTypewriter(false);
+      withoutTypewriterBtnRef.current?.focus();
+    } else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      setFocusWithTypewriter(true);
+      withTypewriterBtnRef.current?.focus();
+    }
   };
 
   return (
@@ -131,6 +155,47 @@ export function DesktopSettingsModal({
                 attachments).
               </span>
             </label>
+
+            <div className="desktop-settings-field">
+              <span className="desktop-settings-label" id="desktop-settings-focus-label">
+                Fokusläge
+              </span>
+              <div
+                className="desktop-settings-segmented"
+                role="radiogroup"
+                aria-labelledby="desktop-settings-focus-label"
+                onKeyDown={handleFocusRadioKeyDown}
+              >
+                <button
+                  ref={withoutTypewriterBtnRef}
+                  type="button"
+                  role="radio"
+                  aria-checked={!focusWithTypewriter}
+                  tabIndex={!focusWithTypewriter ? 0 : -1}
+                  className={`desktop-settings-segment-btn ${!focusWithTypewriter ? 'is-active' : ''}`}
+                  onClick={() => setFocusWithTypewriter(false)}
+                  disabled={busy}
+                >
+                  Utan skrivmaskinsrullning
+                </button>
+                <button
+                  ref={withTypewriterBtnRef}
+                  type="button"
+                  role="radio"
+                  aria-checked={focusWithTypewriter}
+                  tabIndex={focusWithTypewriter ? 0 : -1}
+                  className={`desktop-settings-segment-btn ${focusWithTypewriter ? 'is-active' : ''}`}
+                  onClick={() => setFocusWithTypewriter(true)}
+                  disabled={busy}
+                >
+                  Med skrivmaskinsrullning
+                </button>
+              </div>
+              <span className="desktop-settings-hint">
+                Välj om skrivmaskinsrullning ska slås på automatiskt i fokusläge. Föregående läge
+                återställs när fokusläge avslutas.
+              </span>
+            </div>
 
             {error && <div className="error-inline">{error}</div>}
           </div>

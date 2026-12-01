@@ -15,6 +15,9 @@ pub struct StoredSettings {
     pub inbox_dir: Option<String>,
     /// Relative directory path for image attachments. Defaults to "attachments".
     pub assets_dir: Option<String>,
+    /// Whether entering Focus mode should automatically turn on typewriter scrolling.
+    #[serde(default)]
+    pub focus_with_typewriter: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -26,6 +29,7 @@ pub struct DesktopSettingsResponse {
     pub inbox_dir: String,
     pub inbox_dir_custom: bool,
     pub assets_dir: String,
+    pub focus_with_typewriter: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -34,6 +38,7 @@ pub struct UpdateSettingsInput {
     pub main_folder: Option<String>,
     pub inbox_dir: Option<String>,
     pub assets_dir: Option<String>,
+    pub focus_with_typewriter: Option<bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -55,6 +60,7 @@ impl ResolvedFolderState {
             inbox_dir: self.effective_inbox_dir.clone(),
             inbox_dir_custom: self.stored.inbox_dir.is_some(),
             assets_dir: self.effective_assets_dir.clone(),
+            focus_with_typewriter: self.stored.focus_with_typewriter,
         }
     }
 }
@@ -229,6 +235,10 @@ pub fn apply_settings_update(
         }
     }
 
+    if let Some(focus_with_typewriter) = input.focus_with_typewriter {
+        next.focus_with_typewriter = focus_with_typewriter;
+    }
+
     Ok(resolve_settings(next))
 }
 
@@ -246,6 +256,8 @@ mod tests {
         assert!(resolved.root_real_path.is_none());
         assert_eq!(resolved.effective_assets_dir, "attachments");
         assert_eq!(resolved.effective_inbox_dir, "");
+        assert!(!resolved.stored.focus_with_typewriter);
+        assert!(!resolved.to_response().focus_with_typewriter);
     }
 
     #[test]
@@ -260,6 +272,7 @@ mod tests {
                 main_folder: Some(vault_dir.path().to_string_lossy().to_string()),
                 inbox_dir: None,
                 assets_dir: None,
+                focus_with_typewriter: None,
             },
         )
         .unwrap();
@@ -267,12 +280,14 @@ mod tests {
         assert_eq!(updated.main_folder_status, "ok");
         assert_eq!(updated.effective_inbox_dir, "inbox");
         assert_eq!(updated.effective_assets_dir, "attachments");
+        assert!(!updated.stored.focus_with_typewriter);
 
         save_stored_settings(cfg_dir.path(), &updated.stored).unwrap();
         let reloaded = resolve_settings(load_stored_settings(cfg_dir.path()));
         assert_eq!(reloaded.main_folder_status, "ok");
         assert_eq!(reloaded.effective_inbox_dir, "inbox");
         assert_eq!(reloaded.effective_assets_dir, "attachments");
+        assert!(!reloaded.stored.focus_with_typewriter);
     }
 
     #[test]
@@ -283,6 +298,7 @@ mod tests {
                 main_folder: None,
                 inbox_dir: Some("../utanfor".to_string()),
                 assets_dir: None,
+                focus_with_typewriter: None,
             },
         )
         .unwrap_err();
@@ -295,6 +311,7 @@ mod tests {
                 main_folder: None,
                 inbox_dir: None,
                 assets_dir: Some(".secret".to_string()),
+                focus_with_typewriter: None,
             },
         )
         .unwrap_err();
@@ -307,6 +324,7 @@ mod tests {
                 main_folder: None,
                 inbox_dir: Some("/etc/passwd".to_string()),
                 assets_dir: None,
+                focus_with_typewriter: None,
             },
         )
         .unwrap_err();
@@ -319,10 +337,58 @@ mod tests {
             main_folder: Some("/nonexistent/path/simp-md-missing-12345".to_string()),
             inbox_dir: None,
             assets_dir: None,
+            focus_with_typewriter: false,
         };
         let resolved = resolve_settings(stored);
         assert_eq!(resolved.main_folder_status, "missing");
         assert!(resolved.root_real_path.is_none());
         assert!(resolved.main_folder_error.is_some());
+    }
+
+    #[test]
+    fn loads_legacy_settings_json_without_focus_with_typewriter() {
+        let cfg_dir = TempDir::new().unwrap();
+        let legacy_json = r#"{"mainFolder":"/tmp/anteckningar","inboxDir":"inbox","assetsDir":"attachments"}"#;
+        fs::write(settings_file_path(cfg_dir.path()), legacy_json).unwrap();
+
+        let loaded = load_stored_settings(cfg_dir.path());
+        assert_eq!(loaded.main_folder.as_deref(), Some("/tmp/anteckningar"));
+        assert_eq!(loaded.inbox_dir.as_deref(), Some("inbox"));
+        assert_eq!(loaded.assets_dir.as_deref(), Some("attachments"));
+        assert!(!loaded.focus_with_typewriter);
+    }
+
+    #[test]
+    fn persists_and_preserves_focus_with_typewriter_across_partial_updates() {
+        let cfg_dir = TempDir::new().unwrap();
+        let updated = apply_settings_update(
+            &StoredSettings::default(),
+            UpdateSettingsInput {
+                main_folder: None,
+                inbox_dir: None,
+                assets_dir: None,
+                focus_with_typewriter: Some(true),
+            },
+        )
+        .unwrap();
+        assert!(updated.stored.focus_with_typewriter);
+        assert!(updated.to_response().focus_with_typewriter);
+
+        save_stored_settings(cfg_dir.path(), &updated.stored).unwrap();
+        let reloaded = load_stored_settings(cfg_dir.path());
+        assert!(reloaded.focus_with_typewriter);
+
+        let partial = apply_settings_update(
+            &reloaded,
+            UpdateSettingsInput {
+                main_folder: None,
+                inbox_dir: Some("notes".to_string()),
+                assets_dir: None,
+                focus_with_typewriter: None,
+            },
+        )
+        .unwrap();
+        assert!(partial.stored.focus_with_typewriter);
+        assert_eq!(partial.effective_inbox_dir, "notes");
     }
 }

@@ -3630,6 +3630,46 @@ html[data-desktop='true'] #root {
   line-height: 1.4;
 }
 
+.desktop-settings-segmented {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--sm-seg-track);
+}
+
+.desktop-settings-segment-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 29px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--sm-muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
+}
+
+.desktop-settings-segment-btn:hover:not(:disabled) {
+  color: var(--sm-text);
+}
+
+.desktop-settings-segment-btn.is-active {
+  background: var(--sm-seg-active);
+  color: var(--sm-text);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.07);
+}
+
+.desktop-settings-segment-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
 /* --- Smart FolderPicker, CreateItemModal & reworked FolderPickerModal --- */
 .create-item-modal-card,
 .folder-move-modal-card {
