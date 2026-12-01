@@ -1,7 +1,7 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Compartment, EditorState } from '@codemirror/state';
 import { EditorView, keymap, placeholder } from '@codemirror/view';
-import { defaultKeymap, history, historyKeymap, undo } from '@codemirror/commands';
+import { defaultKeymap, history, historyKeymap, isolateHistory, undo } from '@codemirror/commands';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { ApiError, uploadAsset, UploadedAssetResponse } from '../api';
 import { computeListIndentTransaction, createAutoPairsExtension } from '../editor/autoPairs';
@@ -42,8 +42,21 @@ import {
   formatMarkdownImageLink,
 } from '../lib/image-paste';
 import { applyFormatCommand, FormatCommand } from '../lib/markdown-format';
+import { buildMarkdownDocumentLink } from '../lib/markdown-link';
+import {
+  applyQuickCommandToDoc,
+  canTriggerAtQuickCommand,
+  extractAtFilter,
+  filterQuickCommands,
+  QUICK_COMMANDS,
+  QuickCommandId,
+  QuickCommandMode,
+  remapQuickSessionRange,
+} from '../lib/quick-commands';
 import { isRetryableNetworkError } from '../lib/save-queue';
 import type { LineWidthMode } from '../lib/storage';
+import { DocumentLinkPickerModal } from './DocumentLinkPickerModal';
+import { AnchorCoords, QuickCommandPalette } from './QuickCommandPalette';
 
 export interface PendingJumpTarget {
   line: number;
@@ -94,6 +107,9 @@ interface MarkdownEditorProps {
   typewriterMode: boolean;
   /** True on desktop / fine-pointer devices; false on mobile/touch-only to avoid interfering with soft keyboards. */
   desktopHelpers: boolean;
+  /** True only in the desktop editor surface (disables quick commands and internal link clicks on mobile/tablet/PWA). */
+  quickCommandsEnabled?: boolean;
+  missingOnDisk?: boolean;
   pendingJump?: PendingJumpTarget | null;
   onJumpHandled?: () => void;
   onDocSearchMatchesChange?: (total: number, activeIndex: number) => void;
@@ -101,12 +117,44 @@ interface MarkdownEditorProps {
   onSave: () => void;
   onStatsChange?: (stats: DocumentStats) => void;
   onOpenWikiLink?: (target: string) => void;
+  onOpenMarkdownLink?: (href: string) => void;
+  onValidateLinkTarget?: (sourceFilePath: string, targetFilePath: string) => Promise<boolean>;
   onOpenImage?: (src: string, alt: string) => void;
   onImageError?: (message: string) => void;
   onUnauthorized?: () => void;
   onUploadAsset?: (file: File) => Promise<UploadedAssetResponse>;
   onFocusChange?: (focused: boolean) => void;
+  onQuickOverlayOpenChange?: (open: boolean) => void;
+  files?: string[];
+  zoomedDir?: string | null;
+  rootLabel?: string;
   editorHandleRef?: React.MutableRefObject<MarkdownEditorHandle | null>;
+}
+
+interface PaletteSession {
+  mode: QuickCommandMode;
+  docVersion: number;
+  externalReloadCount: number;
+  docMutationCount: number;
+  filePath: string;
+  from: number;
+  to: number;
+  expectedSlice: string;
+  query: string;
+  activeIndex: number;
+  anchorCoords: AnchorCoords;
+}
+
+interface LinkPickerSession {
+  mode: QuickCommandMode;
+  docVersion: number;
+  externalReloadCount: number;
+  docMutationCount: number;
+  sourceFilePath: string;
+  from: number;
+  to: number;
+  expectedSlice: string;
+  selectedText: string;
 }
 
 const editorTheme = EditorView.theme({
@@ -161,6 +209,8 @@ export function MarkdownEditor({
   focusMode,
   typewriterMode,
   desktopHelpers,
+  quickCommandsEnabled = false,
+  missingOnDisk = false,
   pendingJump,
   onJumpHandled,
   onDocSearchMatchesChange,
@@ -168,11 +218,17 @@ export function MarkdownEditor({
   onSave,
   onStatsChange,
   onOpenWikiLink,
+  onOpenMarkdownLink,
+  onValidateLinkTarget,
   onOpenImage,
   onImageError,
   onUnauthorized,
   onUploadAsset,
   onFocusChange,
+  onQuickOverlayOpenChange,
+  files = [],
+  zoomedDir = null,
+  rootLabel = 'Huvudmapp',
   editorHandleRef,
 }: MarkdownEditorProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -182,42 +238,464 @@ export function MarkdownEditor({
   const desktopHelpersCompartmentRef = useRef<Compartment>(new Compartment());
   const uploadSeqRef = useRef(0);
   const lastShiftPasteAtRef = useRef(0);
+  const externalReloadCountRef = useRef(0);
+  const docMutationCountRef = useRef(0);
+  const suppressedDigitRef = useRef<{ char: string; expiresAt: number } | null>(null);
 
+  const [paletteSession, setPaletteSession] = useState<PaletteSession | null>(null);
+  const [linkPickerSession, setLinkPickerSession] = useState<LinkPickerSession | null>(null);
+  const paletteSessionRef = useRef<PaletteSession | null>(null);
+  const linkPickerSessionRef = useRef<LinkPickerSession | null>(null);
+
+  const setPaletteSessionSync = useCallback(
+    (
+      next:
+        | PaletteSession
+        | null
+        | ((prev: PaletteSession | null) => PaletteSession | null),
+    ) => {
+      const resolved = typeof next === 'function' ? next(paletteSessionRef.current) : next;
+      paletteSessionRef.current = resolved;
+      setPaletteSession(resolved);
+    },
+    [],
+  );
+
+  const setLinkPickerSessionSync = useCallback((next: LinkPickerSession | null) => {
+    linkPickerSessionRef.current = next;
+    setLinkPickerSession(next);
+  }, []);
+
+  const docVersionRef = useRef(docVersion);
   const filePathRef = useRef(filePath);
   const isDraftRef = useRef(isDraft);
   const inboxDirRef = useRef(inboxDir);
   const modeRef = useRef(mode);
   const readOnlyRef = useRef(readOnly);
   const desktopHelpersRef = useRef(desktopHelpers);
+  const quickCommandsEnabledRef = useRef(quickCommandsEnabled);
+  const missingOnDiskRef = useRef(missingOnDisk);
+  const filesRef = useRef(files);
   const onChangeRef = useRef(onChange);
   const onSaveRef = useRef(onSave);
   const onStatsChangeRef = useRef(onStatsChange);
   const onOpenWikiLinkRef = useRef(onOpenWikiLink);
+  const onOpenMarkdownLinkRef = useRef(onOpenMarkdownLink);
+  const onValidateLinkTargetRef = useRef(onValidateLinkTarget);
   const onOpenImageRef = useRef(onOpenImage);
   const onImageErrorRef = useRef(onImageError);
   const onUnauthorizedRef = useRef(onUnauthorized);
   const onUploadAssetRef = useRef(onUploadAsset);
   const onFocusChangeRef = useRef(onFocusChange);
+  const onQuickOverlayOpenChangeRef = useRef(onQuickOverlayOpenChange);
   const onJumpHandledRef = useRef(onJumpHandled);
   const onDocSearchMatchesChangeRef = useRef(onDocSearchMatchesChange);
 
+  docVersionRef.current = docVersion;
   filePathRef.current = filePath;
   isDraftRef.current = isDraft;
   inboxDirRef.current = inboxDir;
   modeRef.current = mode;
   readOnlyRef.current = readOnly;
   desktopHelpersRef.current = desktopHelpers;
+  quickCommandsEnabledRef.current = quickCommandsEnabled;
+  missingOnDiskRef.current = missingOnDisk;
+  filesRef.current = files;
   onChangeRef.current = onChange;
   onSaveRef.current = onSave;
   onStatsChangeRef.current = onStatsChange;
   onOpenWikiLinkRef.current = onOpenWikiLink;
+  onOpenMarkdownLinkRef.current = onOpenMarkdownLink;
+  onValidateLinkTargetRef.current = onValidateLinkTarget;
   onOpenImageRef.current = onOpenImage;
   onImageErrorRef.current = onImageError;
   onUnauthorizedRef.current = onUnauthorized;
   onUploadAssetRef.current = onUploadAsset;
   onFocusChangeRef.current = onFocusChange;
+  onQuickOverlayOpenChangeRef.current = onQuickOverlayOpenChange;
   onJumpHandledRef.current = onJumpHandled;
   onDocSearchMatchesChangeRef.current = onDocSearchMatchesChange;
+
+  const getCoordsForPos = useCallback((view: EditorView, pos: number): AnchorCoords => {
+    try {
+      const coords = view.coordsAtPos(pos);
+      if (coords) {
+        return { left: coords.left, top: coords.top, bottom: coords.bottom };
+      }
+    } catch {
+      // Ignore unmeasured layout
+    }
+    const rect = containerRef.current?.getBoundingClientRect();
+    if (rect) {
+      return { left: rect.left + 48, top: rect.top + 48, bottom: rect.top + 70 };
+    }
+    return { left: 100, top: 100, bottom: 122 };
+  }, []);
+
+  const isQuickSessionValid = useCallback(
+    (session: {
+      docVersion: number;
+      externalReloadCount: number;
+      docMutationCount: number;
+      filePath: string;
+      from: number;
+      to: number;
+      expectedSlice: string;
+    }): boolean => {
+      const view = viewRef.current;
+      if (!view || !view.dom.isConnected) return false;
+      if (docVersionRef.current !== session.docVersion) return false;
+      if (externalReloadCountRef.current !== session.externalReloadCount) return false;
+      if (docMutationCountRef.current !== session.docMutationCount) return false;
+      if (filePathRef.current !== session.filePath) return false;
+      if (
+        !quickCommandsEnabledRef.current ||
+        missingOnDiskRef.current ||
+        modeRef.current !== 'markdown' ||
+        readOnlyRef.current
+      ) {
+        return false;
+      }
+      if (session.from < 0 || session.to > view.state.doc.length || session.from > session.to) {
+        return false;
+      }
+      return view.state.doc.sliceString(session.from, session.to) === session.expectedSlice;
+    },
+    [],
+  );
+
+  const executeQuickCommand = useCallback(
+    (commandId: QuickCommandId) => {
+      const session = paletteSessionRef.current;
+      if (!session) return;
+
+      if (!isQuickSessionValid(session)) {
+        setPaletteSessionSync(null);
+        return;
+      }
+
+      const view = viewRef.current!;
+      if (commandId === 'link') {
+        const selectedText =
+          session.mode === 'shortcut' ? view.state.doc.sliceString(session.from, session.to) : '';
+        setPaletteSessionSync(null);
+        setLinkPickerSessionSync({
+          mode: session.mode,
+          docVersion: session.docVersion,
+          externalReloadCount: session.externalReloadCount,
+          docMutationCount: session.docMutationCount,
+          sourceFilePath: session.filePath,
+          from: session.from,
+          to: session.to,
+          expectedSlice: session.expectedSlice,
+          selectedText,
+        });
+        return;
+      }
+
+      const docStr = view.state.doc.toString();
+      const edit = applyQuickCommandToDoc(
+        docStr,
+        session.from,
+        session.to,
+        commandId,
+        session.mode,
+      );
+      setPaletteSessionSync(null);
+      if (!edit) return;
+
+      view.dispatch({
+        changes: { from: edit.from, to: edit.to, insert: edit.insert },
+        selection: { anchor: edit.selectionFrom, head: edit.selectionTo },
+        annotations: isolateHistory.of('full'),
+        scrollIntoView: true,
+      });
+      view.focus();
+    },
+    [isQuickSessionValid, setLinkPickerSessionSync, setPaletteSessionSync],
+  );
+
+  const handleClosePalette = useCallback(() => {
+    setPaletteSessionSync(null);
+    requestAnimationFrame(() => {
+      const view = viewRef.current;
+      if (view && view.dom.isConnected) {
+        view.focus();
+      }
+    });
+  }, [setPaletteSessionSync]);
+
+  const handleSelectLinkTarget = useCallback(
+    async (targetFilePath: string) => {
+      const session = linkPickerSessionRef.current;
+      setLinkPickerSessionSync(null);
+      if (!session) return;
+
+      const checkSession = (): boolean =>
+        isQuickSessionValid({
+          docVersion: session.docVersion,
+          externalReloadCount: session.externalReloadCount,
+          docMutationCount: session.docMutationCount,
+          filePath: session.sourceFilePath,
+          from: session.from,
+          to: session.to,
+          expectedSlice: session.expectedSlice,
+        });
+
+      if (!checkSession() || !filesRef.current.includes(targetFilePath)) {
+        requestAnimationFrame(() => viewRef.current?.focus());
+        return;
+      }
+
+      if (onValidateLinkTargetRef.current) {
+        const targetValid = await onValidateLinkTargetRef.current(
+          session.sourceFilePath,
+          targetFilePath,
+        );
+        if (!targetValid) {
+          requestAnimationFrame(() => viewRef.current?.focus());
+          return;
+        }
+      }
+
+      // Re-read the latest mapped session if position was updated during async validation,
+      // or verify original session still matches without unmapped mutations.
+      if (!checkSession() || !filesRef.current.includes(targetFilePath)) {
+        requestAnimationFrame(() => viewRef.current?.focus());
+        return;
+      }
+
+      const view = viewRef.current!;
+      const linkMarkdown = buildMarkdownDocumentLink(
+        session.sourceFilePath,
+        targetFilePath,
+        session.selectedText,
+      );
+      view.dispatch({
+        changes: { from: session.from, to: session.to, insert: linkMarkdown },
+        selection: { anchor: session.from + linkMarkdown.length },
+        annotations: isolateHistory.of('full'),
+        scrollIntoView: true,
+      });
+      view.focus();
+    },
+    [isQuickSessionValid, setLinkPickerSessionSync],
+  );
+
+  const handleCancelLinkPicker = useCallback(() => {
+    setLinkPickerSessionSync(null);
+    requestAnimationFrame(() => {
+      const view = viewRef.current;
+      if (view && view.dom.isConnected) {
+        view.focus();
+      }
+    });
+  }, [setLinkPickerSessionSync]);
+
+  // Close active quick command overlays when document, file, mode, missing status, or desktop eligibility changes
+  useEffect(() => {
+    setPaletteSessionSync(null);
+    setLinkPickerSessionSync(null);
+  }, [
+    docVersion,
+    filePath,
+    mode,
+    readOnly,
+    quickCommandsEnabled,
+    missingOnDisk,
+    setLinkPickerSessionSync,
+    setPaletteSessionSync,
+  ]);
+
+  // Notify parent (e.g. Focus mode Escape guard) whenever palette or link picker is open
+  useEffect(() => {
+    onQuickOverlayOpenChangeRef.current?.(Boolean(paletteSession || linkPickerSession));
+  }, [paletteSession, linkPickerSession]);
+
+  // Capture-phase keyboard shortcuts for Cmd/Ctrl+J and active '@'-mode navigation
+  useEffect(() => {
+    const onWindowKeyDown = (e: KeyboardEvent) => {
+      if (!e.repeat) {
+        suppressedDigitRef.current = null;
+      }
+
+      if (
+        !quickCommandsEnabledRef.current ||
+        missingOnDiskRef.current ||
+        modeRef.current !== 'markdown' ||
+        readOnlyRef.current
+      ) {
+        return;
+      }
+
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'j') {
+        if (linkPickerSessionRef.current) return;
+        const view = viewRef.current;
+        const container = containerRef.current;
+        if (!view || !container) return;
+        const activeEl = document.activeElement;
+        const editorHasFocus =
+          view.hasFocus || (activeEl ? container.contains(activeEl) : false);
+        if (!editorHasFocus && !paletteSessionRef.current) return;
+
+        e.preventDefault();
+        e.stopPropagation();
+
+        const sel = view.state.selection.main;
+        const from = sel.from;
+        const to = sel.to;
+        const expectedSlice = view.state.doc.sliceString(from, to);
+        const anchorCoords = getCoordsForPos(view, from);
+
+        setPaletteSessionSync({
+          mode: 'shortcut',
+          docVersion: docVersionRef.current,
+          externalReloadCount: externalReloadCountRef.current,
+          docMutationCount: docMutationCountRef.current,
+          filePath: filePathRef.current,
+          from,
+          to,
+          expectedSlice,
+          query: '',
+          activeIndex: 0,
+          anchorCoords,
+        });
+        return;
+      }
+
+      const session = paletteSessionRef.current;
+      if (!session || session.mode !== 'at') return;
+
+      const commands = filterQuickCommands(session.query);
+
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setPaletteSessionSync(null);
+        return;
+      }
+
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (commands.length > 0) {
+          setPaletteSessionSync((prev) =>
+            prev
+              ? { ...prev, activeIndex: (prev.activeIndex + 1) % commands.length }
+              : prev,
+          );
+        }
+        return;
+      }
+
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (commands.length > 0) {
+          setPaletteSessionSync((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  activeIndex: (prev.activeIndex - 1 + commands.length) % commands.length,
+                }
+              : prev,
+          );
+        }
+        return;
+      }
+
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (commands.length > 0) {
+          const idx = Math.max(0, Math.min(session.activeIndex, commands.length - 1));
+          executeQuickCommand(commands[idx].id);
+        }
+        return;
+      }
+
+      if (
+        session.query === '' &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        /^[0-9]$/.test(e.key)
+      ) {
+        const match = QUICK_COMMANDS.find((c) => c.shortcutDigit === e.key);
+        if (match) {
+          suppressedDigitRef.current = { char: e.key, expiresAt: performance.now() + 150 };
+          e.preventDefault();
+          e.stopPropagation();
+          e.stopImmediatePropagation();
+          executeQuickCommand(match.id);
+        }
+      }
+    };
+
+    const onWindowKeyPress = (e: KeyboardEvent) => {
+      const suppressed = suppressedDigitRef.current;
+      if (!suppressed) return;
+      if (performance.now() > suppressed.expiresAt) {
+        suppressedDigitRef.current = null;
+        return;
+      }
+      if (e.key === suppressed.char) {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+      }
+    };
+
+    const onWindowBeforeInput = (e: InputEvent) => {
+      const suppressed = suppressedDigitRef.current;
+      if (!suppressed) return;
+      if (performance.now() > suppressed.expiresAt) {
+        suppressedDigitRef.current = null;
+        return;
+      }
+      if (e.data === suppressed.char) {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        suppressedDigitRef.current = null;
+      }
+    };
+
+    const onWindowTextInput = (e: Event) => {
+      const suppressed = suppressedDigitRef.current;
+      if (!suppressed) return;
+      if (performance.now() > suppressed.expiresAt) {
+        suppressedDigitRef.current = null;
+        return;
+      }
+      const data = (e as { data?: string }).data;
+      if (data === suppressed.char) {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+      }
+    };
+
+    const onWindowKeyUp = (e: KeyboardEvent) => {
+      const suppressed = suppressedDigitRef.current;
+      if (suppressed && e.key === suppressed.char) {
+        suppressedDigitRef.current = null;
+      }
+    };
+
+    window.addEventListener('keydown', onWindowKeyDown, true);
+    window.addEventListener('keypress', onWindowKeyPress, true);
+    window.addEventListener('beforeinput', onWindowBeforeInput, true);
+    window.addEventListener('textInput', onWindowTextInput, true);
+    window.addEventListener('keyup', onWindowKeyUp, true);
+    return () => {
+      window.removeEventListener('keydown', onWindowKeyDown, true);
+      window.removeEventListener('keypress', onWindowKeyPress, true);
+      window.removeEventListener('beforeinput', onWindowBeforeInput, true);
+      window.removeEventListener('textInput', onWindowTextInput, true);
+      window.removeEventListener('keyup', onWindowKeyUp, true);
+    };
+  }, [executeQuickCommand, getCoordsForPos, setPaletteSessionSync]);
 
   const removePendingPlaceholders = (view: EditorView, tokensToRemove: string[]) => {
     for (const token of tokensToRemove) {
@@ -365,6 +843,8 @@ export function MarkdownEditor({
               createLivePreviewExtension({
                 getFilePath: () => filePathRef.current,
                 onOpenWikiLink: (target) => onOpenWikiLinkRef.current?.(target),
+                onOpenMarkdownLink: (href) => onOpenMarkdownLinkRef.current?.(href),
+                canOpenMarkdownLink: () => quickCommandsEnabledRef.current,
                 onOpenImage: (src, alt) => onOpenImageRef.current?.(src, alt),
               }),
               createImagePlaceholderExtension(),
@@ -445,8 +925,148 @@ export function MarkdownEditor({
           const isExternalSync = update.transactions.some((tr) =>
             tr.annotation(externalReloadAnnotation),
           );
+          if (isExternalSync) {
+            externalReloadCountRef.current += 1;
+            if (paletteSessionRef.current) setPaletteSessionSync(null);
+            if (linkPickerSessionRef.current) setLinkPickerSessionSync(null);
+          }
+          if (update.docChanged) {
+            docMutationCountRef.current += 1;
+          }
           if (update.docChanged && !isExternalSync) {
-            onChangeRef.current(update.state.doc.toString());
+            const docStr = update.state.doc.toString();
+            onChangeRef.current(docStr);
+
+            if (linkPickerSessionRef.current) {
+              const curLink = linkPickerSessionRef.current;
+              const mapped = remapQuickSessionRange(
+                update.changes,
+                docStr,
+                curLink.from,
+                curLink.to,
+                curLink.expectedSlice,
+              );
+              if (!mapped) {
+                setLinkPickerSessionSync(null);
+              } else {
+                setLinkPickerSessionSync({
+                  ...curLink,
+                  from: mapped.from,
+                  to: mapped.to,
+                  docMutationCount: docMutationCountRef.current,
+                });
+              }
+            }
+
+            const sel = update.state.selection.main;
+            const activePalette = paletteSessionRef.current;
+            if (activePalette && activePalette.mode === 'shortcut') {
+              const mapped = remapQuickSessionRange(
+                update.changes,
+                docStr,
+                activePalette.from,
+                activePalette.to,
+                activePalette.expectedSlice,
+              );
+              if (!mapped) {
+                setPaletteSessionSync(null);
+              } else {
+                setPaletteSessionSync({
+                  ...activePalette,
+                  from: mapped.from,
+                  to: mapped.to,
+                  docMutationCount: docMutationCountRef.current,
+                });
+              }
+            } else if (activePalette && activePalette.mode === 'at') {
+              if (!sel.empty) {
+                setPaletteSessionSync(null);
+              } else {
+                const filter = extractAtFilter(docStr, activePalette.from, sel.head);
+                if (!filter.active || filterQuickCommands(filter.query).length === 0) {
+                  setPaletteSessionSync(null);
+                } else {
+                  setPaletteSessionSync((prev) =>
+                    prev && prev.mode === 'at'
+                      ? {
+                          ...prev,
+                          to: sel.head,
+                          expectedSlice: docStr.slice(prev.from, sel.head),
+                          docMutationCount: docMutationCountRef.current,
+                          query: filter.query,
+                          activeIndex: prev.query !== filter.query ? 0 : prev.activeIndex,
+                        }
+                      : prev,
+                  );
+                }
+              }
+            } else if (
+              !activePalette &&
+              !linkPickerSessionRef.current &&
+              quickCommandsEnabledRef.current &&
+              !missingOnDiskRef.current &&
+              modeRef.current === 'markdown' &&
+              !readOnlyRef.current
+            ) {
+              let changeCount = 0;
+              let insertedAtPos: number | null = null;
+              update.changes.iterChanges((fromA, toA, fromB, _toB, inserted) => {
+                changeCount++;
+                if (fromA === toA && inserted.toString() === '@') {
+                  insertedAtPos = fromB;
+                }
+              });
+              if (
+                changeCount === 1 &&
+                insertedAtPos !== null &&
+                sel.empty &&
+                sel.head === insertedAtPos + 1 &&
+                canTriggerAtQuickCommand(docStr, insertedAtPos)
+              ) {
+                const atPos = insertedAtPos;
+                const initialCoords = getCoordsForPos(update.view, atPos);
+                setPaletteSessionSync({
+                  mode: 'at',
+                  docVersion: docVersionRef.current,
+                  externalReloadCount: externalReloadCountRef.current,
+                  docMutationCount: docMutationCountRef.current,
+                  filePath: filePathRef.current,
+                  from: atPos,
+                  to: atPos + 1,
+                  expectedSlice: '@',
+                  query: '',
+                  activeIndex: 0,
+                  anchorCoords: initialCoords,
+                });
+                requestAnimationFrame(() => {
+                  const curView = viewRef.current;
+                  const curSession = paletteSessionRef.current;
+                  if (
+                    !curView ||
+                    !curView.dom.isConnected ||
+                    !curSession ||
+                    curSession.mode !== 'at' ||
+                    curSession.from !== atPos
+                  ) {
+                    return;
+                  }
+                  const refined = getCoordsForPos(curView, atPos);
+                  setPaletteSessionSync((prev) =>
+                    prev && prev.mode === 'at' && prev.from === atPos
+                      ? { ...prev, anchorCoords: refined }
+                      : prev,
+                  );
+                });
+              }
+            }
+          } else if (update.selectionSet && !isExternalSync) {
+            const activePalette = paletteSessionRef.current;
+            if (activePalette && activePalette.mode === 'at') {
+              const sel = update.state.selection.main;
+              if (!sel.empty || sel.head < activePalette.from + 1 || sel.head > activePalette.to) {
+                setPaletteSessionSync(null);
+              }
+            }
           }
           if (update.docChanged || update.selectionSet) {
             emitStats(update.state);
@@ -675,25 +1295,67 @@ export function MarkdownEditor({
     return () => cancelAnimationFrame(rafId);
   }, [docVersion, pendingJump]);
 
+  const paletteCommands = useMemo(
+    () => (paletteSession ? filterQuickCommands(paletteSession.query) : []),
+    [paletteSession],
+  );
+
   return (
-    <div
-      ref={containerRef}
-      className={`editor-cm-host cm-width-${lineWidth}${typewriterMode ? ' cm-typewriter' : ''}${
-        mode === 'plain-text' ? ' cm-plain-text' : ''
-      }${mode === 'plain-text' && isCodeFont ? ' cm-plain-mono' : ''}${
-        readOnly ? ' cm-read-only' : ''
-      }`}
-      onClick={(e) => {
-        const target = e.target as HTMLElement | null;
-        if (
-          target &&
-          (target === containerRef.current || target.classList.contains('cm-scroller')) &&
-          viewRef.current &&
-          !viewRef.current.hasFocus
-        ) {
-          viewRef.current.focus();
-        }
-      }}
-    />
+    <>
+      <div
+        ref={containerRef}
+        className={`editor-cm-host cm-width-${lineWidth}${typewriterMode ? ' cm-typewriter' : ''}${
+          mode === 'plain-text' ? ' cm-plain-text' : ''
+        }${mode === 'plain-text' && isCodeFont ? ' cm-plain-mono' : ''}${
+          readOnly ? ' cm-read-only' : ''
+        }`}
+        onClick={(e) => {
+          const target = e.target as HTMLElement | null;
+          if (
+            target &&
+            (target === containerRef.current || target.classList.contains('cm-scroller')) &&
+            viewRef.current &&
+            !viewRef.current.hasFocus
+          ) {
+            viewRef.current.focus();
+          }
+        }}
+      />
+
+      {paletteSession && (
+        <QuickCommandPalette
+          mode={paletteSession.mode}
+          anchorCoords={paletteSession.anchorCoords}
+          query={paletteSession.query}
+          onQueryChange={(nextQuery) => {
+            setPaletteSessionSync((prev) =>
+              prev && prev.mode === 'shortcut' ? { ...prev, query: nextQuery } : prev,
+            );
+          }}
+          commands={paletteCommands}
+          activeIndex={paletteSession.activeIndex}
+          onActiveIndexChange={(nextIndex) => {
+            setPaletteSessionSync((prev) => (prev ? { ...prev, activeIndex: nextIndex } : prev));
+          }}
+          onSelect={executeQuickCommand}
+          onDigitShortcutTriggered={(digit) => {
+            suppressedDigitRef.current = { char: digit, expiresAt: performance.now() + 150 };
+          }}
+          onClose={handleClosePalette}
+        />
+      )}
+
+      {linkPickerSession && (
+        <DocumentLinkPickerModal
+          files={files}
+          sourceFilePath={linkPickerSession.sourceFilePath}
+          zoomedDir={zoomedDir}
+          rootLabel={rootLabel}
+          selectedText={linkPickerSession.selectedText}
+          onSelect={handleSelectLinkTarget}
+          onCancel={handleCancelLinkPicker}
+        />
+      )}
+    </>
   );
 }

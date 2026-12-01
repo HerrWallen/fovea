@@ -70,6 +70,7 @@ import {
   updateDesktopSettings,
   type UpdateDesktopSettingsInput,
 } from './lib/desktop';
+import { resolveRelativeMarkdownLink } from './lib/markdown-link';
 import { useFocusMode } from './lib/useFocusMode';
 import {
   applyFileRenamedOrMoved,
@@ -521,6 +522,8 @@ export function App() {
   const docSearchQueryRef = useRef<string>(docSearchQuery);
   const lightboxImageRef = useRef<{ src: string; alt: string } | null>(lightboxImage);
   const bigSearchOpenRef = useRef<boolean>(Boolean(bigSearchState));
+  const quickOverlayOpenRef = useRef<boolean>(false);
+  const missingOnDiskRef = useRef<boolean>(missingOnDisk);
   const bigSearchMemoryRef = useRef<BigSearchSessionMemory | null>(null);
   const bigSearchReturnFocusRef = useRef<HTMLElement | null>(null);
   const hasMainFolderRef = useRef<boolean>(hasMainFolder);
@@ -649,6 +652,7 @@ export function App() {
   docSearchQueryRef.current = docSearchQuery;
   lightboxImageRef.current = lightboxImage;
   bigSearchOpenRef.current = Boolean(bigSearchState);
+  missingOnDiskRef.current = missingOnDisk;
   hasMainFolderRef.current = hasMainFolder;
   mainFolderRef.current = desktopSettings?.mainFolder ?? null;
 
@@ -760,7 +764,12 @@ export function App() {
     }
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (lightboxImageRef.current || docSearchOpenRef.current || bigSearchOpenRef.current) {
+        if (
+          lightboxImageRef.current ||
+          docSearchOpenRef.current ||
+          bigSearchOpenRef.current ||
+          quickOverlayOpenRef.current
+        ) {
           return;
         }
         e.preventDefault();
@@ -3479,6 +3488,62 @@ export function App() {
     [openFile, showToast],
   );
 
+  const handleOpenMarkdownLink = useCallback(
+    (href: string) => {
+      if (viewportRef.current !== 'desktop') return;
+      const current = docRef.current;
+      const sourcePath = current
+        ? current.isDraft
+          ? inboxDir
+            ? `${inboxDir}/__draft__.md`
+            : '__draft__.md'
+          : current.path
+        : '';
+      const match = resolveRelativeMarkdownLink(sourcePath, href, filesRef.current);
+      if (match) {
+        if (IS_DESKTOP_APP && !isMarkdownFileName(match)) {
+          void openFile(match, { mode: 'new-tab' });
+        } else {
+          void openFile(match);
+        }
+      } else {
+        showToast(`Hittade ingen fil för länken "${href}"`);
+      }
+    },
+    [inboxDir, openFile, showToast],
+  );
+
+  const handleValidateQuickLinkTarget = useCallback(
+    async (sourceFilePath: string, targetFilePath: string): Promise<boolean> => {
+      if (missingOnDiskRef.current) return false;
+      if (!filesRef.current.includes(targetFilePath)) return false;
+
+      const current = docRef.current;
+      const checkSource = Boolean(current && !current.isDraft && current.path === sourceFilePath);
+
+      try {
+        await getFileMeta(targetFilePath);
+        if (checkSource) {
+          await getFileMeta(sourceFilePath);
+        }
+        return !missingOnDiskRef.current;
+      } catch (err) {
+        if (err instanceof ApiError && (err.status === 404 || err.status === 401)) {
+          return false;
+        }
+        if (
+          !IS_DESKTOP_APP &&
+          (isRetryableNetworkError(err) ||
+            (typeof navigator !== 'undefined' && navigator.onLine === false))
+        ) {
+          return !missingOnDiskRef.current && filesRef.current.includes(targetFilePath);
+        }
+        return false;
+      }
+    },
+    [],
+  );
+
   const handleEditorChange = useCallback(
     (nextContent: string) => {
       setDoc((prev) => (prev ? { ...prev, content: nextContent } : prev));
@@ -5163,6 +5228,8 @@ export function App() {
                         focusMode={focusMode}
                         typewriterMode={typewriterMode}
                         desktopHelpers={desktopHelpers}
+                        quickCommandsEnabled={viewport === 'desktop'}
+                        missingOnDisk={missingOnDisk}
                         pendingJump={pendingJump}
                         onJumpHandled={() => setPendingJump(null)}
                         onDocSearchMatchesChange={(total, activeIdx) => {
@@ -5186,11 +5253,21 @@ export function App() {
                         }}
                         onStatsChange={setDocStats}
                         onOpenWikiLink={handleOpenWikiLink}
+                        onOpenMarkdownLink={
+                          viewport === 'desktop' ? handleOpenMarkdownLink : undefined
+                        }
+                        onValidateLinkTarget={handleValidateQuickLinkTarget}
                         onOpenImage={(src, alt) => setLightboxImage({ src, alt })}
                         onImageError={(message) => showToast(message, { durationMs: 4500 })}
                         onUnauthorized={handleImageUploadUnauthorized}
                         onUploadAsset={uploadAsset}
                         onFocusChange={setEditorFocused}
+                        onQuickOverlayOpenChange={(open) => {
+                          quickOverlayOpenRef.current = open;
+                        }}
+                        files={files}
+                        zoomedDir={zoomedDir}
+                        rootLabel={rootFolderLabel}
                         editorHandleRef={editorHandleRef}
                       />
                     </div>

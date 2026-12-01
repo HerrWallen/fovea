@@ -15,6 +15,7 @@ import {
 } from '@codemirror/view';
 import { buildAssetUrl } from '../api';
 import { CalloutFamily, parseCalloutHeader } from '../lib/callout';
+import { unescapeMarkdownLinkText } from '../lib/markdown-link';
 import { getParentDir } from '../lib/storage';
 
 export interface LivePreviewOptions {
@@ -22,6 +23,10 @@ export interface LivePreviewOptions {
   getFilePath: () => string;
   /** Callback when user clicks a [[wikilink]] in Live Preview. */
   onOpenWikiLink?: (target: string) => void;
+  /** Callback when user clicks a relative Markdown link in Live Preview. */
+  onOpenMarkdownLink?: (href: string) => void;
+  /** Whether clicking relative Markdown links is enabled (desktop editor only). */
+  canOpenMarkdownLink?: () => boolean;
   /** Callback when user clicks a loaded image in Live Preview to open Lightbox. */
   onOpenImage?: (src: string, alt: string) => void;
 }
@@ -421,6 +426,43 @@ class ExternalLinkWidget extends WidgetType {
   }
 }
 
+class InternalLinkWidget extends WidgetType {
+  constructor(
+    private readonly label: string,
+    private readonly href: string,
+    private readonly onOpen?: (href: string) => void,
+  ) {
+    super();
+  }
+
+  eq(other: InternalLinkWidget): boolean {
+    return this.label === other.label && this.href === other.href;
+  }
+
+  toDOM(view: EditorView): HTMLElement {
+    const link = document.createElement('span');
+    link.className = 'cm-md-link';
+    link.textContent = this.label;
+    link.title = `Öppna "${this.href}" (Alt+klick för att redigera)`;
+
+    link.addEventListener('mousedown', (e) => {
+      if (this.onOpen && !e.altKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        this.onOpen(this.href);
+        return;
+      }
+      view.focus();
+    });
+
+    return link;
+  }
+
+  ignoreEvent(): boolean {
+    return true;
+  }
+}
+
 // --- StateField for multi-line YAML frontmatter ---
 
 function buildFrontmatterDecorations(state: EditorState): DecorationSet {
@@ -718,7 +760,7 @@ function buildLivePreviewDecorations(
         if (name === 'Link') {
           const active = isSelectionOverlapping(state, node.from, node.to);
           const raw = state.doc.sliceString(node.from, node.to);
-          const match = raw.match(/^\[([^\]]*)\]\(([^)]+)\)$/);
+          const match = raw.match(/^\[((?:\\.|[^\]\\])*)\]\(([^)]+)\)$/);
           if (match) {
             const label = match[1];
             const href = match[2].trim();
@@ -727,10 +769,32 @@ function buildLivePreviewDecorations(
                 addReplace(
                   node.from,
                   node.to,
-                  Decoration.replace({ widget: new ExternalLinkWidget(label || href, href) }),
+                  Decoration.replace({
+                    widget: new ExternalLinkWidget(
+                      unescapeMarkdownLinkText(label) || href,
+                      href,
+                    ),
+                  }),
+                );
+              } else if (
+                options.onOpenMarkdownLink &&
+                (options.canOpenMarkdownLink?.() ?? true) &&
+                !href.startsWith('#') &&
+                !/^(mailto|tel):/i.test(href)
+              ) {
+                addReplace(
+                  node.from,
+                  node.to,
+                  Decoration.replace({
+                    widget: new InternalLinkWidget(
+                      unescapeMarkdownLinkText(label) || href,
+                      href,
+                      options.onOpenMarkdownLink,
+                    ),
+                  }),
                 );
               } else {
-                // Local/internal link: hide [ ] (url), keep text styled
+                // Non-file local link (e.g. #anchor): hide [ ] (url), keep text styled
                 const labelStart = node.from + 1;
                 const labelEnd = labelStart + label.length;
                 addReplace(node.from, labelStart, Decoration.replace({}));

@@ -13,7 +13,10 @@ export type FormatCommand =
   | 'ordered'
   | 'checkbox'
   | 'quote'
-  | 'code';
+  | 'code'
+  | 'inlineCode'
+  | 'codeBlock'
+  | 'hr';
 
 export interface FormatEditResult {
   /** New full document string. */
@@ -209,9 +212,127 @@ export function toggleLinePrefix(
 export function toggleCode(doc: string, from: number, to: number): FormatEditResult {
   const selected = doc.slice(from, to);
   if (selected.includes('\n')) {
-    return toggleInlineWrap(doc, from, to, '```\n', '\n```');
+    return toggleCodeBlock(doc, from, to);
   }
   return toggleInlineWrap(doc, from, to, '`', '`');
+}
+
+export function toggleCodeBlock(doc: string, from: number, to: number): FormatEditResult {
+  const selected = doc.slice(from, to);
+  const alreadyWrappedOutside =
+    from >= 4 &&
+    to + 4 <= doc.length &&
+    doc.slice(from - 4, from) === '```\n' &&
+    doc.slice(to, to + 4) === '\n```';
+  const alreadyWrappedInside =
+    selected.length >= 8 && selected.startsWith('```\n') && selected.endsWith('\n```');
+
+  if (alreadyWrappedOutside || alreadyWrappedInside) {
+    return toggleInlineWrap(doc, from, to, '```\n', '\n```');
+  }
+
+  const needsLeadingNl = from > 0 && doc[from - 1] !== '\n';
+  const needsTrailingNl = to < doc.length && doc[to] !== '\n';
+  const prefix = needsLeadingNl ? '\n```\n' : '```\n';
+  const suffix = needsTrailingNl ? '\n```\n' : '\n```';
+  const insert = `${prefix}${selected}${suffix}`;
+  const nextDoc = doc.slice(0, from) + insert + doc.slice(to);
+
+  return {
+    doc: nextDoc,
+    from,
+    to,
+    insert,
+    selectionFrom: from + prefix.length,
+    selectionTo: from + prefix.length + selected.length,
+  };
+}
+
+export function insertHorizontalRule(doc: string, from: number, to: number): FormatEditResult {
+  const { start: lineStart, end: lineEnd } = getSelectedLineBounds(doc, from, to);
+
+  const isPrevLineNonEmpty = (pos: number): boolean => {
+    if (pos <= 0) return false;
+    const prevEnd = pos - 1; // index of '\n' before pos
+    const prevStart = doc.lastIndexOf('\n', Math.max(0, prevEnd - 1)) + 1;
+    return doc.slice(prevStart, prevEnd).trim().length > 0;
+  };
+
+  if (from !== to) {
+    // Preserve selected text and selection, insert --- on its own line below
+    const lastLineStart = doc.lastIndexOf('\n', Math.max(0, (doc[to - 1] === '\n' ? to - 1 : to) - 1)) + 1;
+    const lastLineEmpty = doc.slice(lastLineStart, lineEnd).trim().length === 0;
+    const needsBlankLine = !lastLineEmpty || isPrevLineNonEmpty(lastLineStart);
+    const insert = `${needsBlankLine ? '\n\n' : '\n'}---\n`;
+    const nextDoc = doc.slice(0, lineEnd) + insert + doc.slice(lineEnd);
+    return {
+      doc: nextDoc,
+      from: lineEnd,
+      to: lineEnd,
+      insert,
+      selectionFrom: from,
+      selectionTo: to,
+    };
+  }
+
+  const currentLineText = doc.slice(lineStart, lineEnd);
+  if (currentLineText.trim().length === 0) {
+    const prefix = isPrevLineNonEmpty(lineStart) ? '\n' : '';
+    const insert = `${prefix}---\n`;
+    const nextDoc = doc.slice(0, lineStart) + insert + doc.slice(lineEnd);
+    const cursor = lineStart + insert.length;
+    return {
+      doc: nextDoc,
+      from: lineStart,
+      to: lineEnd,
+      insert,
+      selectionFrom: cursor,
+      selectionTo: cursor,
+    };
+  }
+
+  const insert = '\n\n---\n';
+  const nextDoc = doc.slice(0, lineEnd) + insert + doc.slice(lineEnd);
+  const cursor = lineEnd + insert.length;
+  return {
+    doc: nextDoc,
+    from: lineEnd,
+    to: lineEnd,
+    insert,
+    selectionFrom: cursor,
+    selectionTo: cursor,
+  };
+}
+
+export function computeMinimalSingleEdit(
+  originalDoc: string,
+  nextDoc: string,
+  selectionFrom: number,
+  selectionTo: number,
+): FormatEditResult {
+  const minLen = Math.min(originalDoc.length, nextDoc.length);
+  let prefix = 0;
+  while (prefix < minLen && originalDoc[prefix] === nextDoc[prefix]) {
+    prefix++;
+  }
+
+  let suffix = 0;
+  while (
+    suffix < originalDoc.length - prefix &&
+    suffix < nextDoc.length - prefix &&
+    originalDoc[originalDoc.length - 1 - suffix] === nextDoc[nextDoc.length - 1 - suffix]
+  ) {
+    suffix++;
+  }
+
+  return {
+    doc: nextDoc,
+    from: prefix,
+    to: originalDoc.length - suffix,
+    insert: nextDoc.slice(prefix, nextDoc.length - suffix),
+    selectionFrom,
+    selectionTo,
+  };
 }
 
 export function cycleHeading(doc: string, from: number, to: number): FormatEditResult {
@@ -260,6 +381,12 @@ export function computeFormatEdit(
       return toggleLinePrefix(doc, from, to, 'quote');
     case 'code':
       return toggleCode(doc, from, to);
+    case 'inlineCode':
+      return toggleInlineWrap(doc, from, to, '`', '`');
+    case 'codeBlock':
+      return toggleCodeBlock(doc, from, to);
+    case 'hr':
+      return insertHorizontalRule(doc, from, to);
   }
 }
 
