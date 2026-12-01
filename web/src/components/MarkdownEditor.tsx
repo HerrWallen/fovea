@@ -28,6 +28,7 @@ import {
 } from '../editor/imagePaste';
 import { createListHelpersExtension } from '../editor/listHelpers';
 import { createLivePreviewExtension } from '../editor/livePreview';
+import { createRichCopyExtension } from '../editor/richCopy';
 import { createTableWidgetExtension } from '../editor/tableWidget';
 import { createWordHighlightExtension } from '../editor/wordHighlight';
 import {
@@ -367,6 +368,7 @@ export function MarkdownEditor({
                 onOpenImage: (src, alt) => onOpenImageRef.current?.(src, alt),
               }),
               createImagePlaceholderExtension(),
+              createRichCopyExtension(),
             ]
           : []),
         createDocSearchExtension(),
