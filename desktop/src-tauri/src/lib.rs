@@ -7,9 +7,10 @@ use rand::RngCore;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, RwLock};
 use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
+use tauri::window::{Effect, EffectState, EffectsBuilder};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
@@ -22,6 +23,70 @@ use crate::settings::{
 };
 
 pub const API_SCHEME: &str = "simpapi";
+
+// Ska matcha `app.windows[0].windowEffects.radius` i `desktop/src-tauri/tauri.conf.json`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const WINDOWED_CORNER_RADIUS: f64 = 12.0;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const FULLSCREEN_CORNER_RADIUS: f64 = 0.0;
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const CORNER_STATE_UNSET: u8 = 0;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const CORNER_STATE_WINDOWED: u8 = 1;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const CORNER_STATE_FULLSCREEN: u8 = 2;
+
+/// Bygger fönstereffekter med `hudWindow` och rätt hörnradie för fönster- respektive fullskärmsläge.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn window_effects_for_fullscreen(is_fullscreen: bool) -> tauri::utils::config::WindowEffectsConfig {
+    let radius = if is_fullscreen {
+        FULLSCREEN_CORNER_RADIUS
+    } else {
+        WINDOWED_CORNER_RADIUS
+    };
+    EffectsBuilder::new()
+        .effect(Effect::HudWindow)
+        .state(EffectState::Active)
+        .radius(radius)
+        .build()
+}
+
+/// Spårar senast applicerat fullskärmsläge så att upprepade fönsterhändelser inte återskapar effekten i onödan.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+struct FullscreenCornerTracker(AtomicU8);
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+impl FullscreenCornerTracker {
+    fn new() -> Self {
+        Self(AtomicU8::new(CORNER_STATE_UNSET))
+    }
+
+    fn sync<E>(
+        &self,
+        is_fullscreen: bool,
+        apply: impl FnOnce(tauri::utils::config::WindowEffectsConfig) -> Result<(), E>,
+    ) -> Result<bool, E> {
+        let desired = if is_fullscreen {
+            CORNER_STATE_FULLSCREEN
+        } else {
+            CORNER_STATE_WINDOWED
+        };
+        if self.0.load(Ordering::SeqCst) == desired {
+            return Ok(false);
+        }
+        apply(window_effects_for_fullscreen(is_fullscreen))?;
+        self.0.store(desired, Ordering::SeqCst);
+        Ok(true)
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn sync_window_corner_radius(window: &tauri::Window, tracker: &FullscreenCornerTracker) {
+    if let Ok(is_fullscreen) = window.is_fullscreen() {
+        let _ = tracker.sync(is_fullscreen, |effects| window.set_effects(effects));
+    }
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -254,6 +319,11 @@ pub fn run() {
     let allow_close_setup = allow_close.clone();
     let allow_close_window = allow_close.clone();
     let allow_close_run = allow_close.clone();
+    let fullscreen_corners = Arc::new(FullscreenCornerTracker::new());
+    #[cfg(target_os = "macos")]
+    let fullscreen_corners_window = fullscreen_corners.clone();
+    #[cfg(target_os = "macos")]
+    let fullscreen_corners_setup = fullscreen_corners.clone();
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -265,11 +335,22 @@ pub fn run() {
             });
         })
         .on_window_event(move |window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if !allow_close_window.load(Ordering::SeqCst) {
-                    api.prevent_close();
-                    let _ = window.emit("simp-md:close-requested", ());
+            match event {
+                tauri::WindowEvent::CloseRequested { api, .. } => {
+                    if !allow_close_window.load(Ordering::SeqCst) {
+                        api.prevent_close();
+                        let _ = window.emit("simp-md:close-requested", ());
+                    }
                 }
+                #[cfg(target_os = "macos")]
+                tauri::WindowEvent::Resized(_)
+                | tauri::WindowEvent::Moved(_)
+                | tauri::WindowEvent::Focused(_) => {
+                    if window.label() == "main" {
+                        sync_window_corner_radius(window, &fullscreen_corners_window);
+                    }
+                }
+                _ => {}
             }
         })
         .setup(move |app| {
@@ -348,6 +429,8 @@ pub fn run() {
             let window_submenu = SubmenuBuilder::new(app, "Fönster")
                 .item(&PredefinedMenuItem::minimize(app, Some("Minimera"))?)
                 .item(&PredefinedMenuItem::maximize(app, Some("Zooma"))?)
+                .separator()
+                .item(&PredefinedMenuItem::fullscreen(app, Some("Fullskärm"))?)
                 .build()?;
 
             let menu = MenuBuilder::new(app)
@@ -358,6 +441,11 @@ pub fn run() {
                 .build()?;
 
             app.set_menu(menu)?;
+
+            #[cfg(target_os = "macos")]
+            if let Some(window) = app.get_webview_window("main") {
+                sync_window_corner_radius(&window.as_ref().window(), &fullscreen_corners_setup);
+            }
 
             Ok(())
         })
@@ -401,4 +489,76 @@ pub fn run() {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn window_effects_match_fullscreen_state() {
+        let windowed = window_effects_for_fullscreen(false);
+        assert_eq!(windowed.effects, vec![Effect::HudWindow]);
+        assert_eq!(windowed.state, Some(EffectState::Active));
+        assert_eq!(windowed.radius, Some(12.0));
+
+        let fullscreen = window_effects_for_fullscreen(true);
+        assert_eq!(fullscreen.effects, vec![Effect::HudWindow]);
+        assert_eq!(fullscreen.state, Some(EffectState::Active));
+        assert_eq!(fullscreen.radius, Some(0.0));
+    }
+
+    #[test]
+    fn tracker_deduplicates_and_recovers_from_errors() {
+        let tracker = FullscreenCornerTracker::new();
+        let mut applied_radii = Vec::new();
+
+        // Första anropet applicerar fönsterlägets hörnradie.
+        assert_eq!(
+            tracker.sync(false, |effects| -> Result<(), ()> {
+                applied_radii.push(effects.radius);
+                Ok(())
+            }),
+            Ok(true)
+        );
+        // Upprepat anrop i samma läge gör inget.
+        assert_eq!(
+            tracker.sync(false, |effects| -> Result<(), ()> {
+                applied_radii.push(effects.radius);
+                Ok(())
+            }),
+            Ok(false)
+        );
+
+        // Fel vid övergång till fullskärm lämnar tillståndet oförändrat så nästa försök körs.
+        assert_eq!(
+            tracker.sync(true, |_| -> Result<(), &'static str> { Err("boom") }),
+            Err("boom")
+        );
+        assert_eq!(
+            tracker.sync(true, |effects| -> Result<(), ()> {
+                applied_radii.push(effects.radius);
+                Ok(())
+            }),
+            Ok(true)
+        );
+        assert_eq!(
+            tracker.sync(true, |effects| -> Result<(), ()> {
+                applied_radii.push(effects.radius);
+                Ok(())
+            }),
+            Ok(false)
+        );
+
+        // Återgång till fönsterläge återställer hörnradie 12.
+        assert_eq!(
+            tracker.sync(false, |effects| -> Result<(), ()> {
+                applied_radii.push(effects.radius);
+                Ok(())
+            }),
+            Ok(true)
+        );
+
+        assert_eq!(applied_radii, vec![Some(12.0), Some(0.0), Some(12.0)]);
+    }
 }
