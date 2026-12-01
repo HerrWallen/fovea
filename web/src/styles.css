@@ -3189,7 +3189,7 @@ input {
   background: transparent;
 }
 
-/* --- Desktop-app (Tauri) Layer 1 frosted app frame, pill tabs & Layer 2 chassis card --- */
+/* --- Desktop-app (Tauri) Layer 1 frosted app frame, connected tabs & Layer 2 chassis card --- */
 html[data-desktop='true'],
 html[data-desktop='true'] body,
 html[data-desktop='true'] #root {
@@ -3201,6 +3201,11 @@ html[data-desktop='true'] #root {
   padding: 0 7px 7px 7px;
 }
 
+[data-desktop='true'] .app-shell:not(.focus-active) .chassis-card {
+  position: relative;
+  z-index: 1;
+}
+
 [data-desktop='true'] .chassis-card {
   border-radius: 9px;
   border: 1px solid var(--sm-chassis-border);
@@ -3208,6 +3213,8 @@ html[data-desktop='true'] #root {
 }
 
 [data-desktop='true'] .focus-active .chassis-card {
+  position: static;
+  z-index: auto;
   border-radius: 0;
   border: none;
   box-shadow: none;
@@ -3219,28 +3226,37 @@ html[data-desktop='true'] #root {
 }
 
 .desktop-titlebar {
-  height: 38px;
+  position: relative;
+  z-index: 40;
+  height: 41px;
   flex-shrink: 0;
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   gap: 6px;
-  padding: 0 7px 0 78px;
+  padding: 10px 7px 0 71px;
+  margin-bottom: -1px;
   background: transparent;
   user-select: none;
   -webkit-user-select: none;
   min-width: 0;
 }
 
+.desktop-titlebar > .sm-icon-btn,
+.desktop-titlebar > .tab-overview-wrapper {
+  margin-bottom: 3px;
+}
+
 .desktop-tabstrip {
   display: flex;
-  align-items: center;
-  gap: 4px;
+  align-items: flex-end;
+  gap: 0;
+  height: 100%;
   min-width: 0;
-  max-width: calc(100% - 120px);
+  max-width: calc(100% - 110px);
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: none;
-  padding: 2px 0;
+  padding: 0 7px;
 }
 
 .desktop-tabstrip::-webkit-scrollbar {
@@ -3248,36 +3264,93 @@ html[data-desktop='true'] #root {
 }
 
 .desktop-tab {
+  position: relative;
+  z-index: 1;
   display: inline-flex;
   align-items: center;
   height: 26px;
-  min-width: 92px;
-  max-width: 210px;
-  flex: 0 1 178px;
-  border-radius: 999px;
+  margin-bottom: 3px;
+  width: 170px;
+  min-width: 72px;
+  max-width: 170px;
+  flex: 0 3 170px;
+  border-radius: 7px;
   padding: 0 6px 0 10px;
   gap: 3px;
   background: transparent;
-  border: 1px solid transparent;
+  border: none;
   color: var(--sm-muted);
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
+  scroll-margin-inline: 7px;
+  transition: background-color 120ms ease, color 120ms ease;
 }
 
-.desktop-tab:hover {
+.desktop-tab:not(:first-child)::after {
+  content: '';
+  position: absolute;
+  left: -0.5px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 1px;
+  height: 14px;
+  background: var(--sm-chassis-border);
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+
+.desktop-tab.is-active::after,
+.desktop-tab:hover::after,
+.desktop-tab.is-active + .desktop-tab::after,
+.desktop-tab:hover + .desktop-tab::after {
+  opacity: 0;
+}
+
+.desktop-tab:not(.is-active):hover {
   background: var(--sm-hover);
   color: var(--sm-text);
 }
 
 .desktop-tab.is-active {
-  background: var(--sm-tab-pill);
-  border-color: var(--sm-chassis-border);
+  z-index: 2;
+  height: 31px;
+  margin-bottom: 0;
+  width: 225px;
+  min-width: 160px;
+  max-width: 225px;
+  flex: 0 0.4 225px;
+  border-radius: 8px 8px 0 0;
+  padding: 0 6px 1px 10px;
+  background: var(--sm-chassis);
   color: var(--sm-text);
   font-weight: 500;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+  box-shadow: none;
 }
 
-[data-theme='dark'] .desktop-tab.is-active {
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.32);
+.desktop-tab.is-active::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 8px 0;
+  border: 1px solid var(--sm-chassis-border);
+  border-bottom: none;
+  border-radius: 8px 8px 0 0;
+  pointer-events: none;
+}
+
+.desktop-tab-flare {
+  position: absolute;
+  bottom: 0;
+  width: 8px;
+  height: 8px;
+  pointer-events: none;
+  display: block;
+}
+
+.desktop-tab-flare-left {
+  left: -7px;
+}
+
+.desktop-tab-flare-right {
+  right: -7px;
+  transform: scaleX(-1);
 }
 
 .desktop-tab-main {
@@ -3501,7 +3574,7 @@ html[data-desktop='true'] #root {
   top: 0;
   left: 0;
   right: 0;
-  height: 38px;
+  height: 40px;
   z-index: 30;
   background: transparent;
 }

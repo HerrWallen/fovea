@@ -21,6 +21,24 @@ interface DesktopTabBarProps {
   onReopenClosedTab: (filePath: string) => void;
 }
 
+function ActiveTabFlare({ side }: { side: 'left' | 'right' }) {
+  return (
+    <svg
+      className={`desktop-tab-flare desktop-tab-flare-${side}`}
+      viewBox="0 0 8 8"
+      aria-hidden="true"
+    >
+      <path d="M 8,0 L 8,8 L 0,8 L 0,7.5 A 7.5,7.5 0 0 0 7.5,0 Z" fill="var(--sm-chassis)" />
+      <path
+        d="M 7.5,0 A 7.5,7.5 0 0 1 0,7.5"
+        fill="none"
+        stroke="var(--sm-chassis-border)"
+        strokeWidth="1"
+      />
+    </svg>
+  );
+}
+
 function MarkdownDocBadgeIcon({ isActive }: { isActive: boolean }) {
   return (
     <svg className="desktop-tab-icon" viewBox="0 0 256 256" fill="none" aria-hidden="true">
@@ -60,11 +78,23 @@ export function DesktopTabBar({
 }: DesktopTabBarProps) {
   const [overviewOpen, setOverviewOpen] = useState(false);
   const overviewRef = useRef<HTMLDivElement | null>(null);
+  const tabstripRef = useRef<HTMLDivElement | null>(null);
   const activeTabElRef = useRef<HTMLDivElement | null>(null);
 
-  // Scroll active tab into view when tabs overflow horizontally
+  // Scroll active tab into view when tabs overflow horizontally (keeping 7px room for concave flares)
   useEffect(() => {
-    activeTabElRef.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    const strip = tabstripRef.current;
+    const el = activeTabElRef.current;
+    if (!strip || !el) return;
+    const flareMargin = 7;
+    const stripRect = strip.getBoundingClientRect();
+    if (stripRect.width === 0) return;
+    const elRect = el.getBoundingClientRect();
+    if (elRect.left < stripRect.left + flareMargin) {
+      strip.scrollLeft -= stripRect.left + flareMargin - elRect.left;
+    } else if (elRect.right > stripRect.right - flareMargin) {
+      strip.scrollLeft += elRect.right - (stripRect.right - flareMargin);
+    }
   }, [activeTabId, tabs.length]);
 
   // Close Fliköversikt on outside click or Escape
@@ -98,7 +128,7 @@ export function DesktopTabBar({
 
   return (
     <div className="desktop-titlebar" data-tauri-drag-region>
-      <div className="desktop-tabstrip" role="tablist" aria-label="Öppna flikar">
+      <div className="desktop-tabstrip" ref={tabstripRef} role="tablist" aria-label="Öppna flikar">
         {tabs.map((tab) => {
           const isActive = tab.id === activeTabId;
           const needsAttention = isTabAttentionNeeded(tab);
@@ -167,6 +197,12 @@ export function DesktopTabBar({
               >
                 <X size={11} weight="bold" />
               </button>
+              {isActive && (
+                <>
+                  <ActiveTabFlare side="left" />
+                  <ActiveTabFlare side="right" />
+                </>
+              )}
             </div>
           );
         })}
