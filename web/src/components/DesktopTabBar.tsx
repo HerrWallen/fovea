@@ -208,6 +208,9 @@ export function DesktopTabBar({
         })}
       </div>
 
+      {/* Guaranteed draggable window strip even with 12+ open tabs */}
+      <div className="desktop-titlebar-drag-spacer" data-tauri-drag-region />
+
       <button
         type="button"
         className="sm-icon-btn"
@@ -218,9 +221,6 @@ export function DesktopTabBar({
       >
         <Plus size={15} weight="regular" />
       </button>
-
-      {/* Guaranteed draggable window strip even with 12+ open tabs */}
-      <div className="desktop-titlebar-drag-spacer" data-tauri-drag-region />
 
       <div className="tab-overview-wrapper" ref={overviewRef}>
         <button

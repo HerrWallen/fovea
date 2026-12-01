@@ -3233,7 +3233,7 @@ html[data-desktop='true'] #root {
   display: flex;
   align-items: flex-end;
   gap: 6px;
-  padding: 10px 7px 0 71px;
+  padding: 10px 9px 0 71px;
   margin-bottom: -1px;
   background: transparent;
   user-select: none;
@@ -3243,7 +3243,7 @@ html[data-desktop='true'] #root {
 
 .desktop-titlebar > .sm-icon-btn,
 .desktop-titlebar > .tab-overview-wrapper {
-  margin-bottom: 3px;
+  margin-bottom: 8px;
 }
 
 .desktop-tabstrip {
@@ -3252,7 +3252,8 @@ html[data-desktop='true'] #root {
   gap: 0;
   height: 100%;
   min-width: 0;
-  max-width: calc(100% - 110px);
+  /* Reserve 48px drag-spacer + two 26px right-side buttons + three 6px gaps */
+  max-width: calc(100% - 118px);
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: none;
@@ -3433,12 +3434,13 @@ html[data-desktop='true'] #root {
 
 .tab-overview-wrapper {
   position: relative;
+  display: flex;
   flex-shrink: 0;
 }
 
 .tab-overview-popover {
   position: absolute;
-  top: calc(100% + 6px);
+  top: calc(100% + 11px);
   right: 0;
   width: 286px;
   max-height: 440px;
