@@ -11,6 +11,7 @@ async function main() {
     inboxDir: config.inboxDir,
     assetsDir: config.assetsDir,
     auth: config.auth,
+    ai: config.ai,
     trustProxy: config.trustProxy,
     logLevel: config.logLevel,
     staticDir: config.staticDir,

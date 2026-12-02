@@ -1,4 +1,18 @@
-import { desktopApiRequest, desktopUploadAsset } from './lib/desktop';
+import type {
+  AiPromptMode,
+  AiPromptScope,
+  AiProviderConfigSummary,
+  AiProviderId,
+  AiProviderModelsGroup,
+} from './lib/ai';
+import {
+  cancelDesktopAiChat,
+  desktopApiRequest,
+  desktopUploadAsset,
+  getDesktopAiConfig,
+  getDesktopAiModels,
+  startDesktopAiChat,
+} from './lib/desktop';
 
 export interface TreeEntry {
   name: string;
@@ -406,4 +420,192 @@ export async function uploadAsset(file: File): Promise<UploadedAssetResponse> {
 
   const text = await res.text();
   return parseJsonResponse<UploadedAssetResponse>(res.status, text, 'upload_failed');
+}
+
+// --- AI Prompt Bar API (unified for Web + Tauri Desktop) ---
+
+export interface AiConfigResponse {
+  enabled: boolean;
+  providers: AiProviderConfigSummary[];
+}
+
+export interface AiModelsResponse {
+  providers: AiProviderModelsGroup[];
+}
+
+export interface AiChatRequest {
+  providerId: AiProviderId;
+  model: string;
+  mode: AiPromptMode;
+  scope: AiPromptScope;
+  prompt: string;
+  documentText: string;
+  selectionText?: string;
+}
+
+export function getAiConfig(): Promise<AiConfigResponse> {
+  if (isDesktopIpcMode()) {
+    return getDesktopAiConfig();
+  }
+  return requestJson<AiConfigResponse>('/api/ai/config');
+}
+
+export function getAiModels(refresh = false): Promise<AiModelsResponse> {
+  if (isDesktopIpcMode()) {
+    return getDesktopAiModels(refresh);
+  }
+  return requestJson<AiModelsResponse>(
+    refresh ? '/api/ai/models?refresh=1' : '/api/ai/models',
+  );
+}
+
+export async function streamAiChat(
+  req: AiChatRequest,
+  callbacks: {
+    signal: AbortSignal;
+    onDelta: (delta: string) => void;
+    onDone: (finishReason: string | null) => void;
+    onError: (message: string) => void;
+  },
+): Promise<void> {
+  if (isDesktopIpcMode()) {
+    const requestId = `ai-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    return new Promise<void>((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        callbacks.signal.removeEventListener('abort', onAbort);
+        resolve();
+      };
+      const onAbort = () => {
+        void cancelDesktopAiChat(requestId).catch(() => {});
+        finish();
+      };
+      if (callbacks.signal.aborted) {
+        onAbort();
+        return;
+      }
+      callbacks.signal.addEventListener('abort', onAbort, { once: true });
+
+      void startDesktopAiChat(
+        {
+          requestId,
+          providerId: req.providerId,
+          model: req.model,
+          mode: req.mode,
+          scope: req.scope,
+          prompt: req.prompt,
+          documentText: req.documentText,
+          selectionText: req.selectionText,
+        },
+        (evt) => {
+          if (callbacks.signal.aborted || settled) return;
+          if (evt.type === 'delta') {
+            callbacks.onDelta(evt.delta);
+          } else if (evt.type === 'done') {
+            callbacks.onDone(evt.finishReason ?? null);
+            finish();
+          } else if (evt.type === 'error') {
+            callbacks.onError(evt.message);
+            finish();
+          }
+        },
+      ).catch((err) => {
+        if (callbacks.signal.aborted || settled) {
+          finish();
+          return;
+        }
+        callbacks.onError(
+          err instanceof Error ? err.message : 'Kunde inte starta AI-anropet.',
+        );
+        finish();
+      });
+    });
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(resolveApiUrl('/api/ai/chat'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(req),
+      signal: callbacks.signal,
+    });
+  } catch (err) {
+    if (callbacks.signal.aborted) return;
+    callbacks.onError(
+      err instanceof Error ? err.message : 'Nätverksfel vid AI-anrop.',
+    );
+    return;
+  }
+
+  if (!res.ok) {
+    const text = await res.text();
+    try {
+      parseJsonResponse<unknown>(res.status, text, 'ai_chat_failed');
+    } catch (err) {
+      if (err instanceof ApiError) {
+        callbacks.onError(err.message);
+        return;
+      }
+    }
+    callbacks.onError(`AI-anropet misslyckades (HTTP ${res.status}).`);
+    return;
+  }
+
+  if (!res.body) {
+    callbacks.onError('Servern skickade inget strömningssvar.');
+    return;
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+
+      let nlIdx: number;
+      while ((nlIdx = buffer.indexOf('\n')) !== -1) {
+        const line = buffer.slice(0, nlIdx).replace(/\r$/, '').trim();
+        buffer = buffer.slice(nlIdx + 1);
+        if (!line.startsWith('data:')) continue;
+        const dataStr = line.slice(5).trim();
+        if (!dataStr) continue;
+        try {
+          const parsed = JSON.parse(dataStr) as {
+            delta?: string;
+            done?: boolean;
+            finishReason?: string | null;
+            error?: string;
+          };
+          if (parsed.error) {
+            callbacks.onError(parsed.error);
+            return;
+          }
+          if (parsed.delta) {
+            callbacks.onDelta(parsed.delta);
+          }
+          if (parsed.done) {
+            callbacks.onDone(parsed.finishReason ?? null);
+            return;
+          }
+        } catch {
+          // Ignore malformed event line
+        }
+      }
+    }
+    if (!callbacks.signal.aborted) {
+      callbacks.onError('Strömningen från servern avbröts innan svaret blev klart.');
+    }
+  } catch (err) {
+    if (callbacks.signal.aborted) return;
+    callbacks.onError(
+      err instanceof Error ? err.message : 'Strömningen avbröts oväntat.',
+    );
+  }
 }

@@ -1,5 +1,6 @@
 import { FormEvent, KeyboardEvent as ReactKeyboardEvent, useEffect, useRef, useState } from 'react';
 import {
+  Brain,
   Check,
   FolderOpen,
   GearSix,
@@ -10,7 +11,18 @@ import {
   Sun,
   X,
 } from '@phosphor-icons/react';
-import type { DesktopSettings, UpdateDesktopSettingsInput } from '../lib/desktop';
+import {
+  AI_PROVIDER_IDS,
+  AI_PROVIDER_PRESETS,
+  type AiProviderId,
+} from '../lib/ai';
+import type {
+  DesktopAiConfigResponse,
+  DesktopSettings,
+  UpdateAiProviderInput,
+  UpdateAiSettingsInput,
+  UpdateDesktopSettingsInput,
+} from '../lib/desktop';
 import { PALETTES, normalizePaletteId, type PaletteId } from '../lib/palettes';
 import type { ThemeMode } from '../lib/storage';
 
@@ -19,17 +31,47 @@ export interface AppearanceSettings {
   paletteId: PaletteId;
 }
 
-type SettingsTabId = 'general' | 'appearance';
+type SettingsTabId = 'general' | 'appearance' | 'ai';
+
+interface AiProviderDraft {
+  enabled: boolean;
+  apiKey: string;
+  clearApiKey: boolean;
+  baseUrl: string;
+  customModel: string;
+}
+
+type AiDraftMap = Record<AiProviderId, AiProviderDraft>;
+
+function buildInitialAiDraft(aiConfig: DesktopAiConfigResponse | null): AiDraftMap {
+  const result = {} as AiDraftMap;
+  for (const id of AI_PROVIDER_IDS) {
+    const preset = AI_PROVIDER_PRESETS[id];
+    const existing = aiConfig?.providers.find((p) => p.id === id);
+    result[id] = {
+      enabled: existing ? existing.configured || !existing.requiresApiKey : true,
+      apiKey: '',
+      clearApiKey: false,
+      baseUrl: existing?.baseUrl ?? (preset.requiresApiKey ? preset.defaultBaseUrl : ''),
+      customModel: existing?.customModel ?? '',
+    };
+  }
+  return result;
+}
 
 interface DesktopSettingsModalProps {
   settings: DesktopSettings;
+  aiConfig: DesktopAiConfigResponse | null;
   committedAppearance: AppearanceSettings;
   systemDark: boolean;
   busy: boolean;
   error: string | null;
   onPickMainFolder: () => Promise<void>;
   onPreviewAppearance: (draft: AppearanceSettings) => void;
-  onSaveSettings: (input: UpdateDesktopSettingsInput) => Promise<void>;
+  onSaveSettings: (
+    generalInput: UpdateDesktopSettingsInput,
+    aiInput: UpdateAiSettingsInput | null,
+  ) => Promise<void>;
   onClose: () => void;
 }
 
@@ -41,6 +83,7 @@ const THEME_OPTIONS: readonly { mode: ThemeMode; label: string; Icon: typeof Mon
 
 export function DesktopSettingsModal({
   settings,
+  aiConfig,
   committedAppearance,
   systemDark,
   busy,
@@ -58,6 +101,7 @@ export function DesktopSettingsModal({
   const [draftPaletteId, setDraftPaletteId] = useState<PaletteId>(
     normalizePaletteId(committedAppearance.paletteId),
   );
+  const [aiDraft, setAiDraft] = useState<AiDraftMap>(() => buildInitialAiDraft(aiConfig));
 
   const inboxTouchedRef = useRef(false);
   const assetsTouchedRef = useRef(false);
@@ -66,6 +110,7 @@ export function DesktopSettingsModal({
   const modalCardRef = useRef<HTMLDivElement | null>(null);
   const generalTabRef = useRef<HTMLButtonElement | null>(null);
   const appearanceTabRef = useRef<HTMLButtonElement | null>(null);
+  const aiTabRef = useRef<HTMLButtonElement | null>(null);
   const withoutTypewriterBtnRef = useRef<HTMLButtonElement | null>(null);
   const withTypewriterBtnRef = useRef<HTMLButtonElement | null>(null);
   const modeBtnRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -149,18 +194,58 @@ export function DesktopSettingsModal({
       payload.paletteId = draftPaletteId;
     }
 
-    void onSaveSettings(payload);
+    const aiProvidersUpdates: UpdateAiProviderInput[] = [];
+    for (const id of AI_PROVIDER_IDS) {
+      const d = aiDraft[id];
+      const existing = aiConfig?.providers.find((p) => p.id === id);
+      const preset = AI_PROVIDER_PRESETS[id];
+      const origUrl = existing?.baseUrl ?? (preset.requiresApiKey ? preset.defaultBaseUrl : '');
+      const origModel = existing?.customModel ?? '';
+
+      const item: UpdateAiProviderInput = { id };
+      let changed = false;
+
+      if (d.clearApiKey && existing?.hasApiKey) {
+        item.clearApiKey = true;
+        changed = true;
+      } else if (d.apiKey.trim()) {
+        item.apiKey = d.apiKey.trim();
+        changed = true;
+      }
+      if (d.baseUrl.trim() !== origUrl.trim()) {
+        item.baseUrl = d.baseUrl.trim();
+        changed = true;
+      }
+      if (d.customModel.trim() !== origModel.trim()) {
+        item.customModel = d.customModel.trim();
+        changed = true;
+      }
+      if (changed) {
+        aiProvidersUpdates.push(item);
+      }
+    }
+
+    void onSaveSettings(
+      payload,
+      aiProvidersUpdates.length > 0 ? { providers: aiProvidersUpdates } : null,
+    );
   };
 
   const handleTabKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
     e.preventDefault();
-    const next: SettingsTabId = activeTab === 'general' ? 'appearance' : 'general';
+    const order: SettingsTabId[] = ['general', 'appearance', 'ai'];
+    const idx = order.indexOf(activeTab);
+    const nextIdx =
+      e.key === 'ArrowRight' ? (idx + 1) % order.length : (idx - 1 + order.length) % order.length;
+    const next = order[nextIdx];
     setActiveTab(next);
     if (next === 'general') {
       generalTabRef.current?.focus();
-    } else {
+    } else if (next === 'appearance') {
       appearanceTabRef.current?.focus();
+    } else {
+      aiTabRef.current?.focus();
     }
   };
 
@@ -281,18 +366,42 @@ export function DesktopSettingsModal({
             <Palette size={14} weight={activeTab === 'appearance' ? 'duotone' : 'regular'} />
             <span>Utseende</span>
           </button>
+          <button
+            ref={aiTabRef}
+            type="button"
+            role="tab"
+            id="desktop-tab-ai"
+            aria-selected={activeTab === 'ai'}
+            aria-controls="desktop-panel-ai"
+            tabIndex={activeTab === 'ai' ? 0 : -1}
+            className={`desktop-settings-tab ${activeTab === 'ai' ? 'is-active' : ''}`}
+            onClick={() => setActiveTab('ai')}
+          >
+            <Brain size={14} weight={activeTab === 'ai' ? 'duotone' : 'regular'} />
+            <span>AI</span>
+          </button>
         </div>
 
         <form className="desktop-settings-form" onSubmit={handleSubmit}>
           <div
             className="modal-body"
             role="tabpanel"
-            id={activeTab === 'general' ? 'desktop-panel-general' : 'desktop-panel-appearance'}
+            id={
+              activeTab === 'general'
+                ? 'desktop-panel-general'
+                : activeTab === 'appearance'
+                  ? 'desktop-panel-appearance'
+                  : 'desktop-panel-ai'
+            }
             aria-labelledby={
-              activeTab === 'general' ? 'desktop-tab-general' : 'desktop-tab-appearance'
+              activeTab === 'general'
+                ? 'desktop-tab-general'
+                : activeTab === 'appearance'
+                  ? 'desktop-tab-appearance'
+                  : 'desktop-tab-ai'
             }
           >
-            {activeTab === 'general' ? (
+            {activeTab === 'general' && (
               <>
                 <div className="desktop-settings-section">
                   <div className="desktop-settings-label">Huvudmapp</div>
@@ -403,7 +512,9 @@ export function DesktopSettingsModal({
                   </span>
                 </div>
               </>
-            ) : (
+            )}
+
+            {activeTab === 'appearance' && (
               <>
                 <div className="desktop-settings-field">
                   <span className="desktop-settings-label" id="desktop-settings-mode-label">
@@ -498,6 +609,115 @@ export function DesktopSettingsModal({
                     Förhandsvisningen uppdateras direkt. Klicka på Spara för att behålla valet,
                     eller Avbryt för att återgå.
                   </span>
+                </div>
+              </>
+            )}
+
+            {activeTab === 'ai' && (
+              <>
+                <span className="desktop-settings-hint">
+                  API-nycklar sparas separat med behörighet 0600 och lämnar aldrig din dator.
+                  Lämna alla fält tomma för att dölja AI-promptraden.
+                </span>
+                <div className="ai-settings-list">
+                  {AI_PROVIDER_IDS.map((id) => {
+                    const preset = AI_PROVIDER_PRESETS[id];
+                    const existing = aiConfig?.providers.find((p) => p.id === id);
+                    const draft = aiDraft[id];
+                    const hasStoredKey = Boolean(existing?.hasApiKey && !draft.clearApiKey);
+                    const isActive = preset.requiresApiKey
+                      ? hasStoredKey || draft.apiKey.trim().length > 0
+                      : draft.baseUrl.trim().length > 0;
+
+                    return (
+                      <div key={id} className="ai-provider-card">
+                        <div className="ai-provider-card-head">
+                          <span className="desktop-settings-label">{preset.label}</span>
+                          {isActive && <span className="ai-provider-badge">Aktiv</span>}
+                        </div>
+
+                        {preset.requiresApiKey && (
+                          <div className="ai-provider-field">
+                            <span className="ai-provider-sublabel">API-nyckel</span>
+                            <div className="ai-provider-key-row">
+                              <input
+                                type="password"
+                                className="text-input"
+                                autoComplete="off"
+                                placeholder={
+                                  hasStoredKey
+                                    ? 'Sparad nyckel (lämna tom för att behålla)'
+                                    : 'Klistra in API-nyckel…'
+                                }
+                                value={draft.apiKey}
+                                disabled={busy}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setAiDraft((prev) => ({
+                                    ...prev,
+                                    [id]: { ...prev[id], apiKey: val, clearApiKey: false },
+                                  }));
+                                }}
+                              />
+                              {hasStoredKey && (
+                                <button
+                                  type="button"
+                                  className="btn"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    setAiDraft((prev) => ({
+                                      ...prev,
+                                      [id]: { ...prev[id], apiKey: '', clearApiKey: true },
+                                    }))
+                                  }
+                                >
+                                  Ta bort
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        )}
+
+                        <label className="ai-provider-field">
+                          <span className="ai-provider-sublabel">
+                            {preset.requiresApiKey ? 'Bas-URL' : 'Bas-URL (krävs för lokal Ollama)'}
+                          </span>
+                          <input
+                            type="text"
+                            className="text-input"
+                            placeholder={preset.defaultBaseUrl}
+                            value={draft.baseUrl}
+                            disabled={busy}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setAiDraft((prev) => ({
+                                ...prev,
+                                [id]: { ...prev[id], baseUrl: val },
+                              }));
+                            }}
+                          />
+                        </label>
+
+                        <label className="ai-provider-field">
+                          <span className="ai-provider-sublabel">Valfri egen modell</span>
+                          <input
+                            type="text"
+                            className="text-input"
+                            placeholder={preset.defaultModel}
+                            value={draft.customModel}
+                            disabled={busy}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setAiDraft((prev) => ({
+                                ...prev,
+                                [id]: { ...prev[id], customModel: val },
+                              }));
+                            }}
+                          />
+                        </label>
+                      </div>
+                    );
+                  })}
                 </div>
               </>
             )}

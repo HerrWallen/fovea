@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { type ServerAiConfig, loadAiConfig } from './ai.js';
 import { type AuthConfig, validateAuthConfig } from './auth.js';
 import { validateRelativeDirPath } from './fs-service.js';
 
@@ -13,6 +14,7 @@ export interface AppConfig {
   logLevel: string;
   staticDir: string;
   auth: AuthConfig;
+  ai: ServerAiConfig;
 }
 
 function parseTrustProxy(value: string | undefined): boolean | string {
@@ -66,5 +68,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     logLevel: env.LOG_LEVEL?.trim() || 'info',
     staticDir: env.STATIC_DIR?.trim() || defaultStaticDir,
     auth,
+    ai: loadAiConfig(env),
   };
 }

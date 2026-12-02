@@ -12,6 +12,12 @@ import {
   verifyCredentials,
   verifySessionPayload,
 } from './auth.js';
+import {
+  type AiFetchFn,
+  type ServerAiConfig,
+  ServerAiService,
+  validateChatPayload,
+} from './ai.js';
 import { FsService, HttpError, validateRelativeDirPath } from './fs-service.js';
 
 export interface BuildAppOptions {
@@ -19,6 +25,8 @@ export interface BuildAppOptions {
   inboxDir?: string;
   assetsDir?: string;
   auth: AuthConfig;
+  ai?: ServerAiConfig;
+  aiFetch?: AiFetchFn;
   trustProxy?: boolean | string;
   logLevel?: string;
   staticDir?: string;
@@ -91,6 +99,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     validateRelativeDirPath(options.assetsDir?.trim() || 'attachments', 'ASSETS_DIR').join('/') ||
     'attachments';
   const rateLimiter = options.rateLimiter ?? new LoginRateLimiter();
+  const aiService = new ServerAiService(options.ai ?? { providers: {} }, options.aiFetch);
 
   // Accept raw binary image payloads on /api/asset without base64 overhead
   const parseBinaryBody = (
@@ -403,6 +412,88 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
       body.etag,
       Boolean(body.force),
     );
+  });
+
+  // --- AI-promptrad (konfiguration, modeller och streamad chatt) ---
+  app.get('/api/ai/config', async () => {
+    return aiService.getPublicConfig();
+  });
+
+  app.get<{
+    Querystring: { refresh?: string };
+  }>('/api/ai/models', async (request) => {
+    const refresh = request.query?.refresh === '1' || request.query?.refresh === 'true';
+    const providers = await aiService.getModels(refresh);
+    return { providers };
+  });
+
+  app.post('/api/ai/chat', async (request, reply) => {
+    const validated = validateChatPayload(request.body);
+    if (!validated.ok) {
+      throw new HttpError(400, 'invalid_ai_request', validated.message);
+    }
+
+    const provider = aiService.getProvider(validated.providerId);
+    if (!provider) {
+      throw new HttpError(400, 'provider_not_configured', 'Vald AI-leverantör är inte konfigurerad.');
+    }
+
+    const abortController = new AbortController();
+    const onClose = () => {
+      if (!reply.raw.writableEnded) {
+        abortController.abort();
+      }
+    };
+    reply.raw.on('close', onClose);
+
+    reply.hijack();
+
+    const headers: Record<string, string | string[]> = {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+      'X-Content-Type-Options': 'nosniff',
+    };
+    const setCookie = reply.getHeader('set-cookie');
+    if (setCookie) {
+      headers['Set-Cookie'] = Array.isArray(setCookie)
+        ? setCookie.map(String)
+        : String(setCookie);
+    }
+    reply.raw.writeHead(200, headers);
+
+    const writeEvent = (payload: Record<string, unknown>) => {
+      if (reply.raw.writableEnded || reply.raw.destroyed) return;
+      reply.raw.write(`data: ${JSON.stringify(payload)}\n\n`);
+    };
+
+    const pingInterval = setInterval(() => {
+      if (reply.raw.writableEnded || reply.raw.destroyed) return;
+      reply.raw.write(': ping\n\n');
+    }, 15_000);
+
+    try {
+      await aiService.streamChat({
+        provider,
+        model: validated.model,
+        mode: validated.mode,
+        scope: validated.scope,
+        prompt: validated.prompt,
+        documentText: validated.documentText,
+        selectionText: validated.selectionText,
+        signal: abortController.signal,
+        onDelta: (delta) => writeEvent({ delta }),
+        onDone: (finishReason) => writeEvent({ done: true, finishReason }),
+        onError: (message) => writeEvent({ error: message }),
+      });
+    } finally {
+      clearInterval(pingInterval);
+      reply.raw.off('close', onClose);
+      if (!reply.raw.writableEnded) {
+        reply.raw.end();
+      }
+    }
   });
 
   // Unknown /api/* routes always return JSON 404 (never SPA HTML fallback)

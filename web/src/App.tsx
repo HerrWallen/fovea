@@ -1,6 +1,7 @@
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CornersIn, FolderOpen, WarningCircle } from '@phosphor-icons/react';
 import {
+  type AiConfigResponse,
   ApiError,
   buildAssetUrl,
   configureApiClient,
@@ -8,6 +9,7 @@ import {
   createFolder,
   createInboxFile,
   deleteEmptyFolder,
+  getAiConfig,
   getAuthMe,
   getFileMeta,
   getIndex,
@@ -21,6 +23,7 @@ import {
   trashFile,
   uploadAsset,
 } from './api';
+import { AiPromptBar } from './components/AiPromptBar';
 import { BigSearchModal, type BigSearchOpenResult } from './components/BigSearchModal';
 import {
   type AppearanceSettings,
@@ -60,6 +63,7 @@ import {
 import type { CreateItemMode } from './lib/folder-picker';
 import {
   confirmDesktopClose,
+  type DesktopAiConfigResponse,
   DesktopSettings,
   getDesktopBackendConfig,
   getDesktopSettings,
@@ -70,7 +74,9 @@ import {
   pickMainFolder,
   revealInFinder,
   setDesktopWindowTheme,
+  updateDesktopAiSettings,
   updateDesktopSettings,
+  type UpdateAiSettingsInput,
   type UpdateDesktopSettingsInput,
 } from './lib/desktop';
 import { resolveRelativeMarkdownLink } from './lib/markdown-link';
@@ -350,6 +356,9 @@ export function App() {
   const [showDesktopSettings, setShowDesktopSettings] = useState(false);
   const [desktopSettingsBusy, setDesktopSettingsBusy] = useState(false);
   const [desktopSettingsError, setDesktopSettingsError] = useState<string | null>(null);
+  const [aiConfig, setAiConfig] = useState<AiConfigResponse>({ enabled: false, providers: [] });
+  const [aiOpenSignal, setAiOpenSignal] = useState(0);
+  const [docMutationVersion, setDocMutationVersion] = useState(0);
   const hasMainFolder = !IS_DESKTOP_APP || desktopSettings?.mainFolderStatus === 'ok';
   const [tabsState, setTabsState] = useState<TabsState>(createEmptyTabsState);
   const [renameTargetPath, setRenameTargetPath] = useState<string | null>(null);
@@ -467,6 +476,34 @@ export function App() {
   } | null>(null);
   const [bigSearchFocusTrigger, setBigSearchFocusTrigger] = useState(0);
 
+  const isAiBarEligible = Boolean(
+    aiConfig.enabled &&
+      viewport === 'desktop' &&
+      doc &&
+      !doc.tooLargeError &&
+      !doc.readError &&
+      (doc.fileCategory === undefined ||
+        doc.fileCategory === 'markdown' ||
+        doc.fileCategory === 'text' ||
+        doc.fileCategory === 'log') &&
+      !compareSession,
+  );
+  const isAiBarEligibleRef = useRef(isAiBarEligible);
+  isAiBarEligibleRef.current = isAiBarEligible;
+
+  useEffect(() => {
+    if (authState !== 'authenticated') return;
+    let cancelled = false;
+    getAiConfig()
+      .then((cfg) => {
+        if (!cancelled) setAiConfig(cfg);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [authState]);
+
   // Subtle notice (with optional action button such as Undo)
   const [toast, setToast] = useState<{
     message: string;
@@ -547,6 +584,7 @@ export function App() {
   const lightboxImageRef = useRef<{ src: string; alt: string } | null>(lightboxImage);
   const bigSearchOpenRef = useRef<boolean>(Boolean(bigSearchState));
   const quickOverlayOpenRef = useRef<boolean>(false);
+  const aiPromptOpenRef = useRef<boolean>(false);
   const missingOnDiskRef = useRef<boolean>(missingOnDisk);
   const bigSearchMemoryRef = useRef<BigSearchSessionMemory | null>(null);
   const bigSearchReturnFocusRef = useRef<HTMLElement | null>(null);
@@ -802,7 +840,8 @@ export function App() {
           lightboxImageRef.current ||
           docSearchOpenRef.current ||
           bigSearchOpenRef.current ||
-          quickOverlayOpenRef.current
+          quickOverlayOpenRef.current ||
+          aiPromptOpenRef.current
         ) {
           return;
         }
@@ -907,6 +946,36 @@ export function App() {
           );
         });
     },
+    [showToast],
+  );
+
+  const getAiDocMutationCount = useCallback(
+    () => editorHandleRef.current?.getDocMutationCount() ?? 0,
+    [],
+  );
+  const getAiEditorContext = useCallback(
+    () => editorHandleRef.current?.getAiContext() ?? null,
+    [],
+  );
+  const handleAiInsertAnswer = useCallback(
+    (text: string) => editorHandleRef.current?.applyAiInsert(text) ?? false,
+    [],
+  );
+  const handleAiReplaceTarget = useCallback(
+    (params: {
+      from: number;
+      to: number;
+      expectedText: string;
+      nextText: string;
+      expectedMutationCount: number;
+    }) => editorHandleRef.current?.applyAiReplace(params) ?? false,
+    [],
+  );
+  const handleAiOpenChange = useCallback((open: boolean) => {
+    aiPromptOpenRef.current = open;
+  }, []);
+  const handleAiShowToast = useCallback(
+    (msg: string) => showToast(msg),
     [showToast],
   );
 
@@ -3396,6 +3465,11 @@ export function App() {
         if (!bigSearchOpenRef.current && hasBlockingModalRef.current) return;
         e.preventDefault();
         openBigSearch('shortcut');
+      } else if (mod && !e.altKey && !e.shiftKey && e.key === '.' && viewport === 'desktop') {
+        if (isAiBarEligibleRef.current && !hasBlockingModalRef.current) {
+          e.preventDefault();
+          setAiOpenSignal((n) => n + 1);
+        }
       } else if (
         viewport === 'desktop' &&
         finePointer &&
@@ -4343,11 +4417,14 @@ export function App() {
   }, []);
 
   const handleSaveDesktopSettings = useCallback(
-    async (input: UpdateDesktopSettingsInput) => {
+    async (
+      input: UpdateDesktopSettingsInput,
+      aiInput: UpdateAiSettingsInput | null = null,
+    ) => {
       if (!IS_DESKTOP_APP) return;
       userChangedAppearanceRef.current = true;
-      const hasAnyChanges = Object.keys(input).length > 0;
-      if (!hasAnyChanges) {
+      const hasGeneralChanges = Object.keys(input).length > 0;
+      if (!hasGeneralChanges && !aiInput) {
         handleCloseDesktopSettings();
         return;
       }
@@ -4359,16 +4436,25 @@ export function App() {
       setDesktopSettingsBusy(true);
       setDesktopSettingsError(null);
       try {
-        const updated = await updateDesktopSettings(input);
-        setDesktopSettings(updated);
-        const nextAppearance: AppearanceSettings = {
-          mode: updated.themeMode,
-          paletteId: normalizePaletteId(updated.paletteId),
-        };
-        lastConfirmedAppearanceRef.current = nextAppearance;
-        setCommittedAppearance(nextAppearance);
-        saveThemeMode(nextAppearance.mode);
-        savePaletteId(nextAppearance.paletteId);
+        if (hasGeneralChanges) {
+          const updated = await updateDesktopSettings(input);
+          setDesktopSettings(updated);
+          const nextAppearance: AppearanceSettings = {
+            mode: updated.themeMode,
+            paletteId: normalizePaletteId(updated.paletteId),
+          };
+          lastConfirmedAppearanceRef.current = nextAppearance;
+          setCommittedAppearance(nextAppearance);
+          saveThemeMode(nextAppearance.mode);
+          savePaletteId(nextAppearance.paletteId);
+          if (hasFolderChanges && updated.mainFolderStatus === 'ok') {
+            void refreshIndex();
+          }
+        }
+        if (aiInput) {
+          const updatedAi = await updateDesktopAiSettings(aiInput);
+          setAiConfig(updatedAi);
+        }
         setPreviewAppearance(null);
         setShowDesktopSettings(false);
         const returnEl = settingsReturnFocusRef.current;
@@ -4377,9 +4463,6 @@ export function App() {
           requestAnimationFrame(() => {
             if (returnEl.isConnected) returnEl.focus();
           });
-        }
-        if (hasFolderChanges && updated.mainFolderStatus === 'ok') {
-          void refreshIndex();
         }
         showToast('Inställningar sparade');
       } catch (err) {
@@ -5424,6 +5507,7 @@ export function App() {
                         onQuickOverlayOpenChange={(open) => {
                           quickOverlayOpenRef.current = open;
                         }}
+                        onDocMutation={() => setDocMutationVersion((n) => n + 1)}
                         files={files}
                         zoomedDir={zoomedDir}
                         rootLabel={rootFolderLabel}
@@ -5471,6 +5555,28 @@ export function App() {
                     </button>
                   </div>
                 </div>
+              )}
+              {isAiBarEligible && doc && (
+                <AiPromptBar
+                  docKey={
+                    IS_DESKTOP_APP && tabsState.activeTabId
+                      ? `${tabsState.activeTabId}:${doc.path}`
+                      : doc.isDraft
+                        ? '__draft__'
+                        : doc.path
+                  }
+                  aiConfig={aiConfig}
+                  readOnly={Boolean(doc.readOnly)}
+                  focusMode={focusMode}
+                  openSignal={aiOpenSignal}
+                  docMutationVersion={docMutationVersion}
+                  getDocMutationCount={getAiDocMutationCount}
+                  getEditorContext={getAiEditorContext}
+                  onInsertAnswer={handleAiInsertAnswer}
+                  onReplaceTarget={handleAiReplaceTarget}
+                  onOpenChange={handleAiOpenChange}
+                  onShowToast={handleAiShowToast}
+                />
               )}
             </div>
           </div>
@@ -5613,6 +5719,7 @@ export function App() {
       {IS_DESKTOP_APP && showDesktopSettings && desktopSettings && (
         <DesktopSettingsModal
           settings={desktopSettings}
+          aiConfig={aiConfig as DesktopAiConfigResponse}
           committedAppearance={committedAppearance}
           systemDark={systemDark}
           busy={desktopSettingsBusy}

@@ -1,3 +1,11 @@
+import type {
+  AiPromptMode,
+  AiPromptScope,
+  AiProviderConfigSummary,
+  AiProviderId,
+  AiProviderModelsGroup,
+} from './ai';
+
 export interface DesktopBackendConfig {
   baseUrl: string;
   token: string;
@@ -36,6 +44,10 @@ interface TauriInvokeOptions {
   headers?: Record<string, string>;
 }
 
+interface TauriChannel<T> {
+  onmessage: (response: T) => void;
+}
+
 interface TauriGlobal {
   core?: {
     invoke: <T>(
@@ -43,6 +55,7 @@ interface TauriGlobal {
       args?: Record<string, unknown> | Uint8Array | ArrayBuffer,
       options?: TauriInvokeOptions,
     ) => Promise<T>;
+    Channel?: new <T>() => TauriChannel<T>;
   };
   event?: {
     listen: <T = unknown>(
@@ -175,5 +188,79 @@ export async function listenDesktopMenuAction(
     ) {
       handler(evt.payload);
     }
+  });
+}
+
+// --- Desktop AI IPC ---
+
+export interface DesktopAiConfigResponse {
+  enabled: boolean;
+  providers: AiProviderConfigSummary[];
+}
+
+export interface UpdateAiProviderInput {
+  id: AiProviderId;
+  enabled?: boolean;
+  apiKey?: string;
+  clearApiKey?: boolean;
+  baseUrl?: string;
+  customModel?: string;
+}
+
+export interface UpdateAiSettingsInput {
+  providers: UpdateAiProviderInput[];
+}
+
+export interface DesktopAiModelsResponse {
+  providers: AiProviderModelsGroup[];
+}
+
+export type DesktopAiStreamEvent =
+  | { type: 'delta'; delta: string }
+  | { type: 'done'; finishReason?: string | null }
+  | { type: 'error'; message: string };
+
+export interface DesktopStartAiChatInput {
+  requestId: string;
+  providerId: AiProviderId;
+  model: string;
+  mode: AiPromptMode;
+  scope: AiPromptScope;
+  prompt: string;
+  documentText: string;
+  selectionText?: string;
+}
+
+export function getDesktopAiConfig(): Promise<DesktopAiConfigResponse> {
+  return invokeTauri<DesktopAiConfigResponse>('get_ai_config');
+}
+
+export function updateDesktopAiSettings(
+  input: UpdateAiSettingsInput,
+): Promise<DesktopAiConfigResponse> {
+  return invokeTauri<DesktopAiConfigResponse>('update_ai_settings', { input });
+}
+
+export function getDesktopAiModels(refresh = false): Promise<DesktopAiModelsResponse> {
+  return invokeTauri<DesktopAiModelsResponse>('get_ai_models', { refresh });
+}
+
+export function cancelDesktopAiChat(requestId: string): Promise<void> {
+  return invokeTauri<void>('cancel_ai_chat', { requestId });
+}
+
+export function startDesktopAiChat(
+  input: DesktopStartAiChatInput,
+  onEvent: (event: DesktopAiStreamEvent) => void,
+): Promise<void> {
+  const ChannelCtor = window.__TAURI__?.core?.Channel;
+  if (!ChannelCtor) {
+    return Promise.reject(new Error('Tauri Channel är inte tillgängligt.'));
+  }
+  const channel = new ChannelCtor<DesktopAiStreamEvent>();
+  channel.onmessage = onEvent;
+  return invokeTauri<void>('start_ai_chat', {
+    input,
+    onEvent: channel,
   });
 }

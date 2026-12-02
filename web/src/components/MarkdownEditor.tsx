@@ -64,6 +64,14 @@ export interface PendingJumpTarget {
   key: number;
 }
 
+export interface AiEditorContext {
+  content: string;
+  selectionFrom: number;
+  selectionTo: number;
+  selectionText: string;
+  docMutationCount: number;
+}
+
 export interface MarkdownEditorHandle {
   runFormat: (command: FormatCommand) => void;
   indentList: (direction: 'indent' | 'outdent') => void;
@@ -72,6 +80,16 @@ export interface MarkdownEditorHandle {
   blur: () => void;
   replaceContentPreserveView: (nextContent: string, options?: ReplaceContentOptions) => void;
   getSelectedSingleLineText: () => string | null;
+  getDocMutationCount: () => number;
+  getAiContext: () => AiEditorContext | null;
+  applyAiInsert: (text: string) => boolean;
+  applyAiReplace: (params: {
+    from: number;
+    to: number;
+    expectedText: string;
+    nextText: string;
+    expectedMutationCount: number;
+  }) => boolean;
   setDocSearch: (
     query: string,
     activeIndex: number,
@@ -125,6 +143,7 @@ interface MarkdownEditorProps {
   onUploadAsset?: (file: File) => Promise<UploadedAssetResponse>;
   onFocusChange?: (focused: boolean) => void;
   onQuickOverlayOpenChange?: (open: boolean) => void;
+  onDocMutation?: () => void;
   files?: string[];
   zoomedDir?: string | null;
   rootLabel?: string;
@@ -226,6 +245,7 @@ export function MarkdownEditor({
   onUploadAsset,
   onFocusChange,
   onQuickOverlayOpenChange,
+  onDocMutation,
   files = [],
   zoomedDir = null,
   rootLabel = 'Huvudmapp',
@@ -240,6 +260,7 @@ export function MarkdownEditor({
   const lastShiftPasteAtRef = useRef(0);
   const externalReloadCountRef = useRef(0);
   const docMutationCountRef = useRef(0);
+  const userPlacedCursorRef = useRef(false);
   const suppressedDigitRef = useRef<{ char: string; expiresAt: number } | null>(null);
 
   const [paletteSession, setPaletteSession] = useState<PaletteSession | null>(null);
@@ -288,6 +309,7 @@ export function MarkdownEditor({
   const onUploadAssetRef = useRef(onUploadAsset);
   const onFocusChangeRef = useRef(onFocusChange);
   const onQuickOverlayOpenChangeRef = useRef(onQuickOverlayOpenChange);
+  const onDocMutationRef = useRef(onDocMutation);
   const onJumpHandledRef = useRef(onJumpHandled);
   const onDocSearchMatchesChangeRef = useRef(onDocSearchMatchesChange);
 
@@ -313,6 +335,7 @@ export function MarkdownEditor({
   onUploadAssetRef.current = onUploadAsset;
   onFocusChangeRef.current = onFocusChange;
   onQuickOverlayOpenChangeRef.current = onQuickOverlayOpenChange;
+  onDocMutationRef.current = onDocMutation;
   onJumpHandledRef.current = onJumpHandled;
   onDocSearchMatchesChangeRef.current = onDocSearchMatchesChange;
 
@@ -932,6 +955,10 @@ export function MarkdownEditor({
           }
           if (update.docChanged) {
             docMutationCountRef.current += 1;
+            onDocMutationRef.current?.();
+          }
+          if (update.selectionSet && !isExternalSync) {
+            userPlacedCursorRef.current = true;
           }
           if (update.docChanged && !isExternalSync) {
             const docStr = update.state.doc.toString();
@@ -1150,6 +1177,69 @@ export function MarkdownEditor({
           if (!text || text.includes('\n')) return null;
           return text;
         },
+        getDocMutationCount: () => docMutationCountRef.current,
+        getAiContext: () => {
+          const v = viewRef.current;
+          if (!v) return null;
+          const active = document.activeElement;
+          if (
+            active instanceof HTMLElement &&
+            v.dom.contains(active) &&
+            active !== v.contentDOM
+          ) {
+            active.blur();
+          }
+          const sel = v.state.selection.main;
+          return {
+            content: v.state.doc.toString(),
+            selectionFrom: sel.from,
+            selectionTo: sel.to,
+            selectionText: sel.from === sel.to ? '' : v.state.doc.sliceString(sel.from, sel.to),
+            docMutationCount: docMutationCountRef.current,
+          };
+        },
+        applyAiInsert: (text: string) => {
+          const v = viewRef.current;
+          if (!v || readOnlyRef.current || !text) return false;
+          const active = document.activeElement;
+          if (
+            active instanceof HTMLElement &&
+            v.dom.contains(active) &&
+            active !== v.contentDOM
+          ) {
+            active.blur();
+          }
+          const docLen = v.state.doc.length;
+          const sel = v.state.selection.main;
+          const useCursor = userPlacedCursorRef.current && sel.head >= 0 && sel.head <= docLen;
+          const insertPos = useCursor ? sel.head : docLen;
+          const prefix =
+            !useCursor && docLen > 0 && !v.state.doc.sliceString(docLen - 1, docLen).endsWith('\n')
+              ? '\n\n'
+              : '';
+          const inserted = `${prefix}${text}`;
+          v.dispatch({
+            changes: { from: insertPos, to: insertPos, insert: inserted },
+            selection: { anchor: insertPos + inserted.length },
+            annotations: isolateHistory.of('full'),
+          });
+          v.focus();
+          return true;
+        },
+        applyAiReplace: ({ from, to, expectedText, nextText, expectedMutationCount }) => {
+          const v = viewRef.current;
+          if (!v || readOnlyRef.current) return false;
+          if (docMutationCountRef.current !== expectedMutationCount) return false;
+          if (from < 0 || to > v.state.doc.length || from > to) return false;
+          if (v.state.doc.sliceString(from, to) !== expectedText) return false;
+          v.dispatch({
+            changes: { from, to, insert: nextText },
+            selection: { anchor: from, head: from + nextText.length },
+            annotations: isolateHistory.of('full'),
+          });
+          v.focus();
+          return true;
+        },
         setDocSearch: (query, activeIndex, scrollToActive = true) => {
           const v = viewRef.current;
           if (!v) return { total: 0, activeIndex: -1 };
@@ -1229,6 +1319,7 @@ export function MarkdownEditor({
     }
 
     return () => {
+      userPlacedCursorRef.current = false;
       if (editorHandleRef) {
         editorHandleRef.current = null;
       }
