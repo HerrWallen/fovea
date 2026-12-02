@@ -1,6 +1,6 @@
 import { getBaseName, getParentDir, matchesSearch } from './storage';
 
-export type CreateItemMode = 'file' | 'folder';
+export type CreateItemMode = 'file' | 'folder' | 'kanban';
 
 export interface FolderBreadcrumb {
   path: string;
@@ -51,7 +51,7 @@ export function resolveCreateDefaultDir(params: {
   const normalizedInbox = normalizeDirPath(inboxDir);
 
   if (normalizedZoom) {
-    if (mode === 'folder') {
+    if (mode === 'folder' || mode === 'kanban') {
       return normalizedZoom;
     }
     if (!normalizedInbox) {
@@ -68,7 +68,7 @@ export function resolveCreateDefaultDir(params: {
   }
 
   // No Mappzoom active
-  if (mode === 'folder') {
+  if (mode === 'folder' || mode === 'kanban') {
     return '';
   }
   return normalizedInbox;

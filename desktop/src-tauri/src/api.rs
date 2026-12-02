@@ -14,7 +14,8 @@ use std::sync::{Arc, RwLock};
 use tower::ServiceExt;
 use tower_http::cors::{Any, CorsLayer};
 
-use crate::fs_service::{ApiError, FsService, MAX_UPLOAD_IMAGE_BYTES};
+use crate::fs_service::{ApiError, FsService, KanbanColumnRenamePair, MAX_UPLOAD_IMAGE_BYTES};
+use crate::kanban::{KanbanCardMetadataPatch, KanbanColumn};
 use crate::settings::ResolvedFolderState;
 
 #[derive(Clone)]
@@ -132,6 +133,17 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/trash/restore", post(restore_trash_handler))
         .route("/api/inbox", post(create_inbox_handler))
         .route("/api/excalidraw", post(create_excalidraw_handler))
+        .route(
+            "/api/board",
+            get(get_board_handler).post(create_board_handler),
+        )
+        .route("/api/board/deactivate", post(deactivate_board_handler))
+        .route("/api/board/config", axum::routing::put(update_board_config_handler))
+        .route(
+            "/api/board/card-metadata",
+            axum::routing::put(update_card_metadata_handler),
+        )
+        .route("/api/board/card-dependents", get(get_card_dependents_handler))
         .route(
             "/api/asset",
             get(read_asset_handler).post(upload_asset_handler),
@@ -513,10 +525,14 @@ async fn rename_file_handler(
     Json(body): Json<RenameFileBody>,
 ) -> ApiResult<impl IntoResponse> {
     let (svc, _, _) = to_api_result(state.get_service_and_dirs())?;
-    let res = to_api_result(svc.rename_file(
-        body.path.as_deref().unwrap_or(""),
-        body.new_name.as_deref().unwrap_or(""),
-    ))?;
+    let path = body.path.unwrap_or_default();
+    let new_name = body.new_name.unwrap_or_default();
+    let res = to_api_result(
+        tokio::task::spawn_blocking(move || svc.rename_file(&path, &new_name))
+            .await
+            .map_err(|e| ApiError::internal(format!("Namnbytesfel: {e}")))
+            .and_then(|r| r),
+    )?;
     Ok(Json(res))
 }
 
@@ -734,6 +750,138 @@ async fn upload_asset_handler(
     let (svc, _, assets_dir) = to_api_result(state.get_service_and_dirs())?;
     let saved = to_api_result(svc.save_image_asset(&assets_dir, &body, decoded_name.as_deref()))?;
     Ok((StatusCode::CREATED, Json(saved)))
+}
+
+async fn get_board_handler(
+    State(state): State<AppState>,
+    Query(query): Query<PathQuery>,
+) -> ApiResult<impl IntoResponse> {
+    let (svc, _, assets_dir) = to_api_result(state.get_service_and_dirs())?;
+    let path = query.path.unwrap_or_default();
+    let res = to_api_result(
+        tokio::task::spawn_blocking(move || svc.get_kanban_board(&path, &assets_dir))
+            .await
+            .map_err(|e| ApiError::internal(format!("Brädfel: {e}")))
+            .and_then(|r| r),
+    )?;
+    Ok(Json(res))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateBoardBody {
+    path: Option<String>,
+    create_folder: Option<bool>,
+}
+
+async fn create_board_handler(
+    State(state): State<AppState>,
+    Json(body): Json<CreateBoardBody>,
+) -> ApiResult<impl IntoResponse> {
+    let (svc, _, assets_dir) = to_api_result(state.get_service_and_dirs())?;
+    let path = body.path.unwrap_or_default();
+    let create_folder = body.create_folder.unwrap_or(false);
+    let res = to_api_result(
+        tokio::task::spawn_blocking(move || {
+            svc.create_or_convert_kanban_board(&path, create_folder, &assets_dir)
+        })
+        .await
+        .map_err(|e| ApiError::internal(format!("Brädfel: {e}")))
+        .and_then(|r| r),
+    )?;
+    Ok((StatusCode::CREATED, Json(res)))
+}
+
+#[derive(Deserialize)]
+struct DeactivateBoardBody {
+    path: Option<String>,
+}
+
+async fn deactivate_board_handler(
+    State(state): State<AppState>,
+    Json(body): Json<DeactivateBoardBody>,
+) -> ApiResult<impl IntoResponse> {
+    let (svc, _, assets_dir) = to_api_result(state.get_service_and_dirs())?;
+    let path = body.path.unwrap_or_default();
+    let res = to_api_result(svc.deactivate_kanban_board(&path, &assets_dir))?;
+    Ok(Json(res))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateBoardConfigBody {
+    path: Option<String>,
+    expected_etag: Option<String>,
+    columns: Option<Vec<KanbanColumn>>,
+    order: Option<HashMap<String, Vec<String>>>,
+    rename_columns: Option<Vec<KanbanColumnRenamePair>>,
+}
+
+async fn update_board_config_handler(
+    State(state): State<AppState>,
+    Json(body): Json<UpdateBoardConfigBody>,
+) -> ApiResult<impl IntoResponse> {
+    let (svc, _, assets_dir) = to_api_result(state.get_service_and_dirs())?;
+    let res = to_api_result(
+        tokio::task::spawn_blocking(move || {
+            svc.update_kanban_config(
+                body.path.as_deref().unwrap_or(""),
+                body.expected_etag.as_deref().unwrap_or(""),
+                body.columns,
+                body.order,
+                body.rename_columns,
+                &assets_dir,
+            )
+        })
+        .await
+        .map_err(|e| ApiError::internal(format!("Brädfel: {e}")))
+        .and_then(|r| r),
+    )?;
+    Ok(Json(res))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateCardMetadataBody {
+    path: Option<String>,
+    expected_etag: Option<String>,
+    patch: Option<KanbanCardMetadataPatch>,
+}
+
+async fn update_card_metadata_handler(
+    State(state): State<AppState>,
+    Json(body): Json<UpdateCardMetadataBody>,
+) -> ApiResult<impl IntoResponse> {
+    let (svc, _, assets_dir) = to_api_result(state.get_service_and_dirs())?;
+    let res = to_api_result(
+        tokio::task::spawn_blocking(move || {
+            svc.update_kanban_card_metadata(
+                body.path.as_deref().unwrap_or(""),
+                body.expected_etag.as_deref().unwrap_or(""),
+                &body.patch.unwrap_or_default(),
+                &assets_dir,
+            )
+        })
+        .await
+        .map_err(|e| ApiError::internal(format!("Brädfel: {e}")))
+        .and_then(|r| r),
+    )?;
+    Ok(Json(res))
+}
+
+async fn get_card_dependents_handler(
+    State(state): State<AppState>,
+    Query(query): Query<PathQuery>,
+) -> ApiResult<impl IntoResponse> {
+    let (svc, assets_dir, _) = to_api_result(state.get_service_and_dirs())?;
+    let path = query.path.unwrap_or_default();
+    let res = to_api_result(
+        tokio::task::spawn_blocking(move || svc.get_kanban_card_dependents(&path, &assets_dir))
+            .await
+            .map_err(|e| ApiError::internal(format!("Brädfel: {e}")))
+            .and_then(|r| r),
+    )?;
+    Ok(Json(res))
 }
 
 fn percent_decode(input: &str) -> String {
@@ -1234,5 +1382,143 @@ mod tests {
         assert_eq!(ipc_resp.status, 200);
         let ipc_parsed: serde_json::Value = serde_json::from_str(&ipc_resp.body).unwrap();
         assert!(ipc_parsed["files"].is_array());
+    }
+
+    #[tokio::test]
+    async fn kanban_api_parity_and_security_workflow() {
+        let (dir, app, token) = make_test_app();
+        let json_hdrs = || {
+            Some(HashMap::from([(
+                "content-type".to_string(),
+                "application/json".to_string(),
+            )]))
+        };
+        std::fs::create_dir_all(dir.path().join("attachments")).unwrap();
+        std::fs::create_dir_all(dir.path().join("Projekt")).unwrap();
+        std::fs::write(dir.path().join("Projekt/A.md"), "# Kort A\nInnehåll A").unwrap();
+        std::fs::write(
+            dir.path().join("Projekt/B.md"),
+            "---\nstatus: klar\nparent: \"[[A]]\"\nblocked_by:\n  - \"[[A]]\"\n---\nInnehåll B",
+        )
+        .unwrap();
+
+        // Root and ASSETS_DIR must be rejected
+        for forbidden in ["", "attachments"] {
+            let res = dispatch_ipc_request(
+                app.clone(),
+                &token,
+                "POST",
+                "/api/board",
+                serde_json::to_vec(&serde_json::json!({ "path": forbidden, "createFolder": false })).unwrap(),
+                json_hdrs(),
+            )
+            .await;
+            assert_eq!(res.status, 403);
+        }
+
+        // Convert Projekt -> kanban board
+        let conv = dispatch_ipc_request(
+            app.clone(),
+            &token,
+            "POST",
+            "/api/board",
+            serde_json::to_vec(&serde_json::json!({ "path": "Projekt", "createFolder": false })).unwrap(),
+            json_hdrs(),
+        )
+        .await;
+        assert_eq!(conv.status, 201);
+        let board_json: serde_json::Value = serde_json::from_str(&conv.body).unwrap();
+        assert_eq!(board_json["folderPath"], "Projekt");
+        assert_eq!(board_json["cards"].as_array().unwrap().len(), 2);
+
+        // .kanban.md remains blocked (403) on /api/file
+        let hidden = dispatch_ipc_request(
+            app.clone(),
+            &token,
+            "GET",
+            "/api/file?path=Projekt%2F.kanban.md",
+            Vec::new(),
+            None,
+        )
+        .await;
+        assert_eq!(hidden.status, 403);
+
+        // Dependents check on A.md finds B.md
+        let deps = dispatch_ipc_request(
+            app.clone(),
+            &token,
+            "GET",
+            "/api/board/card-dependents?path=Projekt%2FA.md",
+            Vec::new(),
+            None,
+        )
+        .await;
+        assert_eq!(deps.status, 200);
+        let deps_json: serde_json::Value = serde_json::from_str(&deps.body).unwrap();
+        assert_eq!(deps_json["dependentPaths"][0], "Projekt/B.md");
+
+        // Stale ETag update returns 409 with currentCard
+        let conflict = dispatch_ipc_request(
+            app.clone(),
+            &token,
+            "PUT",
+            "/api/board/card-metadata",
+            serde_json::to_vec(&serde_json::json!({
+                "path": "Projekt/A.md",
+                "expectedEtag": "stale",
+                "patch": { "status": "Ny" }
+            }))
+            .unwrap(),
+            json_hdrs(),
+        )
+        .await;
+        assert_eq!(conflict.status, 409);
+        let conflict_json: serde_json::Value = serde_json::from_str(&conflict.body).unwrap();
+        assert_eq!(conflict_json["currentCard"]["path"], "Projekt/A.md");
+
+        // Rename A.md -> Alpha.md updates B.md refs
+        let rename = dispatch_ipc_request(
+            app.clone(),
+            &token,
+            "POST",
+            "/api/file/rename",
+            serde_json::to_vec(&serde_json::json!({ "path": "Projekt/A.md", "newName": "Alpha" })).unwrap(),
+            json_hdrs(),
+        )
+        .await;
+        assert_eq!(rename.status, 200);
+        let b_after = std::fs::read_to_string(dir.path().join("Projekt/B.md")).unwrap();
+        assert!(b_after.contains("parent: \"[[Alpha]]\""));
+        assert!(b_after.contains("  - \"[[Alpha]]\""));
+
+        // Deactivate removes .kanban.md cleanly
+        let deact = dispatch_ipc_request(
+            app.clone(),
+            &token,
+            "POST",
+            "/api/board/deactivate",
+            serde_json::to_vec(&serde_json::json!({ "path": "Projekt" })).unwrap(),
+            json_hdrs(),
+        )
+        .await;
+        assert_eq!(deact.status, 200);
+        assert!(!dir.path().join("Projekt/.kanban.md").exists());
+        assert!(dir.path().join("Projekt/Alpha.md").exists());
+
+        // Symlink folder pointing to root must be rejected (403)
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.path(), dir.path().join("LinkRoot")).unwrap();
+            let sym_res = dispatch_ipc_request(
+                app,
+                &token,
+                "POST",
+                "/api/board",
+                serde_json::to_vec(&serde_json::json!({ "path": "LinkRoot", "createFolder": false })).unwrap(),
+                json_hdrs(),
+            )
+            .await;
+            assert_eq!(sym_res.status, 403);
+        }
     }
 }

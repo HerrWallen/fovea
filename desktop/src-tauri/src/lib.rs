@@ -1,6 +1,7 @@
 pub mod ai;
 pub mod api;
 pub mod fs_service;
+pub mod kanban;
 pub mod settings;
 
 use axum::Router;

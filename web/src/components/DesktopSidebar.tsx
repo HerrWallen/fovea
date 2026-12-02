@@ -17,6 +17,7 @@ import {
   FolderOpen,
   FolderPlus,
   Folders,
+  Kanban,
   MagnifyingGlass,
   MagnifyingGlassPlus,
   PencilSimple,
@@ -44,7 +45,10 @@ interface DesktopSidebarProps {
   tree: TreeNode[];
   dirs: string[];
   files: string[];
+  kanbanDirs?: Set<string>;
+  assetsDir?: string;
   activeFilePath: string | null;
+  activeBoardPath?: string | null;
   expandedDirs: Set<string>;
   zoomedDir: string | null;
   enableContextMenu: boolean;
@@ -70,6 +74,9 @@ interface DesktopSidebarProps {
   onRevealInFinder?: (filePath: string) => void;
   onTrashFile?: (filePath: string) => void;
   onDeleteEmptyFolder?: (dirPath: string) => void;
+  onOpenKanbanBoard?: (dirPath: string) => void;
+  onConvertToKanban?: (dirPath: string) => void;
+  onDeactivateKanban?: (dirPath: string) => void;
 }
 
 const IS_MAC_PLATFORM =
@@ -86,7 +93,10 @@ export function DesktopSidebar({
   tree,
   dirs,
   files,
+  kanbanDirs,
+  assetsDir = '',
   activeFilePath,
+  activeBoardPath = null,
   expandedDirs,
   zoomedDir,
   enableContextMenu,
@@ -112,6 +122,9 @@ export function DesktopSidebar({
   onRevealInFinder,
   onTrashFile,
   onDeleteEmptyFolder,
+  onOpenKanbanBoard,
+  onConvertToKanban,
+  onDeactivateKanban,
 }: DesktopSidebarProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedSearchIdx, setSelectedSearchIdx] = useState(0);
@@ -304,7 +317,11 @@ export function DesktopSidebar({
       const entry = navigableEntries[selectedSearchIdx];
       if (!entry) return;
       if (entry.kind === 'dir') {
-        onExpandDir(entry.path);
+        if (kanbanDirs?.has(entry.path) && onOpenKanbanBoard) {
+          onOpenKanbanBoard(entry.path);
+        } else {
+          onExpandDir(entry.path);
+        }
         setSearchQuery('');
       } else if (entry.kind === 'file') {
         onOpenFile(entry.path);
@@ -318,11 +335,13 @@ export function DesktopSidebar({
     return nodes.map((node) => {
       if (node.type === 'dir') {
         const isExpanded = expandedDirs.has(node.path);
-        const appearsEmpty = !node.children || node.children.length === 0;
+        const isKanban = Boolean(kanbanDirs?.has(node.path));
+        const isActiveBoard = isKanban && activeBoardPath === node.path;
+        const appearsEmpty = !isKanban && (!node.children || node.children.length === 0);
         return (
           <li key={`dir:${node.path}`}>
             <div
-              className={`tree-row ${isExpanded ? 'is-open-dir' : ''}`}
+              className={`tree-row ${isExpanded ? 'is-open-dir' : ''} ${isActiveBoard ? 'active' : ''}`}
               style={{ paddingLeft: `${8 + depth * 14}px` }}
               onContextMenu={(e) => {
                 if (!enableContextMenu) return;
@@ -336,28 +355,64 @@ export function DesktopSidebar({
                 });
               }}
             >
-              <button
-                type="button"
-                className="tree-row-main"
-                onClick={() => onToggleDir(node.path)}
-                aria-expanded={isExpanded}
-              >
-                <span className="tree-chevron" aria-hidden="true">
+              {isKanban && onOpenKanbanBoard ? (
+                <>
+                  <button
+                    type="button"
+                    className="tree-chevron-btn"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onToggleDir(node.path);
+                    }}
+                    aria-expanded={isExpanded}
+                    aria-label={isExpanded ? `Fäll ihop ${node.name}` : `Fäll ut ${node.name}`}
+                    title={isExpanded ? 'Fäll ihop' : 'Fäll ut'}
+                  >
+                    {isExpanded ? (
+                      <CaretDown size={11} weight="bold" />
+                    ) : (
+                      <CaretRight size={11} weight="bold" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    className="tree-row-main"
+                    onClick={() => onOpenKanbanBoard(node.path)}
+                    title={`Öppna kanbanbrädan ${node.path}`}
+                  >
+                    <Kanban
+                      size={14}
+                      weight={isActiveBoard ? 'duotone' : 'regular'}
+                      className="tree-node-icon tree-kanban-icon"
+                      aria-hidden="true"
+                    />
+                    <span className="entry-name">{node.name}</span>
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  className="tree-row-main"
+                  onClick={() => onToggleDir(node.path)}
+                  aria-expanded={isExpanded}
+                >
+                  <span className="tree-chevron" aria-hidden="true">
+                    {isExpanded ? (
+                      <CaretDown size={11} weight="bold" />
+                    ) : (
+                      <CaretRight size={11} weight="bold" />
+                    )}
+                  </span>
                   {isExpanded ? (
-                    <CaretDown size={11} weight="bold" />
+                    <FolderOpen size={14} weight="regular" className="tree-node-icon" aria-hidden="true" />
                   ) : (
-                    <CaretRight size={11} weight="bold" />
+                    <Folder size={14} weight="regular" className="tree-node-icon" aria-hidden="true" />
                   )}
-                </span>
-                {isExpanded ? (
-                  <FolderOpen size={14} weight="regular" className="tree-node-icon" aria-hidden="true" />
-                ) : (
-                  <Folder size={14} weight="regular" className="tree-node-icon" aria-hidden="true" />
-                )}
-                <span className="entry-name" title={node.path}>
-                  {node.name}
-                </span>
-              </button>
+                  <span className="entry-name" title={node.path}>
+                    {node.name}
+                  </span>
+                </button>
+              )}
               <div className="tree-row-actions">
                 <button
                   type="button"
@@ -614,12 +669,19 @@ export function DesktopSidebar({
                         <div
                           className={`tree-row search-result-row ${
                             idx === selectedSearchIdx ? 'selected' : ''
-                          } ${item.type === 'file' && activeFilePath === item.path ? 'active' : ''}`}
+                          } ${
+                            (item.type === 'file' && activeFilePath === item.path) ||
+                            (item.type === 'dir' && kanbanDirs?.has(item.path) && activeBoardPath === item.path)
+                              ? 'active'
+                              : ''
+                          }`}
                           onContextMenu={(e) => {
                             if (!enableContextMenu) return;
                             e.preventDefault();
                             if (item.type === 'dir') {
+                              const isKanban = Boolean(kanbanDirs?.has(item.path));
                               const appearsEmpty =
+                                !isKanban &&
                                 !dirs.some((d) => isPathInsideDir(d, item.path)) &&
                                 !files.some((f) => isPathInsideDir(f, item.path));
                               setContextMenu({
@@ -661,14 +723,22 @@ export function DesktopSidebar({
                                   onOpenFile(item.path);
                                 }
                               } else {
-                                onExpandDir(item.path);
+                                if (kanbanDirs?.has(item.path) && onOpenKanbanBoard) {
+                                  onOpenKanbanBoard(item.path);
+                                } else {
+                                  onExpandDir(item.path);
+                                }
                                 setSearchQuery('');
                               }
                             }}
                           >
                             <span className="entry-name search-entry-name">
                               {item.type === 'dir' ? (
-                                <Folder size={13} weight="regular" className="tree-node-icon" aria-hidden="true" />
+                                kanbanDirs?.has(item.path) ? (
+                                  <Kanban size={13} weight="regular" className="tree-node-icon tree-kanban-icon" aria-hidden="true" />
+                                ) : (
+                                  <Folder size={13} weight="regular" className="tree-node-icon" aria-hidden="true" />
+                                )
                               ) : (
                                 <FileTypeIcon
                                   fileName={item.name}
@@ -951,7 +1021,81 @@ export function DesktopSidebar({
                   </span>
                 </button>
               )}
-              {contextMenu.isEmpty && onDeleteEmptyFolder && (
+              {(() => {
+                const isKanban = Boolean(kanbanDirs?.has(contextMenu.path));
+                const normalizedAssets = assetsDir.trim().replace(/^\/+|\/+$/g, '');
+                const insideAssets =
+                  normalizedAssets.length > 0 &&
+                  (contextMenu.path === normalizedAssets ||
+                    contextMenu.path.startsWith(`${normalizedAssets}/`));
+
+                if (isKanban) {
+                  return (
+                    <>
+                      <div className="dropdown-separator" />
+                      {onOpenKanbanBoard && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="dropdown-item dropdown-item-row"
+                          onClick={() => {
+                            const target = contextMenu.path;
+                            setContextMenu(null);
+                            onOpenKanbanBoard(target);
+                          }}
+                        >
+                          <span className="dropdown-item-left">
+                            <Kanban size={15} weight="regular" />
+                            <span>Öppna kanbanbräda</span>
+                          </span>
+                        </button>
+                      )}
+                      {onDeactivateKanban && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="dropdown-item dropdown-item-row dropdown-item-danger"
+                          onClick={() => {
+                            const target = contextMenu.path;
+                            setContextMenu(null);
+                            onDeactivateKanban(target);
+                          }}
+                        >
+                          <span className="dropdown-item-left">
+                            <Kanban size={15} weight="regular" />
+                            <span>Avaktivera kanbanbräda</span>
+                          </span>
+                        </button>
+                      )}
+                    </>
+                  );
+                }
+
+                if (!insideAssets && onConvertToKanban) {
+                  return (
+                    <>
+                      <div className="dropdown-separator" />
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="dropdown-item dropdown-item-row"
+                        onClick={() => {
+                          const target = contextMenu.path;
+                          setContextMenu(null);
+                          onConvertToKanban(target);
+                        }}
+                      >
+                        <span className="dropdown-item-left">
+                          <Kanban size={15} weight="regular" />
+                          <span>Gör till kanbanbräda</span>
+                        </span>
+                      </button>
+                    </>
+                  );
+                }
+                return null;
+              })()}
+              {contextMenu.isEmpty && !kanbanDirs?.has(contextMenu.path) && onDeleteEmptyFolder && (
                 <>
                   <div className="dropdown-separator" />
                   <button

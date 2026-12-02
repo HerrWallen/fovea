@@ -1,5 +1,5 @@
 import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
-import { FileText, Folder, Plus, ScribbleLoop, X } from '@phosphor-icons/react';
+import { FileText, Folder, Kanban, Plus, ScribbleLoop, X } from '@phosphor-icons/react';
 import {
   CreateItemMode,
   resolveCreateDefaultDir,
@@ -15,6 +15,7 @@ interface CreateItemModalProps {
   dirs: string[];
   rootLabel: string;
   autoFocusName?: boolean;
+  enableKanban?: boolean;
   busy: boolean;
   error: string | null;
   onSubmit: (mode: CreateItemMode, targetDir: string, name: string) => void;
@@ -31,6 +32,7 @@ export function CreateItemModal({
   dirs,
   rootLabel,
   autoFocusName = true,
+  enableKanban = false,
   busy,
   error,
   onSubmit,
@@ -178,14 +180,39 @@ export function CreateItemModal({
                 <Folder size={14} weight={mode === 'folder' ? 'duotone' : 'regular'} />
                 <span>Ny mapp</span>
               </button>
+              {enableKanban && (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={mode === 'kanban'}
+                  className={`create-mode-btn ${mode === 'kanban' ? 'is-active' : ''}`}
+                  disabled={busy}
+                  onClick={() => handleModeChange('kanban')}
+                >
+                  <Kanban size={14} weight={mode === 'kanban' ? 'duotone' : 'regular'} />
+                  <span>Ny kanbanbräda</span>
+                </button>
+              )}
             </div>
 
             <input
               ref={nameInputRef}
               type="text"
               className="text-input"
-              placeholder={mode === 'file' ? 'Filnamn…' : 'Mappnamn…'}
-              aria-label={mode === 'file' ? 'Filnamn' : 'Mappnamn'}
+              placeholder={
+                mode === 'file'
+                  ? 'Filnamn…'
+                  : mode === 'kanban'
+                    ? 'Namn på brädan…'
+                    : 'Mappnamn…'
+              }
+              aria-label={
+                mode === 'file'
+                  ? 'Filnamn'
+                  : mode === 'kanban'
+                    ? 'Brädnamn'
+                    : 'Mappnamn'
+              }
               value={name}
               onChange={(e) => setName(e.target.value)}
               disabled={busy}
@@ -236,7 +263,9 @@ export function CreateItemModal({
                 ? 'Skapar…'
                 : mode === 'file'
                   ? 'Skapa fil'
-                  : 'Skapa mapp'}
+                  : mode === 'kanban'
+                    ? 'Skapa bräda'
+                    : 'Skapa mapp'}
             </button>
           </div>
         </form>

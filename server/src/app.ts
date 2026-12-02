@@ -19,6 +19,7 @@ import {
   validateChatPayload,
 } from './ai.js';
 import { FsService, HttpError, validateRelativeDirPath } from './fs-service.js';
+import type { KanbanCardMetadataPatch, KanbanColumn } from './kanban.js';
 
 export interface BuildAppOptions {
   rootRealPath: string;
@@ -430,6 +431,74 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
       body.etag,
       Boolean(body.force),
     );
+  });
+
+  // --- Kanbanbräda ---
+  app.get<{
+    Querystring: { path?: string };
+  }>('/api/board', async (request) => {
+    return fsService.getKanbanBoard(request.query.path ?? '', normalizedAssetsDir);
+  });
+
+  app.post<{
+    Body: { path?: string; createFolder?: boolean };
+  }>('/api/board', async (request, reply) => {
+    const body = request.body ?? {};
+    const board = await fsService.createOrConvertKanbanBoard(
+      body.path ?? '',
+      Boolean(body.createFolder),
+      normalizedAssetsDir,
+    );
+    return reply.status(201).send(board);
+  });
+
+  app.post<{
+    Body: { path?: string };
+  }>('/api/board/deactivate', async (request) => {
+    const body = request.body ?? {};
+    return fsService.deactivateKanbanBoard(body.path ?? '', normalizedAssetsDir);
+  });
+
+  app.put<{
+    Body: {
+      path?: string;
+      expectedEtag?: string;
+      columns?: KanbanColumn[];
+      order?: Record<string, string[]>;
+      renameColumns?: Array<{ from: string; to: string }>;
+    };
+  }>('/api/board/config', async (request) => {
+    const body = request.body ?? {};
+    return fsService.updateKanbanConfig({
+      path: body.path ?? '',
+      expectedEtag: body.expectedEtag ?? '',
+      columns: body.columns,
+      order: body.order,
+      renameColumns: body.renameColumns,
+      assetsDir: normalizedAssetsDir,
+    });
+  });
+
+  app.put<{
+    Body: {
+      path?: string;
+      expectedEtag?: string;
+      patch?: KanbanCardMetadataPatch;
+    };
+  }>('/api/board/card-metadata', async (request) => {
+    const body = request.body ?? {};
+    return fsService.updateKanbanCardMetadata({
+      path: body.path ?? '',
+      expectedEtag: body.expectedEtag ?? '',
+      patch: body.patch ?? {},
+      assetsDir: normalizedAssetsDir,
+    });
+  });
+
+  app.get<{
+    Querystring: { path?: string };
+  }>('/api/board/card-dependents', async (request) => {
+    return fsService.getKanbanCardDependents(request.query.path ?? '', normalizedAssetsDir);
   });
 
   // --- AI-promptrad (konfiguration, modeller och streamad chatt) ---

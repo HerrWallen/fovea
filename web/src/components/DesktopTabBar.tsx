@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, Plus, Tabs, X } from '@phosphor-icons/react';
+import { Check, Kanban, Plus, Tabs, X } from '@phosphor-icons/react';
 import { isMarkdownFileName } from '../lib/file-types';
 import { getParentDir } from '../lib/storage';
 import {
@@ -18,7 +18,7 @@ interface DesktopTabBarProps {
   onSelectTab: (tabId: string) => void;
   onCloseTab: (tabId: string) => void;
   onNewDraftTab: () => void;
-  onReopenClosedTab: (filePath: string) => void;
+  onReopenClosedTab: (targetPath: string, kind?: 'doc' | 'board') => void;
 }
 
 function ActiveTabFlare({ side }: { side: 'left' | 'right' }) {
@@ -160,7 +160,14 @@ export function DesktopTabBar({
                 className="desktop-tab-main"
                 onClick={() => onSelectTab(tab.id)}
               >
-                {tab.isDraft || isMarkdownFileName(tab.name) ? (
+                {tab.kind === 'board' ? (
+                  <Kanban
+                    size={13}
+                    weight={isActive ? 'duotone' : 'regular'}
+                    className="desktop-tab-icon"
+                    aria-hidden="true"
+                  />
+                ) : tab.isDraft || isMarkdownFileName(tab.name) ? (
                   <MarkdownDocBadgeIcon isActive={isActive} />
                 ) : (
                   <FileTypeIcon
@@ -306,21 +313,29 @@ export function DesktopTabBar({
               ) : (
                 <ul className="tab-overview-list">
                   {recentlyClosed.map((item) => {
-                    const title = item.name.replace(/\.md$/i, '') || item.name;
+                    const isBoardItem = item.kind === 'board';
+                    const title = isBoardItem
+                      ? item.name || 'Kanbanbräda'
+                      : item.name.replace(/\.md$/i, '') || item.name;
                     const parent = getParentDir(item.path);
                     return (
-                      <li key={item.path} className="tab-overview-item-row">
+                      <li key={`${item.kind ?? 'doc'}:${item.path}`} className="tab-overview-item-row">
                         <button
                           type="button"
                           role="menuitem"
                           className="dropdown-item tab-overview-item-main"
                           onClick={() => {
-                            onReopenClosedTab(item.path);
+                            onReopenClosedTab(item.path, item.kind ?? 'doc');
                             setOverviewOpen(false);
                           }}
                         >
                           <span className="tab-overview-item-text">
-                            <span className="tab-overview-item-title">{title}</span>
+                            <span className="tab-overview-item-title">
+                              {isBoardItem && (
+                                <Kanban size={12} weight="regular" aria-hidden="true" style={{ marginRight: 5 }} />
+                              )}
+                              <span>{title}</span>
+                            </span>
                             {parent && <span className="tab-overview-item-path">{parent}</span>}
                           </span>
                         </button>

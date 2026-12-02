@@ -2,6 +2,20 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import { constants as fsConstants } from 'node:fs';
 import path from 'node:path';
+import {
+  KANBAN_FILE_NAME,
+  type KanbanCardMetadata,
+  type KanbanCardMetadataPatch,
+  type KanbanColumn,
+  parseCardFrontmatter,
+  parseKanbanBoardFile,
+  patchCardFrontmatter,
+  resolveKanbanCardRef,
+  rewriteBoardOrderForRename,
+  rewriteCardReferencesForRename,
+  serializeNewKanbanBoardFile,
+  updateKanbanBoardFile,
+} from './kanban.js';
 
 export class HttpError extends Error {
   readonly statusCode: number;
@@ -28,6 +42,7 @@ export interface TreeEntry {
   type: 'dir' | 'file';
   mtime?: string;
   size?: number;
+  isKanban?: boolean;
 }
 
 export interface TreeResponse {
@@ -62,6 +77,7 @@ export interface FileResponse extends FileMeta {
 export interface IndexResponse {
   dirs: string[];
   files: string[];
+  kanbanDirs: string[];
   inboxDir: string;
   assetsDir: string;
 }
@@ -81,6 +97,50 @@ export interface FolderResponse {
 export interface MoveRenameResponse extends FileMeta {
   oldPath: string;
   name: string;
+  kanbanRefUpdates?: {
+    updatedRefs: number;
+    failedCards: Array<{ path: string; error: string }>;
+  };
+}
+
+export interface KanbanCardItem {
+  path: string;
+  name: string;
+  title: string;
+  etag: string;
+  mtime: string;
+  birthtime?: string;
+  size: number;
+  metadata: KanbanCardMetadata;
+  body: string;
+  content: string;
+  yamlError: string | null;
+  readOnly: boolean;
+  encodingWarning: boolean;
+  tooLargeError?: { size: number; maxBytes: number } | null;
+}
+
+export interface KanbanBoardResponse {
+  folderPath: string;
+  etag: string;
+  version: number;
+  columns: KanbanColumn[];
+  order: Record<string, string[]>;
+  boardError: string | null;
+  cards: KanbanCardItem[];
+}
+
+export interface KanbanConfigUpdateResponse {
+  etag: string;
+  columns: KanbanColumn[];
+  order: Record<string, string[]>;
+  updatedCards: string[];
+  failedCards: Array<{ path: string; error: string }>;
+}
+
+export interface KanbanCardDependentsResponse {
+  isKanbanCard: boolean;
+  dependentPaths: string[];
 }
 
 export interface TrashFileResponse {
@@ -449,9 +509,29 @@ export async function validateDataDir(dataDir: string): Promise<string> {
 
 export class FsService {
   readonly rootRealPath: string;
+  private readonly pathLocks = new Map<string, Promise<void>>();
 
   constructor(rootRealPath: string) {
     this.rootRealPath = rootRealPath;
+  }
+
+  private async withPathLock<T>(lockKey: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.pathLocks.get(lockKey) ?? Promise.resolve();
+    let release!: () => void;
+    const next = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const chained = prev.then(() => next);
+    this.pathLocks.set(lockKey, chained);
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (this.pathLocks.get(lockKey) === chained) {
+        this.pathLocks.delete(lockKey);
+      }
+    }
   }
 
   /**
@@ -632,10 +712,12 @@ export class FsService {
           const hasMd = await this.hasMarkdownFilesRecursive(entryRealPath);
           if (!hasMd) continue;
         }
+        const isKanban = !insideAssets && (await this.isKanbanDirReal(entryRealPath));
         entries.push({
           name: entry.name,
           path: relPath,
           type: 'dir',
+          ...(isKanban ? { isKanban: true } : {}),
         });
       } else if (
         entryStat.isFile() &&
@@ -978,6 +1060,7 @@ export class FsService {
   async listIndex(inboxDir = '', assetsDir = 'attachments'): Promise<IndexResponse> {
     const dirs: string[] = [];
     const files: string[] = [];
+    const kanbanDirs: string[] = [];
     const visitedRealDirs = new Set<string>([this.rootRealPath]);
     const normalizedAssetsDir = validateRelativeDirPath(assetsDir || 'attachments', 'ASSETS_DIR').join(
       '/',
@@ -1029,6 +1112,9 @@ export class FsService {
           if (!insideAssets || (await this.hasMarkdownFilesRecursive(entryRealPath))) {
             dirs.push(relPath);
           }
+          if (!insideAssets && (await this.isKanbanDirReal(entryRealPath))) {
+            kanbanDirs.push(relPath);
+          }
           await walk(entryRealPath, nextSegments);
         } else if (
           entryStat.isFile() &&
@@ -1042,6 +1128,7 @@ export class FsService {
     await walk(this.rootRealPath, []);
 
     let visibleDirs = dirs;
+    let visibleKanbanDirs = kanbanDirs;
     if (normalizedAssetsDir) {
       const hasMarkdownInAssets = files.some((f) => f.startsWith(`${normalizedAssetsDir}/`));
       if (!hasMarkdownInAssets) {
@@ -1049,14 +1136,24 @@ export class FsService {
           (d) => d !== normalizedAssetsDir && !d.startsWith(`${normalizedAssetsDir}/`),
         );
       }
+      visibleKanbanDirs = kanbanDirs.filter(
+        (d) => d !== normalizedAssetsDir && !d.startsWith(`${normalizedAssetsDir}/`),
+      );
     }
 
     const cmp = (a: string, b: string) =>
       a.localeCompare(b, 'sv', { numeric: true, sensitivity: 'base' });
     visibleDirs.sort(cmp);
+    visibleKanbanDirs.sort(cmp);
     files.sort(cmp);
 
-    return { dirs: visibleDirs, files, inboxDir, assetsDir: normalizedAssetsDir };
+    return {
+      dirs: visibleDirs,
+      files,
+      kanbanDirs: visibleKanbanDirs,
+      inboxDir,
+      assetsDir: normalizedAssetsDir,
+    };
   }
 
   async createFolder(
@@ -1201,21 +1298,45 @@ export class FsService {
       };
     }
 
-    const targetPath = path.join(path.dirname(sourceRealPath), newName);
+    const parentRealPath = path.dirname(sourceRealPath);
+    const isKanbanMdRename =
+      parentSegments.length > 0 &&
+      isMarkdownFile(oldName) &&
+      (await this.isKanbanDirReal(parentRealPath));
+    const directMdBeforeRename = isKanbanMdRename
+      ? (await this.listDirectMarkdownEntries(parentRealPath, parentSegments)).map(
+          (entry) => entry.name,
+        )
+      : [];
+
+    const targetPath = path.join(parentRealPath, newName);
     const isCaseOnlyRename = oldName.toLowerCase() === newName.toLowerCase();
 
-    if (!isCaseOnlyRename) {
-      try {
-        await fs.lstat(targetPath);
+    try {
+      const targetLstat = await fs.lstat(targetPath, { bigint: true });
+      if (!isCaseOnlyRename || targetLstat.ino !== sourceStat.ino) {
         throw new HttpError(409, 'already_exists', `Det finns redan en fil som heter "${newName}".`);
-      } catch (err) {
-        if (err instanceof HttpError) throw err;
-        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
       }
+    } catch (err) {
+      if (err instanceof HttpError) throw err;
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
     }
 
     await fs.rename(sourceRealPath, targetPath);
     const updatedStat = await fs.stat(targetPath, { bigint: true });
+
+    let kanbanRefUpdates:
+      | { updatedRefs: number; failedCards: Array<{ path: string; error: string }> }
+      | undefined;
+    if (isKanbanMdRename) {
+      kanbanRefUpdates = await this.updateKanbanReferencesAfterRename(
+        parentSegments,
+        parentRealPath,
+        oldName,
+        newName,
+        directMdBeforeRename,
+      );
+    }
 
     return {
       oldPath,
@@ -1225,6 +1346,7 @@ export class FsService {
       mtime: formatMtime(updatedStat),
       birthtime: formatBirthtime(updatedStat),
       size: Number(updatedStat.size),
+      ...(kanbanRefUpdates ? { kanbanRefUpdates } : {}),
     };
   }
 
@@ -1767,6 +1889,14 @@ export class FsService {
       throw new HttpError(400, 'not_a_directory', 'Angiven sökväg är inte en mapp.');
     }
 
+    if (await this.isKanbanDirReal(realPath)) {
+      throw new HttpError(
+        409,
+        'kanban_folder',
+        'Avaktivera kanbanbrädan innan mappen tas bort.',
+      );
+    }
+
     const entries = await fs.readdir(realPath);
     if (entries.length > 0) {
       throw new HttpError(409, 'folder_not_empty', 'Mappen är inte tom på disk');
@@ -2196,5 +2326,771 @@ export class FsService {
       mime: detected.mime,
       size: data.byteLength,
     };
+  }
+
+  private async isKanbanDirReal(dirRealPath: string): Promise<boolean> {
+    const markerAbs = path.join(dirRealPath, KANBAN_FILE_NAME);
+    try {
+      const lst = await fs.lstat(markerAbs);
+      return !lst.isSymbolicLink() && lst.isFile();
+    } catch {
+      return false;
+    }
+  }
+
+  private async resolveSafeKanbanMarker(dirRealPath: string): Promise<string> {
+    const markerAbs = path.join(dirRealPath, KANBAN_FILE_NAME);
+    let lst;
+    try {
+      lst = await fs.lstat(markerAbs);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT') {
+        throw new HttpError(404, 'board_not_found', 'Mappen är inte en kanbanbräda.');
+      }
+      if (code === 'EACCES' || code === 'EPERM') {
+        throw new HttpError(403, 'forbidden', 'Åtkomst nekad.');
+      }
+      throw err;
+    }
+    if (lst.isSymbolicLink()) {
+      throw new HttpError(403, 'forbidden_path', 'Kanbanmarkören får inte vara en symlänk.');
+    }
+    let realPath: string;
+    try {
+      realPath = await fs.realpath(markerAbs);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT') {
+        throw new HttpError(404, 'board_not_found', 'Mappen är inte en kanbanbräda.');
+      }
+      if (code === 'EACCES' || code === 'EPERM') {
+        throw new HttpError(403, 'forbidden', 'Åtkomst nekad.');
+      }
+      throw err;
+    }
+    if (!isWithinRoot(this.rootRealPath, realPath) || path.dirname(realPath) !== dirRealPath) {
+      throw new HttpError(403, 'forbidden_path', 'Kanbanfilen pekar utanför brädmappen.');
+    }
+    const stat = await fs.stat(realPath);
+    if (!stat.isFile()) {
+      throw new HttpError(400, 'not_a_file', 'Kanbanmarkören är inte en vanlig fil.');
+    }
+    return realPath;
+  }
+
+  private assertSafeResolvedBoardDir(dirRealPath: string, normalizedAssetsDir: string): string {
+    const realRelPath = path
+      .relative(this.rootRealPath, dirRealPath)
+      .split(path.sep)
+      .join('/');
+    if (!realRelPath || realRelPath.startsWith('..')) {
+      throw new HttpError(
+        403,
+        'forbidden_board_folder',
+        'Huvudmappen kan inte användas som kanbanbräda.',
+      );
+    }
+    if (realRelPath.split('/').some((seg) => seg.startsWith('.'))) {
+      throw new HttpError(
+        403,
+        'forbidden_board_folder',
+        'Dolda mappar kan inte användas som kanbanbräda.',
+      );
+    }
+    if (normalizedAssetsDir && isInsideAssetsDir(realRelPath, normalizedAssetsDir)) {
+      throw new HttpError(
+        403,
+        'forbidden_board_folder',
+        'Bildmappen kan inte användas som kanbanbräda.',
+      );
+    }
+    return realRelPath;
+  }
+
+  private validateBoardDirSegments(
+    rawPath: string | undefined,
+    assetsDir = 'attachments',
+  ): { segments: string[]; relPath: string; normalizedAssetsDir: string } {
+    const trimmed = (rawPath ?? '').trim();
+    if (!trimmed || trimmed === '/') {
+      throw new HttpError(
+        403,
+        'forbidden_board_folder',
+        'Huvudmappen kan inte användas som kanbanbräda.',
+      );
+    }
+    const segments = this.parseRelativePath(trimmed, false);
+    const relPath = segments.join('/');
+    const normalizedAssetsDir = validateRelativeDirPath(
+      assetsDir || 'attachments',
+      'ASSETS_DIR',
+    ).join('/');
+    if (normalizedAssetsDir && isInsideAssetsDir(relPath, normalizedAssetsDir)) {
+      throw new HttpError(
+        403,
+        'forbidden_board_folder',
+        'Bildmappen kan inte användas som kanbanbräda.',
+      );
+    }
+    return { segments, relPath, normalizedAssetsDir };
+  }
+
+  private async writeAtomicUtf8(realPath: string, content: string, mode?: number): Promise<void> {
+    const dir = path.dirname(realPath);
+    const tmpName = `.simp-md-tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+    const tmpPath = path.join(dir, tmpName);
+    try {
+      await fs.writeFile(
+        tmpPath,
+        content,
+        mode !== undefined ? { encoding: 'utf8', mode } : { encoding: 'utf8' },
+      );
+      await fs.rename(tmpPath, realPath);
+    } catch (err) {
+      await fs.unlink(tmpPath).catch(() => {});
+      throw err;
+    }
+  }
+
+  private async listDirectMarkdownEntries(
+    dirRealPath: string,
+    segments: string[],
+  ): Promise<Array<{ name: string; relPath: string; realPath: string }>> {
+    const entries = await fs.readdir(dirRealPath, { withFileTypes: true });
+    const items: Array<{ name: string; relPath: string; realPath: string }> = [];
+    for (const entry of entries) {
+      if (entry.name.startsWith('.') || !isMarkdownFile(entry.name)) continue;
+      const abs = path.join(dirRealPath, entry.name);
+      let real: string;
+      try {
+        real = await fs.realpath(abs);
+      } catch {
+        continue;
+      }
+      if (!isWithinRoot(this.rootRealPath, real)) continue;
+      if (path.dirname(real) !== dirRealPath || path.basename(real).startsWith('.')) continue;
+      try {
+        const st = await fs.stat(real);
+        if (st.isFile()) {
+          items.push({
+            name: entry.name,
+            relPath: [...segments, entry.name].join('/'),
+            realPath: real,
+          });
+        }
+      } catch {
+        continue;
+      }
+    }
+    return items;
+  }
+
+  private async readCardItem(
+    relPath: string,
+    fileName: string,
+    realPath: string,
+  ): Promise<KanbanCardItem> {
+    const stat = await fs.stat(realPath, { bigint: true });
+    const size = Number(stat.size);
+    const title = fileName.replace(/\.md$/i, '').normalize('NFC');
+    const etag = formatEtag(stat);
+    const mtime = formatMtime(stat);
+    const birthtime = formatBirthtime(stat);
+
+    if (size > MAX_TEXT_FILE_BYTES) {
+      return {
+        path: relPath,
+        name: fileName,
+        title,
+        etag,
+        mtime,
+        birthtime,
+        size,
+        metadata: {
+          status: null,
+          priority: null,
+          tags: [],
+          parent: null,
+          blocked_by: [],
+          archived: false,
+        },
+        body: '',
+        content: '',
+        yamlError: 'Filen överskrider storleksgränsen på 2 MiB.',
+        readOnly: true,
+        encodingWarning: false,
+        tooLargeError: { size, maxBytes: MAX_TEXT_FILE_BYTES },
+      };
+    }
+
+    const buf = await fs.readFile(realPath);
+    let content: string;
+    let encodingWarning = false;
+    try {
+      content = STRICT_UTF8_DECODER.decode(buf);
+    } catch {
+      content = LOSSY_UTF8_DECODER.decode(buf);
+      encodingWarning = true;
+    }
+
+    const parsed = parseCardFrontmatter(content);
+    return {
+      path: relPath,
+      name: fileName,
+      title,
+      etag,
+      mtime,
+      birthtime,
+      size,
+      metadata: parsed.metadata,
+      body: parsed.body,
+      content,
+      yamlError: parsed.yamlError,
+      readOnly: encodingWarning,
+      encodingWarning,
+      tooLargeError: null,
+    };
+  }
+
+  private async updateKanbanReferencesAfterRename(
+    parentSegments: string[],
+    parentRealPath: string,
+    oldCardName: string,
+    newCardName: string,
+    directMdBeforeRename: string[],
+  ): Promise<{ updatedRefs: number; failedCards: Array<{ path: string; error: string }> }> {
+    let updatedRefs = 0;
+    const failedCards: Array<{ path: string; error: string }> = [];
+
+    // 1. Update `.kanban.md` card order (serialized via path lock)
+    try {
+      const markerReal = await this.resolveSafeKanbanMarker(parentRealPath);
+      await this.withPathLock(markerReal, async () => {
+        const markerStat = await fs.stat(markerReal);
+        if (markerStat.size > MAX_TEXT_FILE_BYTES) {
+          throw new Error('.kanban.md överskrider 2 MiB.');
+        }
+        const markerBytes = await fs.readFile(markerReal);
+        let markerRaw: string;
+        try {
+          markerRaw = STRICT_UTF8_DECODER.decode(markerBytes);
+        } catch {
+          throw new Error('.kanban.md är inte giltig UTF-8.');
+        }
+        const nextBoardRaw = rewriteBoardOrderForRename(markerRaw, oldCardName, newCardName);
+        if (nextBoardRaw !== null) {
+          await this.writeAtomicUtf8(markerReal, nextBoardRaw, markerStat.mode & 0o777);
+        }
+      });
+    } catch (err) {
+      failedCards.push({
+        path: [...parentSegments, KANBAN_FILE_NAME].join('/'),
+        error: err instanceof Error ? err.message : 'Kunde inte uppdatera kortordningen.',
+      });
+    }
+
+    // 2. Update `parent` and `blocked_by` across sibling `.md` files in board folder
+    const cardEntries = await this.listDirectMarkdownEntries(parentRealPath, parentSegments).catch(
+      () => [],
+    );
+    for (const cardEntry of cardEntries) {
+      if (cardEntry.name === newCardName) continue;
+      try {
+        const updated = await this.withPathLock(cardEntry.realPath, async () => {
+          const st = await fs.stat(cardEntry.realPath, { bigint: true });
+          if (!st.isFile()) return false;
+          if (Number(st.size) > MAX_TEXT_FILE_BYTES) {
+            failedCards.push({
+              path: cardEntry.relPath,
+              error: 'Filen överskrider storleksgränsen på 2 MiB.',
+            });
+            return false;
+          }
+          const bytes = await fs.readFile(cardEntry.realPath);
+          let rawContent: string;
+          try {
+            rawContent = STRICT_UTF8_DECODER.decode(bytes);
+          } catch {
+            failedCards.push({
+              path: cardEntry.relPath,
+              error: 'Filen är inte giltig UTF-8.',
+            });
+            return false;
+          }
+          const rewritten = rewriteCardReferencesForRename(
+            rawContent,
+            oldCardName,
+            newCardName,
+            directMdBeforeRename,
+          );
+          if (!rewritten) return false;
+          await this.writeAtomicUtf8(
+            cardEntry.realPath,
+            rewritten.content,
+            Number(st.mode & 0o777n),
+          );
+          return true;
+        });
+        if (updated) {
+          updatedRefs += 1;
+        }
+      } catch (err) {
+        failedCards.push({
+          path: cardEntry.relPath,
+          error: err instanceof Error ? err.message : 'Kunde inte uppdatera referenser.',
+        });
+      }
+    }
+
+    return { updatedRefs, failedCards };
+  }
+
+  async getKanbanBoard(rawPath: string, assetsDir = 'attachments'): Promise<KanbanBoardResponse> {
+    const { segments, relPath, normalizedAssetsDir } = this.validateBoardDirSegments(
+      rawPath,
+      assetsDir,
+    );
+    const { realPath: dirRealPath } = await this.resolveExistingPath(segments);
+    this.assertSafeResolvedBoardDir(dirRealPath, normalizedAssetsDir);
+
+    const dirStat = await fs.stat(dirRealPath);
+    if (!dirStat.isDirectory()) {
+      throw new HttpError(400, 'not_a_directory', 'Angiven sökväg är inte en mapp.');
+    }
+
+    const markerRealPath = await this.resolveSafeKanbanMarker(dirRealPath);
+    const markerStat = await fs.stat(markerRealPath, { bigint: true });
+    if (Number(markerStat.size) > MAX_TEXT_FILE_BYTES) {
+      throw new HttpError(413, 'file_too_large', '.kanban.md är för stor.');
+    }
+    const markerBytes = await fs.readFile(markerRealPath);
+    let markerRaw = '';
+    let markerEncodingError: string | null = null;
+    try {
+      markerRaw = STRICT_UTF8_DECODER.decode(markerBytes);
+    } catch {
+      markerRaw = LOSSY_UTF8_DECODER.decode(markerBytes);
+      markerEncodingError = '.kanban.md är inte giltig UTF-8 och visas i läsläge.';
+    }
+    const parsedBoard = parseKanbanBoardFile(markerRaw);
+
+    const cardCandidates = await this.listDirectMarkdownEntries(dirRealPath, segments);
+
+    cardCandidates.sort((a, b) =>
+      a.name.localeCompare(b.name, 'sv', { numeric: true, sensitivity: 'base' }),
+    );
+
+    const cardResults = await Promise.all(
+      cardCandidates.map(async (c): Promise<KanbanCardItem | null> => {
+        try {
+          return await this.readCardItem(c.relPath, c.name, c.realPath);
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+            return null;
+          }
+          return {
+            path: c.relPath,
+            name: c.name,
+            title: c.name.replace(/\.md$/i, '').normalize('NFC'),
+            etag: '',
+            mtime: new Date().toISOString(),
+            birthtime: undefined,
+            size: 0,
+            metadata: {
+              status: null,
+              priority: null,
+              tags: [],
+              parent: null,
+              blocked_by: [],
+              archived: false,
+            },
+            body: '',
+            content: '',
+            yamlError: err instanceof Error ? err.message : 'Kunde inte läsa kortet.',
+            readOnly: true,
+            encodingWarning: false,
+            tooLargeError: null,
+          };
+        }
+      }),
+    );
+    const cards = cardResults.filter((card): card is KanbanCardItem => card !== null);
+
+    return {
+      folderPath: relPath,
+      etag: formatEtag(markerStat),
+      version: parsedBoard.version,
+      columns: parsedBoard.columns,
+      order: parsedBoard.order,
+      boardError: markerEncodingError ?? parsedBoard.boardError,
+      cards,
+    };
+  }
+
+  async createOrConvertKanbanBoard(
+    rawPath: string,
+    createFolder: boolean,
+    assetsDir = 'attachments',
+  ): Promise<KanbanBoardResponse> {
+    const { segments, relPath, normalizedAssetsDir } = this.validateBoardDirSegments(
+      rawPath,
+      assetsDir,
+    );
+
+    let dirRealPath: string;
+    let createdNewDir = false;
+    if (createFolder) {
+      const folderName = segments[segments.length - 1];
+      const parentSegments = segments.slice(0, -1);
+      const { realPath: parentRealPath } = await this.resolveExistingPath(parentSegments);
+      const parentStat = await fs.stat(parentRealPath);
+      if (!parentStat.isDirectory()) {
+        throw new HttpError(400, 'not_a_directory', 'Överordnad sökväg är inte en mapp.');
+      }
+      if (parentRealPath !== this.rootRealPath) {
+        this.assertSafeResolvedBoardDir(parentRealPath, normalizedAssetsDir);
+      }
+      const targetDirAbs = path.join(parentRealPath, folderName);
+      try {
+        await fs.lstat(targetDirAbs);
+        throw new HttpError(409, 'already_exists', `Mappen "${folderName}" finns redan.`);
+      } catch (err) {
+        if (err instanceof HttpError) throw err;
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+      }
+      try {
+        await fs.mkdir(targetDirAbs);
+        createdNewDir = true;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
+          throw new HttpError(409, 'already_exists', `Mappen "${folderName}" finns redan.`);
+        }
+        throw err;
+      }
+      dirRealPath = await fs.realpath(targetDirAbs);
+      if (!isWithinRoot(this.rootRealPath, dirRealPath)) {
+        await fs.rmdir(dirRealPath).catch(() => {});
+        throw new HttpError(403, 'forbidden_path', 'Mappen pekar utanför rotmappen.');
+      }
+      try {
+        this.assertSafeResolvedBoardDir(dirRealPath, normalizedAssetsDir);
+      } catch (err) {
+        await fs.rmdir(dirRealPath).catch(() => {});
+        throw err;
+      }
+    } else {
+      const resolved = await this.resolveExistingPath(segments);
+      dirRealPath = resolved.realPath;
+      this.assertSafeResolvedBoardDir(dirRealPath, normalizedAssetsDir);
+      const st = await fs.stat(dirRealPath);
+      if (!st.isDirectory()) {
+        throw new HttpError(400, 'not_a_directory', 'Angiven sökväg är inte en mapp.');
+      }
+    }
+
+    const markerAbs = path.join(dirRealPath, KANBAN_FILE_NAME);
+    const initialContent = serializeNewKanbanBoardFile();
+    let handle;
+    try {
+      handle = await fs.open(markerAbs, 'wx');
+      await handle.writeFile(initialContent, 'utf8');
+    } catch (err) {
+      if (createdNewDir) {
+        await fs.rmdir(dirRealPath).catch(() => {});
+      }
+      if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
+        throw new HttpError(409, 'already_kanban', 'Mappen är redan en kanbanbräda.');
+      }
+      throw err;
+    } finally {
+      await handle?.close();
+    }
+
+    return this.getKanbanBoard(relPath, assetsDir);
+  }
+
+  async deactivateKanbanBoard(
+    rawPath: string,
+    assetsDir = 'attachments',
+  ): Promise<{ deactivatedPath: string }> {
+    const { segments, relPath, normalizedAssetsDir } = this.validateBoardDirSegments(
+      rawPath,
+      assetsDir,
+    );
+    const { realPath: dirRealPath } = await this.resolveExistingPath(segments);
+    this.assertSafeResolvedBoardDir(dirRealPath, normalizedAssetsDir);
+    const markerReal = await this.resolveSafeKanbanMarker(dirRealPath);
+    await fs.unlink(markerReal);
+    return { deactivatedPath: relPath };
+  }
+
+  async updateKanbanConfig(params: {
+    path: string;
+    expectedEtag: string;
+    columns?: KanbanColumn[];
+    order?: Record<string, string[]>;
+    renameColumns?: Array<{ from: string; to: string }>;
+    assetsDir?: string;
+  }): Promise<KanbanConfigUpdateResponse> {
+    const assetsDir = params.assetsDir ?? 'attachments';
+    const { segments, normalizedAssetsDir } = this.validateBoardDirSegments(params.path, assetsDir);
+    const { realPath: dirRealPath } = await this.resolveExistingPath(segments);
+    this.assertSafeResolvedBoardDir(dirRealPath, normalizedAssetsDir);
+    const markerReal = await this.resolveSafeKanbanMarker(dirRealPath);
+
+    const markerWriteResult = await this.withPathLock(markerReal, async () => {
+      const markerStat = await fs.stat(markerReal, { bigint: true });
+      if (Number(markerStat.size) > MAX_TEXT_FILE_BYTES) {
+        throw new HttpError(413, 'file_too_large', '.kanban.md är för stor.');
+      }
+      const currentEtag = formatEtag(markerStat);
+
+      if (!params.expectedEtag || currentEtag !== params.expectedEtag) {
+        throw new HttpError(409, 'conflict', 'Brädkonfigurationen har ändrats på disk.', {
+          currentEtag,
+        });
+      }
+
+      const markerBytes = await fs.readFile(markerReal);
+      let markerRaw: string;
+      try {
+        markerRaw = STRICT_UTF8_DECODER.decode(markerBytes);
+      } catch {
+        throw new HttpError(409, 'invalid_board_config', '.kanban.md är inte giltig UTF-8.');
+      }
+      const parsed = parseKanbanBoardFile(markerRaw);
+      if (parsed.boardError) {
+        throw new HttpError(409, 'invalid_board_config', parsed.boardError);
+      }
+
+      const nextColumns = params.columns ?? parsed.columns;
+      const nextOrder = params.order ?? parsed.order;
+
+      let nextRaw: string;
+      try {
+        nextRaw = updateKanbanBoardFile(markerRaw, nextColumns, nextOrder, {
+          updateColumns: params.columns !== undefined,
+        });
+      } catch (err) {
+        throw new HttpError(
+          400,
+          'invalid_board_config',
+          err instanceof Error ? err.message : 'Ogiltig kolumnkonfiguration.',
+        );
+      }
+
+      await this.writeAtomicUtf8(markerReal, nextRaw, Number(markerStat.mode & 0o777n));
+      const newMarkerStat = await fs.stat(markerReal, { bigint: true });
+      return { nextRaw, newMarkerStat };
+    });
+
+    const { nextRaw, newMarkerStat } = markerWriteResult;
+    const updatedCards: string[] = [];
+    const failedCards: Array<{ path: string; error: string }> = [];
+
+    const renames = (params.renameColumns ?? []).filter(
+      (r) => r.from.trim() && r.to.trim() && r.from.trim() !== r.to.trim(),
+    );
+    if (renames.length > 0) {
+      const renameMap = new Map<string, string>();
+      for (const r of renames) {
+        renameMap.set(r.from.trim().toLocaleLowerCase('sv'), r.to.trim());
+      }
+
+      const cardEntries = await this.listDirectMarkdownEntries(dirRealPath, segments);
+      for (const card of cardEntries) {
+        try {
+          const wasUpdated = await this.withPathLock(card.realPath, async () => {
+            const st = await fs.stat(card.realPath, { bigint: true });
+            if (Number(st.size) > MAX_TEXT_FILE_BYTES) {
+              failedCards.push({ path: card.relPath, error: 'Filen överskrider 2 MiB.' });
+              return false;
+            }
+            const bytes = await fs.readFile(card.realPath);
+            let rawCard: string;
+            try {
+              rawCard = STRICT_UTF8_DECODER.decode(bytes);
+            } catch {
+              failedCards.push({ path: card.relPath, error: 'Filen är inte giltig UTF-8.' });
+              return false;
+            }
+            const parsedCard = parseCardFrontmatter(rawCard);
+            if (parsedCard.yamlError) {
+              failedCards.push({ path: card.relPath, error: parsedCard.yamlError });
+              return false;
+            }
+            const status = parsedCard.metadata.status;
+            if (!status) return false;
+            const mappedTo = renameMap.get(status.toLocaleLowerCase('sv'));
+            if (!mappedTo || mappedTo === status) return false;
+
+            const patched = patchCardFrontmatter(rawCard, { status: mappedTo });
+            await this.writeAtomicUtf8(card.realPath, patched.content, Number(st.mode & 0o777n));
+            return true;
+          });
+          if (wasUpdated) {
+            updatedCards.push(card.relPath);
+          }
+        } catch (err) {
+          failedCards.push({
+            path: card.relPath,
+            error: err instanceof Error ? err.message : 'Kunde inte uppdatera status.',
+          });
+        }
+      }
+    }
+
+    const reparsed = parseKanbanBoardFile(nextRaw);
+    return {
+      etag: formatEtag(newMarkerStat),
+      columns: reparsed.columns,
+      order: reparsed.order,
+      updatedCards,
+      failedCards,
+    };
+  }
+
+  async updateKanbanCardMetadata(params: {
+    path: string;
+    expectedEtag: string;
+    patch: KanbanCardMetadataPatch;
+    assetsDir?: string;
+  }): Promise<KanbanCardItem> {
+    const segments = this.parseRelativePath(params.path, false);
+    if (segments.length < 2) {
+      throw new HttpError(400, 'invalid_card_path', 'Kanbankort måste ligga i en brädmapp.');
+    }
+    const fileName = segments[segments.length - 1];
+    if (!isMarkdownFile(fileName)) {
+      throw new HttpError(
+        400,
+        'unsupported_file_type',
+        'Endast Markdown-filer stöds som kanbankort.',
+      );
+    }
+    const assetsDir = params.assetsDir ?? 'attachments';
+    const normalizedAssetsDir = validateRelativeDirPath(
+      assetsDir || 'attachments',
+      'ASSETS_DIR',
+    ).join('/');
+    const relPath = segments.join('/');
+    if (normalizedAssetsDir && isInsideAssetsDir(relPath, normalizedAssetsDir)) {
+      throw new HttpError(403, 'forbidden_board_folder', 'Bildmappen stöds inte.');
+    }
+
+    const parentSegments = segments.slice(0, -1);
+    const { realPath: parentRealPath } = await this.resolveExistingPath(parentSegments);
+    this.assertSafeResolvedBoardDir(parentRealPath, normalizedAssetsDir);
+    await this.resolveSafeKanbanMarker(parentRealPath);
+
+    const { realPath } = await this.resolveExistingPath(segments);
+    if (path.dirname(realPath) !== parentRealPath || path.basename(realPath).startsWith('.')) {
+      throw new HttpError(403, 'forbidden_path', 'Kortet ligger inte i den angivna brädmappen.');
+    }
+
+    return this.withPathLock(realPath, async () => {
+      const existingStat = await fs.stat(realPath, { bigint: true });
+      if (!existingStat.isFile()) {
+        throw new HttpError(400, 'not_a_file', 'Angiven sökväg är inte en fil.');
+      }
+      if (Number(existingStat.size) > MAX_TEXT_FILE_BYTES) {
+        throw new HttpError(413, 'file_too_large', 'Kortet är större än 2 MiB.');
+      }
+
+      const bytes = await fs.readFile(realPath);
+      let rawContent: string;
+      try {
+        rawContent = STRICT_UTF8_DECODER.decode(bytes);
+      } catch {
+        throw new HttpError(
+          403,
+          'invalid_utf8_readonly',
+          'Filen på disk är inte kodad i UTF-8 och är låst i läsläge.',
+        );
+      }
+
+      const currentEtag = formatEtag(existingStat);
+      if (!params.expectedEtag || params.expectedEtag !== currentEtag) {
+        const currentCard = await this.readCardItem(relPath, fileName, realPath);
+        throw new HttpError(409, 'conflict', 'Kortet har ändrats på disk.', {
+          currentEtag,
+          currentCard,
+        });
+      }
+
+      let patched;
+      try {
+        patched = patchCardFrontmatter(rawContent, params.patch);
+      } catch (err) {
+        throw new HttpError(
+          422,
+          'invalid_yaml',
+          err instanceof Error ? err.message : 'Ogiltig YAML frontmatter.',
+        );
+      }
+
+      await this.writeAtomicUtf8(realPath, patched.content, Number(existingStat.mode & 0o777n));
+      return this.readCardItem(relPath, fileName, realPath);
+    });
+  }
+
+  async getKanbanCardDependents(
+    rawPath: string,
+    assetsDir = 'attachments',
+  ): Promise<KanbanCardDependentsResponse> {
+    const segments = this.parseRelativePath(rawPath, false);
+    if (segments.length < 2) {
+      return { isKanbanCard: false, dependentPaths: [] };
+    }
+    const fileName = segments[segments.length - 1];
+    if (!isMarkdownFile(fileName)) {
+      return { isKanbanCard: false, dependentPaths: [] };
+    }
+
+    const normalizedAssetsDir = validateRelativeDirPath(
+      assetsDir || 'attachments',
+      'ASSETS_DIR',
+    ).join('/');
+    const parentSegments = segments.slice(0, -1);
+    const { realPath: parentRealPath } = await this.resolveExistingPath(parentSegments);
+    try {
+      this.assertSafeResolvedBoardDir(parentRealPath, normalizedAssetsDir);
+    } catch {
+      return { isKanbanCard: false, dependentPaths: [] };
+    }
+    if (!(await this.isKanbanDirReal(parentRealPath))) {
+      return { isKanbanCard: false, dependentPaths: [] };
+    }
+
+    const cardEntries = await this.listDirectMarkdownEntries(parentRealPath, parentSegments);
+    const mdNames = cardEntries.map((entry) => entry.name);
+    const dependentPaths: string[] = [];
+
+    for (const card of cardEntries) {
+      if (card.name === fileName) continue;
+      try {
+        const st = await fs.stat(card.realPath);
+        if (!st.isFile() || st.size > MAX_TEXT_FILE_BYTES) continue;
+        const bytes = await fs.readFile(card.realPath);
+        const content = LOSSY_UTF8_DECODER.decode(bytes);
+        const parsed = parseCardFrontmatter(content);
+        if (parsed.yamlError) continue;
+
+        const parentMatches =
+          parsed.metadata.parent !== null &&
+          resolveKanbanCardRef(parsed.metadata.parent, mdNames).resolvedName === fileName;
+        const blockedMatches = parsed.metadata.blocked_by.some(
+          (ref) => resolveKanbanCardRef(ref, mdNames).resolvedName === fileName,
+        );
+        if (parentMatches || blockedMatches) {
+          dependentPaths.push(card.relPath);
+        }
+      } catch {
+        continue;
+      }
+    }
+
+    return { isKanbanCard: true, dependentPaths };
   }
 }

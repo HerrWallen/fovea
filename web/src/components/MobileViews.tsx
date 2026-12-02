@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { CloudSlash, Folder, Plus } from '@phosphor-icons/react';
 import { isMarkdownFileName } from '../lib/file-types';
 import { getBaseName, getParentDir, matchesSearch } from '../lib/storage';
@@ -86,6 +86,7 @@ export function MobileStartScreen({
 interface MobileFileBrowserProps {
   dirs: string[];
   files: string[];
+  initialDir?: string;
   loading: boolean;
   error: string | null;
   onBackToStart: () => void;
@@ -96,14 +97,19 @@ interface MobileFileBrowserProps {
 export function MobileFileBrowser({
   dirs,
   files,
+  initialDir = '',
   loading,
   error,
   onBackToStart,
   onOpenFile,
   onOpenCreate,
 }: MobileFileBrowserProps) {
-  const [currentDir, setCurrentDir] = useState('');
+  const [currentDir, setCurrentDir] = useState(initialDir);
   const [searchQuery, setSearchQuery] = useState('');
+
+  useEffect(() => {
+    setCurrentDir(initialDir);
+  }, [initialDir]);
 
   const breadcrumbs = currentDir ? currentDir.split('/') : [];
 

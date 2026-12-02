@@ -13,6 +13,14 @@ import {
   getDesktopAiModels,
   startDesktopAiChat,
 } from './lib/desktop';
+import type {
+  KanbanBoardResponse,
+  KanbanCardDependentsResponse,
+  KanbanCardItem,
+  KanbanCardMetadataPatch,
+  KanbanColumn,
+  KanbanConfigUpdateResponse,
+} from './lib/kanban';
 
 export interface TreeEntry {
   name: string;
@@ -20,6 +28,7 @@ export interface TreeEntry {
   type: 'dir' | 'file';
   mtime?: string;
   size?: number;
+  isKanban?: boolean;
 }
 
 export interface TreeResponse {
@@ -45,6 +54,7 @@ export interface FileResponse extends FileMeta {
 export interface IndexResponse {
   dirs: string[];
   files: string[];
+  kanbanDirs: string[];
   inboxDir: string;
   assetsDir: string;
 }
@@ -57,6 +67,10 @@ export interface FolderResponse {
 export interface MoveRenameResponse extends FileMeta {
   oldPath: string;
   name: string;
+  kanbanRefUpdates?: {
+    updatedRefs: number;
+    failedCards: Array<{ path: string; error: string }>;
+  };
 }
 
 export interface TrashFileResponse {
@@ -105,6 +119,7 @@ export class ApiError extends Error {
   readonly currentEtag?: string;
   readonly size?: number;
   readonly maxBytes?: number;
+  readonly details?: Record<string, unknown>;
 
   constructor(
     status: number,
@@ -113,6 +128,7 @@ export class ApiError extends Error {
     currentEtag?: string,
     size?: number,
     maxBytes?: number,
+    details?: Record<string, unknown>,
   ) {
     super(message);
     this.name = 'ApiError';
@@ -121,6 +137,7 @@ export class ApiError extends Error {
     this.currentEtag = currentEtag;
     this.size = size;
     this.maxBytes = maxBytes;
+    this.details = details;
   }
 }
 
@@ -158,6 +175,7 @@ function parseJsonResponse<T>(status: number, text: string, defaultCode = 'reque
       typeof data.currentEtag === 'string' ? data.currentEtag : undefined,
       typeof data.size === 'number' ? data.size : undefined,
       typeof data.maxBytes === 'number' ? data.maxBytes : undefined,
+      data,
     );
   }
 
@@ -304,6 +322,57 @@ export function createExcalidraw(
       content: content !== undefined ? content : undefined,
     }),
   });
+}
+
+export function getKanbanBoard(folderPath: string): Promise<KanbanBoardResponse> {
+  return requestJson<KanbanBoardResponse>(`/api/board?path=${encodeURIComponent(folderPath)}`);
+}
+
+export function createOrConvertKanbanBoard(
+  folderPath: string,
+  createFolder = false,
+): Promise<KanbanBoardResponse> {
+  return requestJson<KanbanBoardResponse>('/api/board', {
+    method: 'POST',
+    body: JSON.stringify({ path: folderPath, createFolder }),
+  });
+}
+
+export function deactivateKanbanBoard(folderPath: string): Promise<{ deactivatedPath: string }> {
+  return requestJson<{ deactivatedPath: string }>('/api/board/deactivate', {
+    method: 'POST',
+    body: JSON.stringify({ path: folderPath }),
+  });
+}
+
+export function updateKanbanConfig(params: {
+  path: string;
+  expectedEtag: string;
+  columns?: KanbanColumn[];
+  order?: Record<string, string[]>;
+  renameColumns?: Array<{ from: string; to: string }>;
+}): Promise<KanbanConfigUpdateResponse> {
+  return requestJson<KanbanConfigUpdateResponse>('/api/board/config', {
+    method: 'PUT',
+    body: JSON.stringify(params),
+  });
+}
+
+export function updateKanbanCardMetadata(params: {
+  path: string;
+  expectedEtag: string;
+  patch: KanbanCardMetadataPatch;
+}): Promise<KanbanCardItem> {
+  return requestJson<KanbanCardItem>('/api/board/card-metadata', {
+    method: 'PUT',
+    body: JSON.stringify(params),
+  });
+}
+
+export function getKanbanCardDependents(cardPath: string): Promise<KanbanCardDependentsResponse> {
+  return requestJson<KanbanCardDependentsResponse>(
+    `/api/board/card-dependents?path=${encodeURIComponent(cardPath)}`,
+  );
 }
 
 export function readFile(filePath: string): Promise<FileResponse> {

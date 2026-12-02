@@ -255,7 +255,7 @@ export function saveExpandedDirs(dirs: Set<string>): void {
   }
 }
 
-// --- URL helpers (/?file=...) ---
+// --- URL helpers (/?file=... & /?board=...) ---
 
 export function getFileFromUrl(): string | null {
   const params = new URLSearchParams(window.location.search);
@@ -263,12 +263,33 @@ export function getFileFromUrl(): string | null {
   return file && file.trim() ? file : null;
 }
 
+export function getBoardFromUrl(): string | null {
+  const params = new URLSearchParams(window.location.search);
+  const board = params.get('board');
+  return board && board.trim() ? board : null;
+}
+
 export function buildFileUrl(filePath: string): string {
   return `/?file=${encodeURIComponent(filePath)}`;
 }
 
+export function buildBoardUrl(boardPath: string): string {
+  return `/?board=${encodeURIComponent(boardPath)}`;
+}
+
 export function updateFileUrl(filePath: string | null, replace = false): void {
   const nextUrl = filePath ? buildFileUrl(filePath) : '/';
+  const currentUrl = window.location.pathname + window.location.search;
+  if (currentUrl === nextUrl) return;
+  if (replace) {
+    window.history.replaceState(null, '', nextUrl);
+  } else {
+    window.history.pushState(null, '', nextUrl);
+  }
+}
+
+export function updateBoardUrl(boardPath: string | null, replace = false): void {
+  const nextUrl = boardPath ? buildBoardUrl(boardPath) : '/';
   const currentUrl = window.location.pathname + window.location.search;
   if (currentUrl === nextUrl) return;
   if (replace) {

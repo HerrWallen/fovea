@@ -9,11 +9,14 @@ import {
   createFile,
   createFolder,
   createInboxFile,
+  createOrConvertKanbanBoard,
+  deactivateKanbanBoard,
   deleteEmptyFolder,
   getAiConfig,
   getAuthMe,
   getFileMeta,
   getIndex,
+  getKanbanCardDependents,
   logout,
   moveFile,
   readFile,
@@ -43,6 +46,7 @@ import { FileCard } from './components/FileCard';
 import { FolderPickerModal } from './components/FolderPickerModal';
 import { ImageLightbox } from './components/ImageLightbox';
 import { ImageViewer } from './components/ImageViewer';
+import { KanbanBoardView } from './components/KanbanBoardView';
 import { LoginForm } from './components/LoginForm';
 import {
   MarkdownEditor,
@@ -98,12 +102,14 @@ import { resolveRelativeMarkdownLink } from './lib/markdown-link';
 import { DEFAULT_PALETTE_ID, normalizePaletteId } from './lib/palettes';
 import { useFocusMode } from './lib/useFocusMode';
 import {
+  applyBoardDeactivated,
   applyFileRenamedOrMoved,
   applyFileTrashed,
   clearPersistedTabs,
   closeTab,
   createEmptyTabsState,
   filterPersistedSnapshot,
+  findTabByBoardPath,
   findTabByPath,
   generateTabId,
   getActiveTab,
@@ -114,6 +120,7 @@ import {
   isTabDirty,
   loadPersistedTabs,
   NewTabDocInput,
+  openBoardInTab,
   openDraftTab,
   openFileInActiveTab,
   openFileInNewTab,
@@ -165,6 +172,7 @@ import {
   clearLastOpenFile,
   clearZoomedDir,
   getBaseName,
+  getBoardFromUrl,
   getFileFromUrl,
   getParentDir,
   LineWidthMode,
@@ -189,6 +197,7 @@ import {
   saveThemeMode,
   saveZoomedDir,
   ThemeMode,
+  updateBoardUrl,
   updateFileUrl,
   validateZoomedDir,
 } from './lib/storage';
@@ -393,13 +402,34 @@ export function App() {
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(loadSidebarOpen);
   const [tabletDrawerOpen, setTabletDrawerOpen] = useState(false);
   const [mobileScreen, setMobileScreen] = useState<'start' | 'browser' | 'editor'>(() =>
-    getFileFromUrl() ? 'editor' : 'start',
+    getFileFromUrl() ? 'editor' : getBoardFromUrl() ? 'browser' : 'start',
+  );
+  const [mobileBrowserInitialDir, setMobileBrowserInitialDir] = useState<string>(() =>
+    !IS_DESKTOP_APP && getBoardFromUrl() ? getBoardFromUrl()! : '',
   );
 
   // Recursive vault index & tree state
   const [dirs, setDirs] = useState<string[]>([]);
   const [files, setFiles] = useState<string[]>([]);
+  const [kanbanDirs, setKanbanDirs] = useState<string[]>([]);
+  const kanbanDirsRef = useRef<string[]>([]);
+  const kanbanDirSet = useMemo(() => new Set(kanbanDirs), [kanbanDirs]);
+  const [assetsDir, setAssetsDir] = useState<string>('');
   const [inboxDir, setInboxDir] = useState<string>('');
+  const [activeBoardPath, setActiveBoardPath] = useState<string | null>(() =>
+    !IS_DESKTOP_APP ? getBoardFromUrl() : null,
+  );
+  const [browserOnline, setBrowserOnline] = useState<boolean>(() =>
+    typeof navigator === 'undefined' ? true : navigator.onLine !== false,
+  );
+  const [boardRefreshNonce, setBoardRefreshNonce] = useState(0);
+  const [deactivateBoardTarget, setDeactivateBoardTarget] = useState<string | null>(null);
+  const [dependentsConfirm, setDependentsConfirm] = useState<{
+    action: 'trash' | 'move';
+    filePath: string;
+    targetDir?: string;
+    dependentPaths: string[];
+  } | null>(null);
   const [indexLoading, setIndexLoading] = useState(true);
   const [indexError, setIndexError] = useState<string | null>(null);
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(loadExpandedDirs);
@@ -417,6 +447,21 @@ export function App() {
   const [compareSession, setCompareSession] = useState<CompareSession | null>(null);
   const [compareLoading, setCompareLoading] = useState(false);
   const [missingOnDisk, setMissingOnDisk] = useState(false);
+
+  const dirtyTabPaths = useMemo(() => {
+    const set = new Set<string>();
+    if (IS_DESKTOP_APP) {
+      for (const tab of tabsState.tabs) {
+        if (tab.kind !== 'board' && !tab.isDraft && tab.path && isTabDirty(tab)) {
+          set.add(tab.path);
+        }
+      }
+    }
+    if (doc && !doc.isDraft && doc.path && doc.content !== doc.savedContent) {
+      set.add(doc.path);
+    }
+    return set;
+  }, [tabsState.tabs, doc]);
 
   // Save As state (for 404 deleted/moved file recovery)
   const [showSaveAs, setShowSaveAs] = useState(false);
@@ -684,7 +729,9 @@ export function App() {
       bigSearchState ||
       excalidrawModal ||
       sketchPickerContext ||
-      tabExcalidrawState.conflict,
+      tabExcalidrawState.conflict ||
+      deactivateBoardTarget ||
+      dependentsConfirm,
   );
   const openCreateModal = useCallback(
     (opts?: { mode?: CreateItemMode; contextDir?: string | null }) => {
@@ -1103,6 +1150,9 @@ export function App() {
     if (IS_DESKTOP_APP && !hasMainFolderRef.current) {
       setDirs([]);
       setFiles([]);
+      kanbanDirsRef.current = [];
+      setKanbanDirs([]);
+      setAssetsDir('');
       setIndexError(null);
       setIndexLoading(false);
       return null;
@@ -1124,6 +1174,14 @@ export function App() {
           ? prev
           : data.files,
       );
+      const nextKanbanDirs = data.kanbanDirs ?? [];
+      kanbanDirsRef.current = nextKanbanDirs;
+      setKanbanDirs((prev) =>
+        prev.length === nextKanbanDirs.length && prev.every((v, i) => v === nextKanbanDirs[i])
+          ? prev
+          : nextKanbanDirs,
+      );
+      setAssetsDir(data.assetsDir ?? '');
       setInboxDir(data.inboxDir ?? '');
       setZoomedDir((prev) => {
         const validated = validateZoomedDir(prev, data.dirs);
@@ -1451,6 +1509,7 @@ export function App() {
       setMenuOpen(false);
 
       if (!tab) {
+        setActiveBoardPath(null);
         setDoc(null);
         setConflictActive(false);
         setMissingOnDisk(false);
@@ -1460,6 +1519,19 @@ export function App() {
         updateFileUrl(null, true);
         return;
       }
+
+      if (tab.kind === 'board') {
+        autosaveRef.current?.pause();
+        setDoc(null);
+        setConflictActive(false);
+        setMissingOnDisk(false);
+        setEditorError(null);
+        setPendingJump(null);
+        setActiveBoardPath(tab.path);
+        return;
+      }
+
+      setActiveBoardPath(null);
 
       const computedCategory = tab.isDraft
         ? 'markdown'
@@ -1574,6 +1646,7 @@ export function App() {
       }
       const tab = tabsStateRef.current.tabs.find((t) => t.id === tabId);
       if (!tab) return 'ok';
+      if (tab.kind === 'board') return 'ok';
 
       if (tab.isDraft) {
         if (tab.content.length === 0) return 'ok';
@@ -1776,7 +1849,7 @@ export function App() {
       commitTabsState((prev) => switchTab(prev, targetTabId));
       hydrateEditorFromTab(targetTab, { target: options.target });
 
-      if (targetTab.isDraft || !targetTab.path) return;
+      if (targetTab.kind === 'board' || targetTab.isDraft || !targetTab.path) return;
 
       // Immediately verify target tab against disk on switch
       if (targetTab.hasConflict) {
@@ -1874,6 +1947,49 @@ export function App() {
       }
     },
     [snapshotActiveTabView, saveTabRecord, commitTabsState, hydrateEditorFromTab, showToast],
+  );
+
+  const openKanbanBoard = useCallback(
+    async (dirPath: string) => {
+      if (viewportRef.current !== 'desktop') return;
+      if (IS_DESKTOP_APP) {
+        if (!hasMainFolderRef.current) return;
+        const existing = findTabByBoardPath(tabsStateRef.current, dirPath);
+        if (existing) {
+          await switchToDesktopTab(existing.id);
+          return;
+        }
+        const activeId = tabsStateRef.current.activeTabId;
+        if (activeId) {
+          snapshotActiveTabView();
+          await saveTabRecord(activeId);
+        }
+        const nextId = generateTabId();
+        let openedTabId = nextId;
+        commitTabsState((prev) => {
+          const res = openBoardInTab(prev, dirPath, getBaseName(dirPath), nextId);
+          openedTabId = res.tabId;
+          return res.state;
+        });
+        const openedTab = tabsStateRef.current.tabs.find((t) => t.id === openedTabId) ?? null;
+        hydrateEditorFromTab(openedTab);
+        return;
+      }
+
+      const savedOk = await ensureCurrentSaved();
+      if (!savedOk) return;
+      autosaveRef.current?.pause();
+      setDoc(null);
+      setCompareSession(null);
+      setConflictActive(false);
+      setMissingOnDisk(false);
+      setShowSaveAs(false);
+      setEditorError(null);
+      setMenuOpen(false);
+      setActiveBoardPath(dirPath);
+      updateBoardUrl(dirPath, false);
+    },
+    [switchToDesktopTab, snapshotActiveTabView, saveTabRecord, commitTabsState, hydrateEditorFromTab, ensureCurrentSaved],
   );
 
   const openFile = useCallback(
@@ -2004,6 +2120,7 @@ export function App() {
           ...nextDoc,
           docVersion: (prev?.docVersion ?? 0) + 1,
         }));
+        setActiveBoardPath(null);
         setPendingJump(
           target
             ? { line: target.line, query: target.query, key: Date.now() + Math.random() }
@@ -2317,10 +2434,17 @@ export function App() {
   );
 
   const handleReopenClosedTab = useCallback(
-    async (filePath?: string) => {
+    async (filePath?: string, kind?: 'doc' | 'board') => {
       if (!IS_DESKTOP_APP || !hasMainFolderRef.current) return;
-      const targetPath = filePath ?? tabsStateRef.current.recentlyClosed[0]?.path;
+      const fallbackItem = tabsStateRef.current.recentlyClosed[0];
+      const targetPath = filePath ?? fallbackItem?.path;
+      const targetKind = kind ?? fallbackItem?.kind ?? 'doc';
       if (!targetPath) return;
+
+      if (targetKind === 'board') {
+        await openKanbanBoard(targetPath);
+        return;
+      }
 
       const existing = findTabByPath(tabsStateRef.current, targetPath);
       if (existing) {
@@ -2354,7 +2478,15 @@ export function App() {
         showToast(err instanceof Error ? err.message : 'Kunde inte återöppna fliken.');
       }
     },
-    [snapshotActiveTabView, saveTabRecord, switchToDesktopTab, commitTabsState, hydrateEditorFromTab, showToast],
+    [
+      openKanbanBoard,
+      snapshotActiveTabView,
+      saveTabRecord,
+      switchToDesktopTab,
+      commitTabsState,
+      hydrateEditorFromTab,
+      showToast,
+    ],
   );
 
   const handleDesktopAppCloseRequested = useCallback(async () => {
@@ -2524,32 +2656,72 @@ export function App() {
         const folder = mainFolderRef.current;
         const persisted = folder ? loadPersistedTabs(folder) : null;
         const existingSet = new Set(existingFiles ?? []);
+        const existingBoardsSet = new Set(kanbanDirsRef.current);
         const filtered = persisted
-          ? filterPersistedSnapshot(persisted, existingSet)
-          : { openPaths: [], activePath: null, recentlyClosed: [] };
+          ? filterPersistedSnapshot(persisted, existingSet, existingBoardsSet)
+          : { openPaths: [], activePath: null, openEntries: [], activeEntry: null, recentlyClosed: [] };
 
-        if (filtered.openPaths.length > 0) {
-          const settled = await Promise.allSettled(
-            filtered.openPaths.map((p) => loadDocumentForTab(p)),
+        const entriesToRestore =
+          filtered.openEntries && filtered.openEntries.length > 0
+            ? filtered.openEntries
+            : filtered.openPaths.map((p) => ({ kind: 'doc' as const, path: p }));
+
+        if (entriesToRestore.length > 0) {
+          const settledDocs = await Promise.allSettled(
+            entriesToRestore
+              .filter((e) => e.kind === 'doc')
+              .map(async (e) => ({ path: e.path, docInput: await loadDocumentForTab(e.path) })),
           );
           if (cancelled) return;
-          const restoredTabs: TabDocState[] = [];
-          for (const item of settled) {
+          const docMap = new Map<string, NewTabDocInput>();
+          for (const item of settledDocs) {
             if (item.status === 'fulfilled') {
-              const docInput = item.value;
+              docMap.set(item.value.path, item.value.docInput);
+            }
+          }
+
+          const restoredTabs: TabDocState[] = [];
+          for (const entry of entriesToRestore) {
+            if (entry.kind === 'board') {
               restoredTabs.push({
                 id: generateTabId(),
-                ...docInput,
+                kind: 'board',
+                path: entry.path,
+                name: getBaseName(entry.path),
+                etag: '',
+                savedContent: '',
+                content: '',
                 isDraft: false,
                 hasConflict: false,
                 missingOnDisk: false,
                 saveError: null,
               });
+            } else {
+              const docInput = docMap.get(entry.path);
+              if (docInput) {
+                restoredTabs.push({
+                  id: generateTabId(),
+                  kind: 'doc',
+                  ...docInput,
+                  isDraft: false,
+                  hasConflict: false,
+                  missingOnDisk: false,
+                  saveError: null,
+                });
+              }
             }
           }
+
           if (restoredTabs.length > 0) {
+            const activeTarget = filtered.activeEntry;
             const activeTab =
-              restoredTabs.find((t) => t.path === filtered.activePath) ?? restoredTabs[0];
+              (activeTarget &&
+                restoredTabs.find(
+                  (t) =>
+                    (t.kind ?? 'doc') === activeTarget.kind && t.path === activeTarget.path,
+                )) ??
+              restoredTabs.find((t) => t.path === filtered.activePath) ??
+              restoredTabs[0];
             commitTabsState(() => ({
               tabs: restoredTabs,
               activeTabId: activeTab.id,
@@ -2579,6 +2751,23 @@ export function App() {
       }
 
       const urlFile = getFileFromUrl();
+      const urlBoard = getBoardFromUrl();
+      if (urlBoard && !urlFile) {
+        if (viewportRef.current === 'mobile') {
+          setMobileBrowserInitialDir(urlBoard);
+          setMobileScreen('browser');
+        } else if (viewportRef.current === 'tablet') {
+          setActiveBoardPath(null);
+          expandDir(urlBoard);
+          setTabletDrawerOpen(true);
+        } else if (kanbanDirsRef.current.includes(urlBoard)) {
+          setActiveBoardPath(urlBoard);
+        } else {
+          showToast('Kanbanbrädan hittades inte eller är avaktiverad.');
+          updateBoardUrl(null, true);
+        }
+        return;
+      }
       const fileToRestore = urlFile ?? loadLastOpenFile();
       if (fileToRestore && !cancelled) {
         await openFile(fileToRestore, { updateHistory: !urlFile });
@@ -2650,17 +2839,45 @@ export function App() {
     if (IS_DESKTOP_APP) return;
     if (authState !== 'authenticated') return;
     const onPopState = () => {
-      const urlFile = getFileFromUrl();
-      if (urlFile) {
-        void openFile(urlFile, { updateHistory: false });
-      } else {
+      void (async () => {
+        const urlFile = getFileFromUrl();
+        const urlBoard = getBoardFromUrl();
+        if (urlFile) {
+          const res = await openFile(urlFile, { updateHistory: false });
+          if (res.ok) {
+            setActiveBoardPath(null);
+          }
+          return;
+        }
+        const savedOk = await ensureCurrentSaved();
+        if (!savedOk) return;
+        autosaveRef.current?.pause();
         setDoc(null);
-        setMobileScreen('start');
-      }
+        setCompareSession(null);
+        setConflictActive(false);
+        setMissingOnDisk(false);
+        setShowSaveAs(false);
+        if (urlBoard) {
+          if (viewportRef.current === 'mobile') {
+            setActiveBoardPath(null);
+            setMobileBrowserInitialDir(urlBoard);
+            setMobileScreen('browser');
+          } else if (viewportRef.current === 'tablet') {
+            setActiveBoardPath(null);
+            expandDir(urlBoard);
+            setTabletDrawerOpen(true);
+          } else {
+            setActiveBoardPath(urlBoard);
+          }
+        } else {
+          setActiveBoardPath(null);
+          setMobileScreen('start');
+        }
+      })();
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, [authState, openFile]);
+  }, [authState, openFile, ensureCurrentSaved, expandDir]);
 
   // Refresh index when tab regains focus (and gently every 5s in desktop app while visible)
   useEffect(() => {
@@ -3397,9 +3614,13 @@ export function App() {
     if (authState !== 'authenticated') return;
 
     const onOnline = () => {
+      setBrowserOnline(true);
       retryStepRef.current = 0;
       void refreshIndex();
       void flushSaveQueueRunner();
+    };
+    const onOffline = () => {
+      setBrowserOnline(false);
     };
 
     const onFocusOrVisible = () => {
@@ -3409,11 +3630,13 @@ export function App() {
     };
 
     window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
     window.addEventListener('focus', onFocusOrVisible);
     document.addEventListener('visibilitychange', onFocusOrVisible);
 
     return () => {
       window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
       window.removeEventListener('focus', onFocusOrVisible);
       document.removeEventListener('visibilitychange', onFocusOrVisible);
     };
@@ -4503,6 +4726,19 @@ export function App() {
     [refreshIndex, expandDir],
   );
 
+  const handleCreateKanbanBoard = useCallback(
+    async (dir: string, name: string) => {
+      const trimmed = name.trim();
+      const targetBoardPath = dir ? `${dir}/${trimmed}` : trimmed;
+      const created = await createOrConvertKanbanBoard(targetBoardPath, true);
+      await refreshIndex();
+      if (dir) expandDir(dir);
+      await openKanbanBoard(created.folderPath);
+      return created.folderPath;
+    },
+    [refreshIndex, expandDir, openKanbanBoard],
+  );
+
   const handleCreateItemSubmit = useCallback(
     async (mode: CreateItemMode, targetDir: string, name: string) => {
       if (modalSubmitLockRef.current) return;
@@ -4512,6 +4748,8 @@ export function App() {
       try {
         if (mode === 'file') {
           await handleCreateFile(targetDir, name);
+        } else if (mode === 'kanban') {
+          await handleCreateKanbanBoard(targetDir, name);
         } else {
           await handleCreateFolder(targetDir, name);
         }
@@ -4528,7 +4766,7 @@ export function App() {
         setModalBusy(false);
       }
     },
-    [handleCreateFile, handleCreateFolder],
+    [handleCreateFile, handleCreateKanbanBoard, handleCreateFolder],
   );
 
   const handleCreateSubfolder = useCallback(
@@ -4599,6 +4837,13 @@ export function App() {
       setShowRenameModal(false);
       setRenameTargetPath(null);
       showToast(`Omdöpt till ${res.name}`);
+      if (res.kanbanRefUpdates && res.kanbanRefUpdates.failedCards.length > 0) {
+        showToast(
+          `Obs: ${res.kanbanRefUpdates.failedCards.length} refererande kanbankort kunde inte uppdateras automatiskt.`,
+          { durationMs: 6000 },
+        );
+      }
+      setBoardRefreshNonce((n) => n + 1);
       void refreshIndex();
     } catch (err) {
       if (!IS_DESKTOP_APP && err instanceof ApiError && err.status === 401) {
@@ -4613,12 +4858,8 @@ export function App() {
     }
   };
 
-  const handleMoveSelect = async (targetDir: string) => {
+  const performMoveFile = async (targetPath: string, targetDir: string) => {
     if (modalSubmitLockRef.current) return;
-    const targetPath =
-      moveTargetPath ?? (docRef.current && !docRef.current.isDraft ? docRef.current.path : null);
-    if (!targetPath) return;
-
     modalSubmitLockRef.current = true;
     setModalBusy(true);
     setModalError(null);
@@ -4672,6 +4913,7 @@ export function App() {
           ? getBaseName(mainFolderRef.current.replace(/[/\\]+$/, ''))
           : 'Huvudmapp';
       showToast(targetDir ? `Flyttad till ${targetDir}` : `Flyttad till ${rootToastLabel}`);
+      setBoardRefreshNonce((n) => n + 1);
       void refreshIndex();
     } catch (err) {
       if (!IS_DESKTOP_APP && err instanceof ApiError && err.status === 401) {
@@ -4685,6 +4927,34 @@ export function App() {
       modalSubmitLockRef.current = false;
       setModalBusy(false);
     }
+  };
+
+  const handleMoveSelect = async (targetDir: string) => {
+    if (modalSubmitLockRef.current) return;
+    const targetPath =
+      moveTargetPath ?? (docRef.current && !docRef.current.isDraft ? docRef.current.path : null);
+    if (!targetPath) return;
+
+    const currentParent = getParentDir(targetPath);
+    if (currentParent !== targetDir && kanbanDirSet.has(currentParent)) {
+      try {
+        const deps = await getKanbanCardDependents(targetPath);
+        if (deps.dependentPaths.length > 0) {
+          setShowMoveModal(false);
+          setDependentsConfirm({
+            action: 'move',
+            filePath: targetPath,
+            targetDir,
+            dependentPaths: deps.dependentPaths,
+          });
+          return;
+        }
+      } catch {
+        // Proceed if dependent lookup fails
+      }
+    }
+
+    await performMoveFile(targetPath, targetDir);
   };
 
   const openSaveAs = () => {
@@ -5028,8 +5298,23 @@ export function App() {
   );
 
   const handleTrashFile = useCallback(
-    async (filePath: string) => {
+    async (filePath: string, skipDependentsCheck = false) => {
       if (viewport !== 'desktop') return;
+      if (!skipDependentsCheck && kanbanDirSet.has(getParentDir(filePath))) {
+        try {
+          const deps = await getKanbanCardDependents(filePath);
+          if (deps.dependentPaths.length > 0) {
+            setDependentsConfirm({
+              action: 'trash',
+              filePath,
+              dependentPaths: deps.dependentPaths,
+            });
+            return;
+          }
+        } catch {
+          // Proceed if dependent lookup fails
+        }
+      }
       const current = docRef.current;
       const isActive = Boolean(current && !current.isDraft && current.path === filePath);
       const openDesktopTab = IS_DESKTOP_APP
@@ -5168,6 +5453,7 @@ export function App() {
       switchToDesktopTab,
       commitTabsState,
       hydrateEditorFromTab,
+      kanbanDirSet,
     ],
   );
 
@@ -5245,6 +5531,66 @@ export function App() {
     [viewport, refreshIndex, showToast, handleUnauthorized],
   );
 
+  const handleConvertToKanban = useCallback(
+    async (dirPath: string) => {
+      if (viewport !== 'desktop') return;
+      try {
+        await createOrConvertKanbanBoard(dirPath, false);
+        await refreshIndex();
+        await openKanbanBoard(dirPath);
+        showToast(`Kanbanbräda aktiverad: ${getBaseName(dirPath)}`);
+      } catch (err) {
+        if (!IS_DESKTOP_APP && err instanceof ApiError && err.status === 401) {
+          handleUnauthorized();
+          return;
+        }
+        showToast(
+          err instanceof Error ? err.message : 'Kunde inte göra mappen till kanbanbräda.',
+        );
+      }
+    },
+    [viewport, refreshIndex, openKanbanBoard, showToast, handleUnauthorized],
+  );
+
+  const handleConfirmDeactivateKanban = useCallback(async () => {
+    const dirPath = deactivateBoardTarget;
+    if (!dirPath) return;
+    setDeactivateBoardTarget(null);
+    try {
+      await deactivateKanbanBoard(dirPath);
+      if (IS_DESKTOP_APP) {
+        const activeTab = getActiveTab(tabsStateRef.current);
+        const wasActiveBoard = activeTab?.kind === 'board' && activeTab.path === dirPath;
+        commitTabsState((prev) => applyBoardDeactivated(prev, dirPath));
+        if (wasActiveBoard) {
+          const nextActive = getActiveTab(tabsStateRef.current);
+          hydrateEditorFromTab(nextActive);
+        }
+      } else if (activeBoardPath === dirPath) {
+        setActiveBoardPath(null);
+        updateBoardUrl(null, true);
+      }
+      await refreshIndex();
+      showToast(`Kanbanbräda avaktiverad: ${getBaseName(dirPath)}`);
+    } catch (err) {
+      if (!IS_DESKTOP_APP && err instanceof ApiError && err.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+      showToast(
+        err instanceof Error ? err.message : 'Kunde inte avaktivera kanbanbrädan.',
+      );
+    }
+  }, [
+    deactivateBoardTarget,
+    commitTabsState,
+    hydrateEditorFromTab,
+    activeBoardPath,
+    refreshIndex,
+    showToast,
+    handleUnauthorized,
+  ]);
+
   if (authState === 'checking') {
     return (
       <div className="login-page">
@@ -5284,7 +5630,10 @@ export function App() {
       tree={tree}
       dirs={dirs}
       files={files}
+      kanbanDirs={kanbanDirSet}
+      assetsDir={assetsDir}
       activeFilePath={doc && !doc.isDraft ? doc.path : null}
+      activeBoardPath={activeBoardPath}
       expandedDirs={expandedDirs}
       zoomedDir={viewport === 'desktop' ? zoomedDir : null}
       enableContextMenu={viewport === 'desktop' && finePointer && hasMainFolder}
@@ -5340,6 +5689,17 @@ export function App() {
       onTrashFile={viewport === 'desktop' && hasMainFolder ? (p) => void handleTrashFile(p) : undefined}
       onDeleteEmptyFolder={
         viewport === 'desktop' && hasMainFolder ? (d) => void handleDeleteEmptyFolder(d) : undefined
+      }
+      onOpenKanbanBoard={
+        viewport === 'desktop' && hasMainFolder ? (d) => void openKanbanBoard(d) : undefined
+      }
+      onConvertToKanban={
+        viewport === 'desktop' && hasMainFolder ? (d) => void handleConvertToKanban(d) : undefined
+      }
+      onDeactivateKanban={
+        viewport === 'desktop' && hasMainFolder
+          ? (d) => setDeactivateBoardTarget(d)
+          : undefined
       }
     />
   );
@@ -5397,6 +5757,7 @@ export function App() {
       dirs={dirs}
       rootLabel={rootFolderLabel}
       autoFocusName={finePointer}
+      enableKanban={viewport === 'desktop' && (!IS_DESKTOP_APP || hasMainFolder)}
       busy={modalBusy}
       error={modalError}
       onSubmit={(mode, targetDir, name) => void handleCreateItemSubmit(mode, targetDir, name)}
@@ -5443,6 +5804,7 @@ export function App() {
         <MobileFileBrowser
           dirs={dirs}
           files={files}
+          initialDir={mobileBrowserInitialDir}
           loading={indexLoading}
           error={indexError}
           onBackToStart={() => setMobileScreen('start')}
@@ -6136,6 +6498,80 @@ export function App() {
                     </div>
                   )}
                 </>
+              ) : viewport === 'desktop' && activeBoardPath ? (
+                <KanbanBoardView
+                  folderPath={activeBoardPath}
+                  isOnline={IS_DESKTOP_APP || browserOnline}
+                  dirtyTabPaths={dirtyTabPaths}
+                  externalRefreshNonce={boardRefreshNonce}
+                  onOpenFileInEditor={(filePath) =>
+                    void openFile(filePath, {
+                      mode: IS_DESKTOP_APP ? 'new-tab' : 'active',
+                      updateHistory: true,
+                    })
+                  }
+                  onOpenConflictCompare={async (filePath, mineContentOverride) => {
+                    const res = await openFile(filePath, {
+                      mode: IS_DESKTOP_APP ? 'new-tab' : 'active',
+                      updateHistory: true,
+                    });
+                    if (!res.ok || mineContentOverride === undefined) return;
+                    const loadedDoc = docRef.current;
+                    if (!loadedDoc || loadedDoc.path !== filePath) return;
+                    const mineNormalized = extractTextFormatMeta(mineContentOverride).normalized;
+                    if (mineNormalized !== loadedDoc.content) {
+                      const diskContent = loadedDoc.content;
+                      const diskEtag = loadedDoc.etag;
+                      const diskMtime = loadedDoc.mtime;
+                      const diskBirthtime = loadedDoc.birthtime;
+                      setDoc((prev) =>
+                        prev && prev.path === filePath
+                          ? { ...prev, content: mineNormalized, docVersion: prev.docVersion + 1 }
+                          : prev,
+                      );
+                      if (IS_DESKTOP_APP) {
+                        const matchingTab = findTabByPath(tabsStateRef.current, filePath);
+                        if (matchingTab) {
+                          commitTabsState((prev) =>
+                            updateTab(prev, matchingTab.id, (t) => ({
+                              ...t,
+                              content: mineNormalized,
+                              hasConflict: true,
+                            })),
+                          );
+                        }
+                      }
+                      setConflictActive(true);
+                      autosaveRef.current?.pause();
+                      setCompareSession({
+                        filePath,
+                        diskContent,
+                        diskEtag,
+                        diskMtime,
+                        diskBirthtime,
+                        diskChangedAgain: false,
+                        busy: false,
+                        error: null,
+                      });
+                    }
+                  }}
+                  onCardRenamed={(oldPath, newPath, newName) => {
+                    if (IS_DESKTOP_APP) {
+                      commitTabsState((prev) =>
+                        applyFileRenamedOrMoved(prev, oldPath, { path: newPath, name: newName }),
+                      );
+                    }
+                    setDoc((prev) =>
+                      prev && prev.path === oldPath
+                        ? { ...prev, path: newPath, name: newName }
+                        : prev,
+                    );
+                    replaceScopedRecentFile(oldPath, newPath);
+                  }}
+                  onTrashCardFile={(cardPath) => handleTrashFile(cardPath, true)}
+                  onBoardIndexRefresh={() => void refreshIndex()}
+                  onDeactivateBoard={(dirPath) => setDeactivateBoardTarget(dirPath)}
+                />
               ) : IS_DESKTOP_APP && !hasMainFolder ? (
                 <div className="editor-placeholder desktop-empty-folder">
                   <strong>
@@ -6745,6 +7181,107 @@ export function App() {
             })();
           }}
         />
+      )}
+
+      {deactivateBoardTarget && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Avaktivera kanbanbräda"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setDeactivateBoardTarget(null);
+          }}
+        >
+          <div className="modal-card kanban-confirm-modal">
+            <div className="modal-header">
+              <h2 className="modal-title">Avaktivera kanbanbräda?</h2>
+            </div>
+            <div className="modal-body">
+              <p>
+                Kolumninställningar och kortordning för <strong>{getBaseName(deactivateBoardTarget)}</strong> tas bort (<code>.kanban.md</code> raderas).
+              </p>
+              <p style={{ marginTop: 8 }}>
+                Alla Markdown-filer och deras frontmatter lämnas helt orörda.
+              </p>
+            </div>
+            <div className="modal-footer">
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setDeactivateBoardTarget(null)}
+              >
+                Avbryt
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger"
+                onClick={() => void handleConfirmDeactivateKanban()}
+              >
+                Avaktivera
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {dependentsConfirm && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Bekräfta åtgärd på refererat kort"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setDependentsConfirm(null);
+          }}
+        >
+          <div className="modal-card kanban-confirm-modal">
+            <div className="modal-header">
+              <h2 className="modal-title">
+                {dependentsConfirm.action === 'trash'
+                  ? 'Flytta refererat kort till papperskorg?'
+                  : 'Flytta refererat kort?'}
+              </h2>
+            </div>
+            <div className="modal-body">
+              <p>
+                <strong>{dependentsConfirm.dependentPaths.length}</strong>{' '}
+                {dependentsConfirm.dependentPaths.length === 1
+                  ? 'annat kort på kanbanbrädan refererar till'
+                  : 'andra kort på kanbanbrädan refererar till'}{' '}
+                <strong>{getBaseName(dependentsConfirm.filePath)}</strong>.
+              </p>
+              <p style={{ marginTop: 8 }}>
+                Referenserna lämnas kvar som varningar så att allt återställs automatiskt om
+                kortet återställs.
+              </p>
+            </div>
+            <div className="modal-footer">
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setDependentsConfirm(null)}
+              >
+                Avbryt
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger"
+                onClick={() => {
+                  const current = dependentsConfirm;
+                  setDependentsConfirm(null);
+                  if (current.action === 'trash') {
+                    void handleTrashFile(current.filePath, true);
+                  } else {
+                    void performMoveFile(current.filePath, current.targetDir ?? '');
+                  }
+                }}
+              >
+                Fortsätt ändå
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {showReloginModal && (
