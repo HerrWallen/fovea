@@ -4,11 +4,12 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 use tauri::async_runtime::JoinHandle;
 use tauri::ipc::Channel;
 
+use crate::chatgpt_oauth::{ChatGptOAuth, StoredChatGpt, CHATGPT_SIGN_IN};
 use crate::fs_service::ApiError;
 
 pub const MAX_AI_DOCUMENT_CHARS: usize = 120_000;
@@ -17,6 +18,7 @@ const MODELS_CACHE_TTL: Duration = Duration::from_secs(300);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AiProviderId {
+    Chatgpt,
     Gemini,
     Openai,
     Openrouter,
@@ -24,7 +26,8 @@ pub enum AiProviderId {
 }
 
 impl AiProviderId {
-    pub const ALL: [AiProviderId; 4] = [
+    pub const ALL: [AiProviderId; 5] = [
+        AiProviderId::Chatgpt,
         AiProviderId::Gemini,
         AiProviderId::Openai,
         AiProviderId::Openrouter,
@@ -33,6 +36,7 @@ impl AiProviderId {
 
     pub fn as_str(self) -> &'static str {
         match self {
+            AiProviderId::Chatgpt => "chatgpt",
             AiProviderId::Gemini => "gemini",
             AiProviderId::Openai => "openai",
             AiProviderId::Openrouter => "openrouter",
@@ -42,6 +46,7 @@ impl AiProviderId {
 
     pub fn label(self) -> &'static str {
         match self {
+            AiProviderId::Chatgpt => "ChatGPT",
             AiProviderId::Gemini => "Gemini",
             AiProviderId::Openai => "OpenAI",
             AiProviderId::Openrouter => "OpenRouter",
@@ -51,6 +56,7 @@ impl AiProviderId {
 
     pub fn default_base_url(self) -> &'static str {
         match self {
+            AiProviderId::Chatgpt => "",
             AiProviderId::Gemini => "https://generativelanguage.googleapis.com/v1beta/openai",
             AiProviderId::Openai => "https://api.openai.com/v1",
             AiProviderId::Openrouter => "https://openrouter.ai/api/v1",
@@ -59,11 +65,12 @@ impl AiProviderId {
     }
 
     pub fn requires_api_key(self) -> bool {
-        !matches!(self, AiProviderId::Ollama)
+        !matches!(self, AiProviderId::Ollama | AiProviderId::Chatgpt)
     }
 
     pub fn default_model(self) -> &'static str {
         match self {
+            AiProviderId::Chatgpt => "gpt-5.2",
             AiProviderId::Gemini => "gemini-2.5-flash",
             AiProviderId::Openai => "gpt-4o-mini",
             AiProviderId::Openrouter => "google/gemini-2.5-flash",
@@ -73,26 +80,21 @@ impl AiProviderId {
 
     pub fn fallback_models(self) -> Vec<String> {
         match self {
+            AiProviderId::Chatgpt => vec!["gpt-5.2".into(), "gpt-5.1".into(), "gpt-4o".into()],
             AiProviderId::Gemini => vec![
                 "gemini-2.5-flash".into(),
                 "gemini-2.5-pro".into(),
                 "gemini-2.0-flash".into(),
             ],
-            AiProviderId::Openai => vec![
-                "gpt-4o-mini".into(),
-                "gpt-4o".into(),
-                "gpt-4.1-mini".into(),
-            ],
+            AiProviderId::Openai => {
+                vec!["gpt-4o-mini".into(), "gpt-4o".into(), "gpt-4.1-mini".into()]
+            }
             AiProviderId::Openrouter => vec![
                 "google/gemini-2.5-flash".into(),
                 "openai/gpt-4o-mini".into(),
                 "anthropic/claude-sonnet-4".into(),
             ],
-            AiProviderId::Ollama => vec![
-                "llama3.2".into(),
-                "qwen2.5".into(),
-                "mistral".into(),
-            ],
+            AiProviderId::Ollama => vec!["llama3.2".into(), "qwen2.5".into(), "mistral".into()],
         }
     }
 }
@@ -125,9 +127,11 @@ fn default_true() -> bool {
     true
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct StoredAiSettings {
+    #[serde(default)]
+    pub(crate) chatgpt: StoredChatGpt,
     #[serde(default)]
     pub gemini: StoredAiProviderConfig,
     #[serde(default)]
@@ -139,22 +143,24 @@ pub struct StoredAiSettings {
 }
 
 impl StoredAiSettings {
-    pub fn get(&self, id: AiProviderId) -> &StoredAiProviderConfig {
-        match id {
+    pub fn get(&self, id: AiProviderId) -> Option<&StoredAiProviderConfig> {
+        Some(match id {
+            AiProviderId::Chatgpt => return None,
             AiProviderId::Gemini => &self.gemini,
             AiProviderId::Openai => &self.openai,
             AiProviderId::Openrouter => &self.openrouter,
             AiProviderId::Ollama => &self.ollama,
-        }
+        })
     }
 
-    pub fn get_mut(&mut self, id: AiProviderId) -> &mut StoredAiProviderConfig {
-        match id {
+    pub fn get_mut(&mut self, id: AiProviderId) -> Option<&mut StoredAiProviderConfig> {
+        Some(match id {
+            AiProviderId::Chatgpt => return None,
             AiProviderId::Gemini => &mut self.gemini,
             AiProviderId::Openai => &mut self.openai,
             AiProviderId::Openrouter => &mut self.openrouter,
             AiProviderId::Ollama => &mut self.ollama,
-        }
+        })
     }
 }
 
@@ -170,6 +176,8 @@ pub struct AiProviderConfigSummary {
     pub custom_model: Option<String>,
     pub default_model: String,
     pub fallback_models: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_label: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -202,6 +210,8 @@ pub struct AiProviderModelsGroup {
     pub provider_id: AiProviderId,
     pub label: &'static str,
     pub models: Vec<String>,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    pub display_names: HashMap<String, String>,
     pub source: &'static str,
 }
 
@@ -227,50 +237,72 @@ pub struct StartAiChatInput {
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum AiStreamEvent {
-    Delta { delta: String },
+    Delta {
+        delta: String,
+    },
     Done {
         #[serde(rename = "finishReason")]
         finish_reason: Option<String>,
     },
-    Error { message: String },
+    Error {
+        message: String,
+    },
 }
 
 #[derive(Debug, Clone)]
 struct CachedModelsEntry {
-    models: Vec<String>,
-    source: &'static str,
+    group: AiProviderModelsGroup,
     fetched_at: Instant,
 }
 
+#[derive(Default)]
+struct ModelsCache {
+    generation: u64,
+    entries: HashMap<AiProviderId, CachedModelsEntry>,
+}
+
+struct ActiveChat {
+    handle: JoinHandle<()>,
+    instance: Arc<()>,
+}
+
 pub struct AiRuntimeState {
+    pub(crate) config_dir: PathBuf,
+    pub(crate) settings: RwLock<StoredAiSettings>,
+    pub(crate) chatgpt: ChatGptOAuth,
     http_client: reqwest::Client,
-    models_cache: Mutex<HashMap<AiProviderId, CachedModelsEntry>>,
-    active_chats: Mutex<HashMap<String, JoinHandle<()>>>,
+    models_cache: Mutex<ModelsCache>,
+    active_chats: Mutex<HashMap<String, ActiveChat>>,
 }
 
 impl AiRuntimeState {
-    pub fn new() -> Self {
+    pub fn new(config_dir: PathBuf) -> Self {
+        let settings = load_stored_ai_settings(&config_dir);
         let http_client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(15))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         Self {
+            config_dir,
+            settings: RwLock::new(settings),
+            chatgpt: ChatGptOAuth::default(),
             http_client,
-            models_cache: Mutex::new(HashMap::new()),
+            models_cache: Mutex::default(),
             active_chats: Mutex::new(HashMap::new()),
         }
     }
 
     pub fn invalidate_models_cache(&self) {
         if let Ok(mut guard) = self.models_cache.lock() {
-            guard.clear();
+            guard.generation += 1;
+            guard.entries.clear();
         }
     }
 
     pub fn cancel_chat(&self, request_id: &str) {
         if let Ok(mut guard) = self.active_chats.lock() {
-            if let Some(handle) = guard.remove(request_id) {
-                handle.abort();
+            if let Some(chat) = guard.remove(request_id) {
+                chat.handle.abort();
             }
         }
     }
@@ -314,11 +346,33 @@ fn backup_corrupt_ai_settings(config_dir: &Path, path: &Path) -> Result<(), ApiE
     if fs::rename(path, &candidate).is_ok() {
         return Ok(());
     }
-    fs::copy(path, &candidate).map_err(|e| {
-        ApiError::internal(format!(
-            "Kunde inte säkerhetskopiera trasig ai-settings.json: {e}"
-        ))
-    })?;
+    fs::read(path)
+        .and_then(|bytes| write_private_ai_file(&candidate, &bytes))
+        .map_err(|_| ApiError::internal("Kunde inte säkerhetskopiera trasiga AI-inställningar."))
+}
+
+fn write_private_ai_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    let mut write = || {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+        file.write_all(bytes)
+    };
+    if let Err(error) = write() {
+        let _ = fs::remove_file(path);
+        return Err(error);
+    }
     Ok(())
 }
 
@@ -345,9 +399,8 @@ pub fn save_stored_ai_settings(
     config_dir: &Path,
     settings: &StoredAiSettings,
 ) -> Result<(), ApiError> {
-    fs::create_dir_all(config_dir).map_err(|e| {
-        ApiError::internal(format!("Kunde inte skapa konfigurationsmapp: {e}"))
-    })?;
+    fs::create_dir_all(config_dir)
+        .map_err(|e| ApiError::internal(format!("Kunde inte skapa konfigurationsmapp: {e}")))?;
 
     let path = ai_settings_file_path(config_dir);
     if path.exists() {
@@ -370,36 +423,14 @@ pub fn save_stored_ai_settings(
     );
     let tmp_path = config_dir.join(tmp_name);
 
-    #[cfg(unix)]
-    {
-        use std::io::Write;
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp_path)
-            .map_err(|e| ApiError::internal(format!("Kunde inte skapa nyckelfil: {e}")))?;
-        file.write_all(json.as_bytes())
-            .map_err(|e| ApiError::internal(format!("Kunde inte skriva nyckelfil: {e}")))?;
-        let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
-    }
-    #[cfg(not(unix))]
-    {
-        fs::write(&tmp_path, json.as_bytes())
-            .map_err(|e| ApiError::internal(format!("Kunde inte skriva nyckelfil: {e}")))?;
-    }
+    write_private_ai_file(&tmp_path, json.as_bytes())
+        .map_err(|e| ApiError::internal(format!("Kunde inte skriva AI-inställningar: {e}")))?;
 
     if let Err(e) = fs::rename(&tmp_path, &path) {
         let _ = fs::remove_file(&tmp_path);
         return Err(ApiError::internal(format!(
             "Kunde inte uppdatera AI-inställningsfilen: {e}"
         )));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
     }
     Ok(())
 }
@@ -437,41 +468,38 @@ fn effective_base_url(id: AiProviderId, cfg: &StoredAiProviderConfig) -> String 
 }
 
 pub fn build_ai_config_response(settings: &StoredAiSettings) -> AiConfigResponse {
-    let providers: Vec<AiProviderConfigSummary> = AiProviderId::ALL
-        .iter()
-        .map(|&id| {
+    let providers: Vec<_> = AiProviderId::ALL
+        .into_iter()
+        .map(|id| {
             let cfg = settings.get(id);
-            let custom_model = cfg
-                .custom_model
-                .as_deref()
+            let custom_model = cfg.map_or(settings.chatgpt.custom_model.as_ref(), |cfg| {
+                cfg.custom_model.as_ref()
+            });
+            let custom_model = custom_model
+                .map(String::as_str)
                 .map(str::trim)
-                .filter(|m| !m.is_empty())
-                .map(str::to_string);
-            let mut fallback = id.fallback_models();
-            if let Some(ref cm) = custom_model {
-                fallback.retain(|m| m != cm);
-                fallback.insert(0, cm.clone());
-            }
-            let has_api_key = cfg
-                .api_key
-                .as_deref()
-                .map(|k| !k.trim().is_empty())
-                .unwrap_or(false);
-            let base_url = if id.requires_api_key() {
-                effective_base_url(id, cfg)
-            } else {
-                cfg.base_url.clone().unwrap_or_default()
-            };
+                .filter(|m| !m.is_empty());
             AiProviderConfigSummary {
                 id,
                 label: id.label(),
-                configured: is_provider_configured(id, cfg),
+                configured: cfg.map_or(settings.chatgpt.connected(), |cfg| {
+                    is_provider_configured(id, cfg)
+                }),
                 requires_api_key: id.requires_api_key(),
-                has_api_key,
-                base_url,
-                custom_model: custom_model.clone(),
-                default_model: custom_model.unwrap_or_else(|| id.default_model().to_string()),
-                fallback_models: fallback,
+                has_api_key: cfg
+                    .and_then(|cfg| cfg.api_key.as_deref())
+                    .is_some_and(|key| !key.trim().is_empty()),
+                base_url: cfg.map_or_else(String::new, |cfg| effective_base_url(id, cfg)),
+                custom_model: custom_model.map(str::to_string),
+                default_model: custom_model
+                    .unwrap_or_else(|| id.default_model())
+                    .to_string(),
+                fallback_models: prioritize_custom_model(id.fallback_models(), custom_model),
+                account_label: if id == AiProviderId::Chatgpt {
+                    settings.chatgpt.account_label()
+                } else {
+                    None
+                },
             }
         })
         .collect();
@@ -488,7 +516,13 @@ pub fn apply_ai_settings_update(
 ) -> Result<StoredAiSettings, ApiError> {
     let mut next = current.clone();
     for item in input.providers {
-        let entry = next.get_mut(item.id);
+        let custom_model = item.custom_model.as_deref().map(str::trim);
+        let Some(entry) = next.get_mut(item.id) else {
+            if let Some(model) = custom_model {
+                next.chatgpt.custom_model = (!model.is_empty()).then(|| model.to_owned());
+            }
+            continue;
+        };
         if let Some(enabled) = item.enabled {
             entry.enabled = enabled;
         }
@@ -512,68 +546,91 @@ pub fn apply_ai_settings_update(
                 }
             }
         }
-        if let Some(raw_model) = item.custom_model {
-            let trimmed = raw_model.trim();
-            entry.custom_model = if trimmed.is_empty() {
-                None
-            } else {
-                Some(trimmed.to_string())
-            };
+        if let Some(model) = custom_model {
+            entry.custom_model = (!model.is_empty()).then(|| model.to_owned());
         }
     }
     Ok(next)
 }
 
 pub async fn fetch_ai_models(
-    ai_state: &AiRuntimeState,
-    settings: &StoredAiSettings,
+    ai_state: &Arc<AiRuntimeState>,
     refresh: bool,
-) -> AiModelsResponse {
+) -> Result<AiModelsResponse, String> {
+    let (settings, cache_generation) = {
+        let settings = ai_state
+            .settings
+            .read()
+            .map_err(|_| "Kunde inte läsa AI-inställningar.")?;
+        let cache = ai_state
+            .models_cache
+            .lock()
+            .map_err(|_| "Kunde inte läsa modellistan.")?;
+        (settings.clone(), cache.generation)
+    };
     let mut groups = Vec::new();
     for id in AiProviderId::ALL {
         let cfg = settings.get(id);
-        if !is_provider_configured(id, cfg) {
+        if !cfg.map_or(settings.chatgpt.connected(), |cfg| {
+            is_provider_configured(id, cfg)
+        }) {
             continue;
         }
-        let cached = if !refresh {
-            ai_state.models_cache.lock().ok().and_then(|map| {
-                map.get(&id).and_then(|entry| {
-                    if entry.fetched_at.elapsed() < MODELS_CACHE_TTL {
-                        Some((entry.models.clone(), entry.source))
-                    } else {
-                        None
-                    }
-                })
-            })
+        let cached = ai_state.models_cache.lock().ok().and_then(|cache| {
+            if refresh || cache.generation != cache_generation {
+                return None;
+            }
+            cache
+                .entries
+                .get(&id)
+                .filter(|entry| entry.fetched_at.elapsed() < MODELS_CACHE_TTL)
+                .map(|entry| entry.group.clone())
+        });
+        if let Some(group) = cached {
+            groups.push(group);
+            continue;
+        }
+        let group = if let Some(cfg) = cfg {
+            let (models, source) =
+                fetch_single_provider_models(&ai_state.http_client, id, cfg).await;
+            AiProviderModelsGroup {
+                provider_id: id,
+                label: id.label(),
+                models,
+                display_names: HashMap::new(),
+                source,
+            }
         } else {
-            None
+            ai_state
+                .chatgpt
+                .fetch_models(ai_state, settings.chatgpt.custom_model.as_deref())
+                .await
         };
-
-        let (models, source) = if let Some(hit) = cached {
-            hit
-        } else {
-            let fetched = fetch_single_provider_models(&ai_state.http_client, id, cfg).await;
-            if let Ok(mut map) = ai_state.models_cache.lock() {
-                map.insert(
+        if let Ok(mut cache) = ai_state.models_cache.lock() {
+            if cache.generation == cache_generation {
+                cache.entries.insert(
                     id,
                     CachedModelsEntry {
-                        models: fetched.0.clone(),
-                        source: fetched.1,
+                        group: group.clone(),
                         fetched_at: Instant::now(),
                     },
                 );
             }
-            fetched
-        };
-
-        groups.push(AiProviderModelsGroup {
-            provider_id: id,
-            label: id.label(),
-            models,
-            source,
-        });
+        }
+        groups.push(group);
     }
-    AiModelsResponse { providers: groups }
+    Ok(AiModelsResponse { providers: groups })
+}
+
+pub(crate) fn prioritize_custom_model(
+    mut models: Vec<String>,
+    custom: Option<&str>,
+) -> Vec<String> {
+    if let Some(model) = custom.map(str::trim).filter(|m| !m.is_empty()) {
+        models.retain(|entry| entry != model);
+        models.insert(0, model.to_string());
+    }
+    models
 }
 
 async fn fetch_single_provider_models(
@@ -587,11 +644,7 @@ async fn fetch_single_provider_models(
         .map(str::trim)
         .filter(|m| !m.is_empty())
         .map(str::to_string);
-    let mut fallback = id.fallback_models();
-    if let Some(ref cm) = custom {
-        fallback.retain(|m| m != cm);
-        fallback.insert(0, cm.clone());
-    }
+    let fallback = prioritize_custom_model(id.fallback_models(), custom.as_deref());
 
     let base_url = effective_base_url(id, cfg);
     if base_url.is_empty() {
@@ -648,7 +701,7 @@ async fn fetch_single_provider_models(
     }
 }
 
-fn build_messages(input: &StartAiChatInput) -> serde_json::Value {
+pub(crate) fn build_messages(input: &StartAiChatInput) -> serde_json::Value {
     let user_prompt = input.prompt.trim();
     let target_text = if input.scope == "selection" {
         input.selection_text.as_deref().unwrap_or("")
@@ -714,7 +767,6 @@ fn map_upstream_http_error(status: reqwest::StatusCode) -> String {
 
 pub fn spawn_ai_chat(
     ai_state: Arc<AiRuntimeState>,
-    settings: &StoredAiSettings,
     input: StartAiChatInput,
     on_event: Channel<AiStreamEvent>,
 ) -> Result<(), String> {
@@ -730,7 +782,10 @@ pub fn spawn_ai_chat(
         return Err("Instruktionen måste vara mellan 1 och 8 000 tecken.".to_string());
     }
     let model_trimmed = input.model.trim();
-    if model_trimmed.is_empty() || model_trimmed.chars().count() > 160 || model_trimmed.contains('\n') {
+    if model_trimmed.is_empty()
+        || model_trimmed.chars().count() > 160
+        || model_trimmed.contains('\n')
+    {
         return Err("Ogiltigt modellnamn.".to_string());
     }
     let target_len = if input.scope == "selection" {
@@ -749,17 +804,29 @@ pub fn spawn_ai_chat(
         ));
     }
 
-    let cfg = settings.get(input.provider_id).clone();
-    if !is_provider_configured(input.provider_id, &cfg) {
-        return Err("Vald AI-leverantör är inte konfigurerad.".to_string());
-    }
-    let base_url = effective_base_url(input.provider_id, &cfg);
-    if base_url.is_empty() {
-        return Err("Bas-URL saknas för vald AI-leverantör.".to_string());
-    }
+    let api_key_provider = {
+        let settings = ai_state
+            .settings
+            .read()
+            .map_err(|_| "Kunde inte läsa AI-inställningar.")?;
+        if let Some(cfg) = settings.get(input.provider_id) {
+            if !is_provider_configured(input.provider_id, cfg) {
+                return Err("Vald AI-leverantör är inte konfigurerad.".to_string());
+            }
+            let base_url = effective_base_url(input.provider_id, cfg);
+            if base_url.is_empty() {
+                return Err("Bas-URL saknas för vald AI-leverantör.".to_string());
+            }
+            Some((base_url, cfg.api_key.clone()))
+        } else {
+            if !settings.chatgpt.connected() {
+                return Err(CHATGPT_SIGN_IN.to_string());
+            }
+            None
+        }
+    };
 
     let request_id = input.request_id.clone();
-    ai_state.cancel_chat(&request_id);
 
     let client = ai_state.http_client.clone();
     let ai_state_cleanup = ai_state.clone();
@@ -767,161 +834,199 @@ pub fn spawn_ai_chat(
     let messages = build_messages(&input);
     let model = model_trimmed.to_string();
 
+    // Hold the registry lock across spawn so a fast completion cannot leave a stale handle.
+    let mut active_chats = ai_state
+        .active_chats
+        .lock()
+        .map_err(|_| "Kunde inte starta AI-anropet.")?;
+    let instance = Arc::new(());
+    let finished_instance = instance.clone();
     let handle = tauri::async_runtime::spawn(async move {
-        let mut req = client
-            .post(format!("{base_url}/chat/completions"))
-            .json(&serde_json::json!({
-                "model": model,
-                "messages": messages,
-                "stream": true
-            }));
-        if let Some(ref key) = cfg.api_key {
-            if !key.trim().is_empty() {
-                req = req.bearer_auth(key.trim());
+        if let Some((base_url, api_key)) = api_key_provider {
+            stream_chat_completions(client, base_url, api_key, model, messages, on_event).await;
+        } else {
+            ai_state_cleanup
+                .chatgpt
+                .stream_response(&ai_state_cleanup, &model, messages, |event| {
+                    on_event.send(event).is_ok()
+                })
+                .await;
+        }
+        if let Ok(mut guard) = ai_state_cleanup.active_chats.lock() {
+            if guard
+                .get(&req_id_cleanup)
+                .is_some_and(|chat| Arc::ptr_eq(&chat.instance, &finished_instance))
+            {
+                guard.remove(&req_id_cleanup);
             }
         }
+    });
+    if let Some(previous) = active_chats.insert(request_id, ActiveChat { handle, instance }) {
+        previous.handle.abort();
+    }
+    Ok(())
+}
 
-        match tokio::time::timeout(Duration::from_secs(60), req.send()).await {
-            Err(_) => {
-                let _ = on_event.send(AiStreamEvent::Error {
-                    message: "AI-leverantören svarade inte i tid (tidsgräns överskreds).".to_string(),
-                });
-            }
-            Ok(Err(_)) => {
-                let _ = on_event.send(AiStreamEvent::Error {
-                    message: "Kunde inte nå AI-leverantören. Kontrollera bas-URL och nätverk.".to_string(),
-                });
-            }
-            Ok(Ok(resp)) => {
-                let status = resp.status();
-                if !status.is_success() {
-                    let _ = on_event.send(AiStreamEvent::Error {
-                        message: map_upstream_http_error(status),
-                    });
-                } else {
-                    let mut stream = resp.bytes_stream();
-                    let mut utf8_buf: Vec<u8> = Vec::new();
-                    let mut line_buf = String::new();
-                    let mut finish_reason: Option<String> = None;
-                    let mut done_sent = false;
+async fn stream_chat_completions(
+    client: reqwest::Client,
+    base_url: String,
+    api_key: Option<String>,
+    model: String,
+    messages: serde_json::Value,
+    on_event: Channel<AiStreamEvent>,
+) {
+    let mut req = client
+        .post(format!("{base_url}/chat/completions"))
+        .json(&serde_json::json!({
+            "model": model,
+            "messages": messages,
+            "stream": true
+        }));
+    if let Some(ref key) = api_key {
+        if !key.trim().is_empty() {
+            req = req.bearer_auth(key.trim());
+        }
+    }
 
-                    while let Some(chunk_res) =
-                        match tokio::time::timeout(Duration::from_secs(60), stream.next()).await {
-                            Ok(next) => next,
-                            Err(_) => {
-                                let _ = on_event.send(AiStreamEvent::Error {
-                                    message: "AI-leverantören slutade svara i tid (tidsgräns överskreds).".to_string(),
-                                });
-                                done_sent = true;
-                                None
-                            }
+    match tokio::time::timeout(Duration::from_secs(60), req.send()).await {
+        Err(_) => {
+            let _ = on_event.send(AiStreamEvent::Error {
+                message: "AI-leverantören svarade inte i tid (tidsgräns överskreds).".to_string(),
+            });
+        }
+        Ok(Err(_)) => {
+            let _ = on_event.send(AiStreamEvent::Error {
+                message: "Kunde inte nå AI-leverantören. Kontrollera bas-URL och nätverk."
+                    .to_string(),
+            });
+        }
+        Ok(Ok(resp)) => {
+            let status = resp.status();
+            if !status.is_success() {
+                let _ = on_event.send(AiStreamEvent::Error {
+                    message: map_upstream_http_error(status),
+                });
+            } else {
+                let mut stream = resp.bytes_stream();
+                let mut utf8_buf: Vec<u8> = Vec::new();
+                let mut line_buf = String::new();
+                let mut finish_reason: Option<String> = None;
+                let mut done_sent = false;
+
+                while let Some(chunk_res) =
+                    match tokio::time::timeout(Duration::from_secs(60), stream.next()).await {
+                        Ok(next) => next,
+                        Err(_) => {
+                            let _ = on_event.send(AiStreamEvent::Error {
+                                message:
+                                    "AI-leverantören slutade svara i tid (tidsgräns överskreds)."
+                                        .to_string(),
+                            });
+                            done_sent = true;
+                            None
                         }
-                    {
-                        match chunk_res {
-                            Err(_) => {
-                                let _ = on_event.send(AiStreamEvent::Error {
-                                    message: "Strömningen från AI-leverantören bröts oväntat.".to_string(),
-                                });
-                                done_sent = true;
-                                break;
-                            }
-                            Ok(bytes) => {
-                                utf8_buf.extend_from_slice(&bytes);
-                                match std::str::from_utf8(&utf8_buf) {
-                                    Ok(valid) => {
-                                        line_buf.push_str(valid);
+                    }
+                {
+                    match chunk_res {
+                        Err(_) => {
+                            let _ = on_event.send(AiStreamEvent::Error {
+                                message: "Strömningen från AI-leverantören bröts oväntat."
+                                    .to_string(),
+                            });
+                            done_sent = true;
+                            break;
+                        }
+                        Ok(bytes) => {
+                            utf8_buf.extend_from_slice(&bytes);
+                            match std::str::from_utf8(&utf8_buf) {
+                                Ok(valid) => {
+                                    line_buf.push_str(valid);
+                                    utf8_buf.clear();
+                                }
+                                Err(err) => {
+                                    let valid_up_to = err.valid_up_to();
+                                    if valid_up_to > 0 {
+                                        if let Ok(valid) =
+                                            std::str::from_utf8(&utf8_buf[..valid_up_to])
+                                        {
+                                            line_buf.push_str(valid);
+                                        }
+                                        utf8_buf.drain(..valid_up_to);
+                                    }
+                                    if err.error_len().is_some() {
+                                        let lossy = String::from_utf8_lossy(&utf8_buf).into_owned();
+                                        line_buf.push_str(&lossy);
                                         utf8_buf.clear();
                                     }
-                                    Err(err) => {
-                                        let valid_up_to = err.valid_up_to();
-                                        if valid_up_to > 0 {
-                                            if let Ok(valid) =
-                                                std::str::from_utf8(&utf8_buf[..valid_up_to])
-                                            {
-                                                line_buf.push_str(valid);
-                                            }
-                                            utf8_buf.drain(..valid_up_to);
-                                        }
-                                        if err.error_len().is_some() {
-                                            let lossy = String::from_utf8_lossy(&utf8_buf).into_owned();
-                                            line_buf.push_str(&lossy);
-                                            utf8_buf.clear();
-                                        }
-                                    }
                                 }
+                            }
 
-                                while let Some(nl) = line_buf.find('\n') {
-                                    let line = line_buf[..nl].trim().to_string();
-                                    line_buf.drain(..=nl);
-                                    if !line.starts_with("data:") {
-                                        continue;
-                                    }
-                                    let data_str = line[5..].trim();
-                                    if data_str.is_empty() {
-                                        continue;
-                                    }
-                                    if data_str == "[DONE]" {
-                                        let _ = on_event.send(AiStreamEvent::Done {
-                                            finish_reason: finish_reason.clone(),
-                                        });
+                            while let Some(nl) = line_buf.find('\n') {
+                                let line = line_buf[..nl].trim().to_string();
+                                line_buf.drain(..=nl);
+                                if !line.starts_with("data:") {
+                                    continue;
+                                }
+                                let data_str = line[5..].trim();
+                                if data_str.is_empty() {
+                                    continue;
+                                }
+                                if data_str == "[DONE]" {
+                                    let _ = on_event.send(AiStreamEvent::Done {
+                                        finish_reason: finish_reason.clone(),
+                                    });
+                                    done_sent = true;
+                                    break;
+                                }
+                                if let Ok(v) = serde_json::from_str::<serde_json::Value>(data_str) {
+                                    if v.get("error").is_some() {
+                                        let _ = on_event.send(AiStreamEvent::Error {
+                                                message: "AI-leverantören returnerade ett fel under genereringen.".to_string(),
+                                            });
                                         done_sent = true;
                                         break;
                                     }
-                                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(data_str) {
-                                        if v.get("error").is_some() {
-                                            let _ = on_event.send(AiStreamEvent::Error {
-                                                message: "AI-leverantören returnerade ett fel under genereringen.".to_string(),
-                                            });
-                                            done_sent = true;
-                                            break;
-                                        }
-                                        if let Some(choice) =
-                                            v.get("choices").and_then(|c| c.as_array()).and_then(|a| a.first())
+                                    if let Some(choice) = v
+                                        .get("choices")
+                                        .and_then(|c| c.as_array())
+                                        .and_then(|a| a.first())
+                                    {
+                                        if let Some(delta) = choice
+                                            .get("delta")
+                                            .and_then(|d| d.get("content"))
+                                            .and_then(|c| c.as_str())
                                         {
-                                            if let Some(delta) = choice
-                                                .get("delta")
-                                                .and_then(|d| d.get("content"))
-                                                .and_then(|c| c.as_str())
-                                            {
-                                                if !delta.is_empty() {
-                                                    let _ = on_event.send(AiStreamEvent::Delta {
-                                                        delta: delta.to_string(),
-                                                    });
-                                                }
+                                            if !delta.is_empty() {
+                                                let _ = on_event.send(AiStreamEvent::Delta {
+                                                    delta: delta.to_string(),
+                                                });
                                             }
-                                            if let Some(reason) =
-                                                choice.get("finish_reason").and_then(|r| r.as_str())
-                                            {
-                                                finish_reason = Some(reason.to_string());
-                                            }
+                                        }
+                                        if let Some(reason) =
+                                            choice.get("finish_reason").and_then(|r| r.as_str())
+                                        {
+                                            finish_reason = Some(reason.to_string());
                                         }
                                     }
                                 }
-                                if done_sent {
-                                    break;
-                                }
+                            }
+                            if done_sent {
+                                break;
                             }
                         }
                     }
+                }
 
-                    if !done_sent {
-                        let _ = on_event.send(AiStreamEvent::Error {
-                            message: "Strömningen från AI-leverantören avbröts innan svaret blev klart.".to_string(),
-                        });
-                    }
+                if !done_sent {
+                    let _ = on_event.send(AiStreamEvent::Error {
+                        message:
+                            "Strömningen från AI-leverantören avbröts innan svaret blev klart."
+                                .to_string(),
+                    });
                 }
             }
         }
-
-        if let Ok(mut guard) = ai_state_cleanup.active_chats.lock() {
-            guard.remove(&req_id_cleanup);
-        }
-    });
-
-    if let Ok(mut guard) = ai_state.active_chats.lock() {
-        guard.insert(request_id, handle);
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -1026,12 +1131,14 @@ mod tests {
         )
         .unwrap();
         assert!(cleared.gemini.api_key.is_none());
-        assert!(!build_ai_config_response(&cleared)
-            .providers
-            .iter()
-            .find(|p| p.id == AiProviderId::Gemini)
-            .unwrap()
-            .configured);
+        assert!(
+            !build_ai_config_response(&cleared)
+                .providers
+                .iter()
+                .find(|p| p.id == AiProviderId::Gemini)
+                .unwrap()
+                .configured
+        );
     }
 
     #[test]
@@ -1049,7 +1156,8 @@ mod tests {
                 }],
             },
         )
-        .unwrap_err();
+        .err()
+        .expect("Ogiltig bas-URL ska avvisas");
         assert_eq!(err.status, 400);
         assert_eq!(err.code, "invalid_base_url");
     }

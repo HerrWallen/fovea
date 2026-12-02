@@ -1,5 +1,6 @@
 pub mod ai;
 pub mod api;
+mod chatgpt_oauth;
 pub mod fs_service;
 pub mod kanban;
 pub mod settings;
@@ -18,8 +19,8 @@ use tauri_plugin_dialog::DialogExt;
 
 use crate::ai::{
     apply_ai_settings_update, build_ai_config_response, fetch_ai_models,
-    load_stored_ai_settings, save_stored_ai_settings, spawn_ai_chat, AiConfigResponse,
-    AiModelsResponse, AiRuntimeState, AiStreamEvent, StartAiChatInput, StoredAiSettings,
+    save_stored_ai_settings, spawn_ai_chat, AiConfigResponse,
+    AiModelsResponse, AiRuntimeState, AiStreamEvent, StartAiChatInput,
     UpdateAiSettingsInput,
 };
 use crate::api::{
@@ -107,7 +108,6 @@ struct DesktopRuntime {
     config_dir: PathBuf,
     backend_config: BackendConfig,
     settings: Arc<RwLock<ResolvedFolderState>>,
-    ai_settings: Arc<RwLock<StoredAiSettings>>,
     ai_state: Arc<AiRuntimeState>,
     router: Router,
     allow_close: Arc<AtomicBool>,
@@ -214,7 +214,8 @@ async fn api_upload_asset(
 #[tauri::command]
 fn get_ai_config(runtime: State<'_, DesktopRuntime>) -> Result<AiConfigResponse, String> {
     let guard = runtime
-        .ai_settings
+        .ai_state
+        .settings
         .read()
         .map_err(|_| "Kunde inte läsa AI-inställningar.".to_string())?;
     Ok(build_ai_config_response(&guard))
@@ -226,11 +227,12 @@ fn update_ai_settings(
     input: UpdateAiSettingsInput,
 ) -> Result<AiConfigResponse, String> {
     let mut guard = runtime
-        .ai_settings
+        .ai_state
+        .settings
         .write()
         .map_err(|_| "Kunde inte låsa AI-inställningar.".to_string())?;
     let updated = apply_ai_settings_update(&guard, input).map_err(|e| e.message)?;
-    save_stored_ai_settings(&runtime.config_dir, &updated).map_err(|e| e.message)?;
+    save_stored_ai_settings(&runtime.ai_state.config_dir, &updated).map_err(|e| e.message)?;
     let resp = build_ai_config_response(&updated);
     *guard = updated;
     runtime.ai_state.invalidate_models_cache();
@@ -242,12 +244,7 @@ async fn get_ai_models(
     runtime: State<'_, DesktopRuntime>,
     refresh: Option<bool>,
 ) -> Result<AiModelsResponse, String> {
-    let snapshot = runtime
-        .ai_settings
-        .read()
-        .map_err(|_| "Kunde inte läsa AI-inställningar.".to_string())?
-        .clone();
-    Ok(fetch_ai_models(&runtime.ai_state, &snapshot, refresh.unwrap_or(false)).await)
+    fetch_ai_models(&runtime.ai_state, refresh.unwrap_or(false)).await
 }
 
 #[tauri::command]
@@ -256,17 +253,57 @@ fn start_ai_chat(
     input: StartAiChatInput,
     on_event: tauri::ipc::Channel<AiStreamEvent>,
 ) -> Result<(), String> {
-    let snapshot = runtime
-        .ai_settings
-        .read()
-        .map_err(|_| "Kunde inte läsa AI-inställningar.".to_string())?
-        .clone();
-    spawn_ai_chat(runtime.ai_state.clone(), &snapshot, input, on_event)
+    spawn_ai_chat(runtime.ai_state.clone(), input, on_event)
 }
 
 #[tauri::command]
 fn cancel_ai_chat(runtime: State<'_, DesktopRuntime>, request_id: String) {
     runtime.ai_state.cancel_chat(&request_id);
+}
+
+#[tauri::command]
+fn start_chatgpt_oauth(
+    runtime: State<'_, DesktopRuntime>,
+    on_result: tauri::ipc::Channel<Result<AiConfigResponse, String>>,
+) -> Result<(), String> {
+    let ai_state = runtime.ai_state.clone();
+    let attempt = ai_state
+        .chatgpt
+        .begin_login(&ai_state)
+        .map_err(str::to_string)?;
+    tauri::async_runtime::spawn(async move {
+        let result = ai_state
+            .chatgpt
+            .sign_in(&ai_state, attempt)
+            .await
+            .map_err(str::to_string);
+        let _ = on_result.send(result);
+    });
+    Ok(())
+}
+
+#[tauri::command]
+async fn cancel_chatgpt_oauth(
+    runtime: State<'_, DesktopRuntime>,
+) -> Result<AiConfigResponse, String> {
+    runtime
+        .ai_state
+        .chatgpt
+        .cancel_login(&runtime.ai_state)
+        .await
+        .map_err(str::to_string)
+}
+
+#[tauri::command]
+async fn disconnect_chatgpt_oauth(
+    runtime: State<'_, DesktopRuntime>,
+) -> Result<AiConfigResponse, String> {
+    runtime
+        .ai_state
+        .chatgpt
+        .disconnect(&runtime.ai_state)
+        .await
+        .map_err(str::to_string)
 }
 
 #[tauri::command]
@@ -435,7 +472,7 @@ pub fn run() {
             if let Ok(mut guard) = shared_settings.write() {
                 *guard = resolved;
             }
-            let ai_stored = load_stored_ai_settings(&config_dir);
+            let ai_state = Arc::new(AiRuntimeState::new(config_dir.clone()));
 
             app.manage(DesktopRuntime {
                 config_dir,
@@ -444,8 +481,7 @@ pub fn run() {
                     token: token.clone(),
                 },
                 settings: shared_settings.clone(),
-                ai_settings: Arc::new(RwLock::new(ai_stored)),
-                ai_state: Arc::new(AiRuntimeState::new()),
+                ai_state,
                 router: router.clone(),
                 allow_close: allow_close_setup.clone(),
             });
@@ -560,7 +596,10 @@ pub fn run() {
             update_ai_settings,
             get_ai_models,
             start_ai_chat,
-            cancel_ai_chat
+            cancel_ai_chat,
+            start_chatgpt_oauth,
+            cancel_chatgpt_oauth,
+            disconnect_chatgpt_oauth
         ])
         .build(tauri::generate_context!())
         .expect("error while building simp-md desktop application");

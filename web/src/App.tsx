@@ -82,7 +82,10 @@ import {
 import type { CreateItemMode } from './lib/folder-picker';
 import {
   confirmDesktopClose,
-  type DesktopAiConfigResponse,
+  changeChatGptAccount,
+  clearDesktopChatGptModelPreference,
+  getDesktopAiConfig,
+  type ChatGptAccountAction,
   DesktopSettings,
   getDesktopBackendConfig,
   getDesktopSettings,
@@ -383,6 +386,7 @@ export function App() {
   const [desktopSettingsBusy, setDesktopSettingsBusy] = useState(false);
   const [desktopSettingsError, setDesktopSettingsError] = useState<string | null>(null);
   const [aiConfig, setAiConfig] = useState<AiConfigResponse>({ enabled: false, providers: [] });
+  const aiConfigGeneration = useRef(0);
   const [aiOpenSignal, setAiOpenSignal] = useState(0);
   const [docMutationVersion, setDocMutationVersion] = useState(0);
   const hasMainFolder = !IS_DESKTOP_APP || desktopSettings?.mainFolderStatus === 'ok';
@@ -408,7 +412,7 @@ export function App() {
     !IS_DESKTOP_APP && getBoardFromUrl() ? getBoardFromUrl()! : '',
   );
 
-  // Recursive vault index & tree state
+  // Recursive file index and tree state
   const [dirs, setDirs] = useState<string[]>([]);
   const [files, setFiles] = useState<string[]>([]);
   const [kanbanDirs, setKanbanDirs] = useState<string[]>([]);
@@ -603,9 +607,10 @@ export function App() {
   useEffect(() => {
     if (authState !== 'authenticated') return;
     let cancelled = false;
+    const generation = aiConfigGeneration.current;
     getAiConfig()
       .then((cfg) => {
-        if (!cancelled) setAiConfig(cfg);
+        if (!cancelled && aiConfigGeneration.current === generation) setAiConfig(cfg);
       })
       .catch(() => {});
     return () => {
@@ -5233,6 +5238,27 @@ export function App() {
     }
   }, []);
 
+  const handleChatGptAccountAction = useCallback(async (action: ChatGptAccountAction) => {
+    const generation = ++aiConfigGeneration.current;
+    try {
+      const updated = await changeChatGptAccount(action);
+      if (action === 'disconnect') {
+        clearDesktopChatGptModelPreference();
+      }
+      if (aiConfigGeneration.current === generation) setAiConfig(updated);
+    } catch (error) {
+      // A local disconnection can succeed even if deleting a backup reports an error.
+      if (action === 'disconnect' && aiConfigGeneration.current === generation) {
+        const updated = await getDesktopAiConfig().catch(() => null);
+        if (updated && !updated.providers.some((p) => p.id === 'chatgpt' && p.configured)) {
+          clearDesktopChatGptModelPreference();
+        }
+        if (updated && aiConfigGeneration.current === generation) setAiConfig(updated);
+      }
+      throw error;
+    }
+  }, []);
+
   const handleSaveDesktopSettings = useCallback(
     async (
       input: UpdateDesktopSettingsInput,
@@ -5269,6 +5295,7 @@ export function App() {
           }
         }
         if (aiInput) {
+          ++aiConfigGeneration.current;
           const updatedAi = await updateDesktopAiSettings(aiInput);
           setAiConfig(updatedAi);
         }
@@ -5929,7 +5956,7 @@ export function App() {
               <input
                 type="text"
                 className="text-input"
-                placeholder="(rotmapp)"
+                placeholder="(Huvudmapp)"
                 value={saveAsDir}
                 onChange={(e) => setSaveAsDir(e.target.value)}
                 style={{ marginLeft: 6 }}
@@ -6775,7 +6802,8 @@ export function App() {
       {IS_DESKTOP_APP && showDesktopSettings && desktopSettings && (
         <DesktopSettingsModal
           settings={desktopSettings}
-          aiConfig={aiConfig as DesktopAiConfigResponse}
+          aiConfig={aiConfig}
+          onChatGptAccountAction={handleChatGptAccountAction}
           committedAppearance={committedAppearance}
           systemDark={systemDark}
           busy={desktopSettingsBusy}

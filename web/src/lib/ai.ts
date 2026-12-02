@@ -56,8 +56,8 @@ export const AI_PROVIDER_PRESETS: Record<AiProviderId, AiProviderPreset> = {
   },
 };
 
-export interface AiProviderConfigSummary {
-  id: AiProviderId;
+export interface AiProviderConfigSummary<Provider extends string = AiProviderId> {
+  id: Provider;
   label: string;
   configured: boolean;
   requiresApiKey: boolean;
@@ -68,11 +68,12 @@ export interface AiProviderConfigSummary {
   fallbackModels: string[];
 }
 
-export interface AiProviderModelsGroup {
-  providerId: AiProviderId;
+export interface AiProviderModelsGroup<Provider extends string = AiProviderId> {
+  providerId: Provider;
   label: string;
   models: string[];
   source: 'remote' | 'fallback';
+  displayNames?: Record<string, string>;
 }
 
 export function isAiProviderId(value: string): value is AiProviderId {
@@ -169,14 +170,21 @@ export function computeLineDiff(before: string, after: string): DiffLine[] {
   return out;
 }
 
-export interface PreferredAiModel {
-  providerId: AiProviderId;
+export interface PreferredAiModel<Provider extends string = AiProviderId> {
+  providerId: Provider;
   model: string;
 }
 
 export function loadPreferredAiModel(): PreferredAiModel | null {
+  return readAiModelPreference(PREFERRED_AI_MODEL_KEY, isAiProviderId);
+}
+
+export function readAiModelPreference<Provider extends string>(
+  key: string,
+  isAllowed: (value: string) => value is Provider,
+): PreferredAiModel<Provider> | null {
   try {
-    const raw = localStorage.getItem(PREFERRED_AI_MODEL_KEY);
+    const raw = localStorage.getItem(key);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as unknown;
     if (
@@ -185,7 +193,7 @@ export function loadPreferredAiModel(): PreferredAiModel | null {
       'providerId' in parsed &&
       'model' in parsed &&
       typeof parsed.providerId === 'string' &&
-      isAiProviderId(parsed.providerId) &&
+      isAllowed(parsed.providerId) &&
       typeof parsed.model === 'string' &&
       parsed.model.trim().length > 0
     ) {
@@ -198,11 +206,19 @@ export function loadPreferredAiModel(): PreferredAiModel | null {
 }
 
 export function savePreferredAiModel(choice: PreferredAiModel | null): void {
+  writeAiModelPreference(PREFERRED_AI_MODEL_KEY, choice, isAiProviderId);
+}
+
+export function writeAiModelPreference(
+  key: string,
+  choice: PreferredAiModel<string> | null,
+  isAllowed: (value: string) => boolean,
+): void {
   try {
     if (!choice) {
-      localStorage.removeItem(PREFERRED_AI_MODEL_KEY);
-    } else {
-      localStorage.setItem(PREFERRED_AI_MODEL_KEY, JSON.stringify(choice));
+      localStorage.removeItem(key);
+    } else if (isAllowed(choice.providerId)) {
+      localStorage.setItem(key, JSON.stringify(choice));
     }
   } catch {
     // Ignore storage issues

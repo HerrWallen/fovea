@@ -1,9 +1,14 @@
-import type {
-  AiPromptMode,
-  AiPromptScope,
-  AiProviderConfigSummary,
-  AiProviderId,
-  AiProviderModelsGroup,
+import {
+  isAiProviderId,
+  loadPreferredAiModel,
+  readAiModelPreference,
+  writeAiModelPreference,
+  type AiPromptMode,
+  type AiPromptScope,
+  type AiProviderConfigSummary,
+  type AiProviderId,
+  type AiProviderModelsGroup,
+  type PreferredAiModel,
 } from './ai';
 
 export interface DesktopBackendConfig {
@@ -195,13 +200,47 @@ export async function listenDesktopMenuAction(
 
 // --- Desktop AI IPC ---
 
+export type DesktopAiProviderId = AiProviderId | 'chatgpt';
+type DesktopPreferredAiModel = PreferredAiModel<DesktopAiProviderId>;
+export type DesktopAiModelsGroup = AiProviderModelsGroup<DesktopAiProviderId>;
+
+export interface DesktopAiProviderSummary extends AiProviderConfigSummary<DesktopAiProviderId> {
+  accountLabel?: string;
+}
+
 export interface DesktopAiConfigResponse {
   enabled: boolean;
-  providers: AiProviderConfigSummary[];
+  providers: DesktopAiProviderSummary[];
+}
+
+const DESKTOP_AI_MODEL_KEY = 'simp-md:desktop-ai-model';
+
+function isDesktopAiProviderId(value: string): value is DesktopAiProviderId {
+  return value === 'chatgpt' || isAiProviderId(value);
+}
+
+export function loadDesktopAiModelPreference(): DesktopPreferredAiModel | null {
+  if (!isTauriDesktop()) return null;
+  return readAiModelPreference(DESKTOP_AI_MODEL_KEY, isDesktopAiProviderId)
+    ?? loadPreferredAiModel();
+}
+
+export function saveDesktopAiModelPreference(choice: DesktopPreferredAiModel): void {
+  if (isTauriDesktop()) {
+    writeAiModelPreference(DESKTOP_AI_MODEL_KEY, choice, isDesktopAiProviderId);
+  }
+}
+
+export function clearDesktopChatGptModelPreference(): void {
+  if (!isTauriDesktop()) return;
+  const saved = readAiModelPreference(DESKTOP_AI_MODEL_KEY, isDesktopAiProviderId);
+  if (saved?.providerId === 'chatgpt') {
+    writeAiModelPreference(DESKTOP_AI_MODEL_KEY, null, isDesktopAiProviderId);
+  }
 }
 
 export interface UpdateAiProviderInput {
-  id: AiProviderId;
+  id: DesktopAiProviderId;
   enabled?: boolean;
   apiKey?: string;
   clearApiKey?: boolean;
@@ -214,7 +253,7 @@ export interface UpdateAiSettingsInput {
 }
 
 export interface DesktopAiModelsResponse {
-  providers: AiProviderModelsGroup[];
+  providers: DesktopAiModelsGroup[];
 }
 
 export type DesktopAiStreamEvent =
@@ -224,7 +263,7 @@ export type DesktopAiStreamEvent =
 
 export interface DesktopStartAiChatInput {
   requestId: string;
-  providerId: AiProviderId;
+  providerId: DesktopAiProviderId;
   model: string;
   mode: AiPromptMode;
   scope: AiPromptScope;
@@ -241,6 +280,36 @@ export function updateDesktopAiSettings(
   input: UpdateAiSettingsInput,
 ): Promise<DesktopAiConfigResponse> {
   return invokeTauri<DesktopAiConfigResponse>('update_ai_settings', { input });
+}
+
+export type ChatGptAccountAction = 'start' | 'cancel' | 'disconnect';
+
+type ChatGptLoginResult = { Ok: DesktopAiConfigResponse } | { Err: string };
+let chatGptLoginRegistration: Promise<void> | null = null;
+
+export async function changeChatGptAccount(
+  action: ChatGptAccountAction,
+): Promise<DesktopAiConfigResponse> {
+  if (action !== 'start') {
+    // A close immediately after clicking Logga in must cancel the registered attempt.
+    await chatGptLoginRegistration?.catch(() => {});
+    return invokeTauri<DesktopAiConfigResponse>(`${action}_chatgpt_oauth`);
+  }
+
+  const ChannelCtor = window.__TAURI__?.core?.Channel;
+  if (!ChannelCtor) throw new Error('Tauri Channel är inte tillgängligt.');
+  const channel = new ChannelCtor<ChatGptLoginResult>();
+  return new Promise((resolve, reject) => {
+    channel.onmessage = (result) => {
+      if ('Ok' in result) resolve(result.Ok);
+      else reject(result.Err);
+    };
+    const registration = invokeTauri<void>('start_chatgpt_oauth', { onResult: channel });
+    chatGptLoginRegistration = registration;
+    void registration.catch(reject).finally(() => {
+      if (chatGptLoginRegistration === registration) chatGptLoginRegistration = null;
+    });
+  });
 }
 
 export function getDesktopAiModels(refresh = false): Promise<DesktopAiModelsResponse> {

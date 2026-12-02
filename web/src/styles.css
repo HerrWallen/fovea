@@ -5345,6 +5345,16 @@ html[data-desktop='true'] #root {
   min-width: 0;
 }
 
+.ai-provider-account {
+  overflow-wrap: anywhere;
+}
+
+.ai-provider-account-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 /* --- AI Prompt Bar (desktop only) --- */
 .ai-prompt-layer {
   position: absolute;

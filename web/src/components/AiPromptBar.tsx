@@ -27,14 +27,21 @@ import {
 import {
   type AiPromptMode,
   type AiPromptScope,
-  type AiProviderId,
-  type AiProviderModelsGroup,
+  isAiProviderId,
   computeLineDiff,
   loadPreferredAiModel,
   MAX_AI_DOCUMENT_CHARS,
   savePreferredAiModel,
 } from '../lib/ai';
 import { parseSafeAiMarkdown, type SafeInlineNode } from '../lib/ai-markdown';
+import { aiAnswerActions, isCompleteAiResponse, resolveAiModel } from '../lib/ai-prompt';
+import {
+  isTauriDesktop,
+  loadDesktopAiModelPreference,
+  saveDesktopAiModelPreference,
+  type DesktopAiModelsGroup,
+  type DesktopAiProviderId,
+} from '../lib/desktop';
 import type { AiEditorContext } from './MarkdownEditor';
 
 interface AiPromptBarProps {
@@ -177,12 +184,17 @@ export function AiPromptBar({
   const [copied, setCopied] = useState(false);
 
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
-  const [modelGroups, setModelGroups] = useState<AiProviderModelsGroup[]>([]);
+  const [loadedModels, setLoadedModels] = useState<{
+    config: AiConfigResponse;
+    groups: DesktopAiModelsGroup[];
+  } | null>(null);
+  const modelRequest = useRef(0);
   const [modelsLoading, setModelsLoading] = useState(false);
+  const desktop = isTauriDesktop();
   const [selectedModel, setSelectedModel] = useState<{
-    providerId: AiProviderId;
+    providerId: DesktopAiProviderId;
     model: string;
-  } | null>(() => loadPreferredAiModel());
+  } | null>(() => desktop ? loadDesktopAiModelPreference() : loadPreferredAiModel());
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -206,31 +218,37 @@ export function AiPromptBar({
   }, []);
 
   const configuredProviders = useMemo(
-    () => aiConfig.providers.filter((p) => p.configured),
-    [aiConfig.providers],
+    () => aiConfig.providers.filter((p) => p.configured && (desktop || isAiProviderId(p.id))),
+    [aiConfig.providers, desktop],
   );
 
-  const activeSelection = useMemo(() => {
-    if (configuredProviders.length === 0) return null;
+  useEffect(() => {
     if (
-      selectedModel &&
-      configuredProviders.some((p) => p.id === selectedModel.providerId)
+      selectedModel?.providerId === 'chatgpt' &&
+      !configuredProviders.some((p) => p.id === 'chatgpt')
     ) {
-      return selectedModel;
+      setSelectedModel(null);
     }
-    const first = configuredProviders[0];
-    return { providerId: first.id, model: first.defaultModel };
-  }, [configuredProviders, selectedModel]);
+  }, [selectedModel, configuredProviders]);
 
-  const effectiveGroups = useMemo<AiProviderModelsGroup[]>(() => {
-    if (modelGroups.length > 0) return modelGroups;
-    return configuredProviders.map((p) => ({
+  const effectiveGroups = useMemo<DesktopAiModelsGroup[]>(() => {
+    const groups = loadedModels?.config === aiConfig ? loadedModels.groups : [];
+    return configuredProviders.map((p) => groups.find((group) => group.providerId === p.id) ?? {
       providerId: p.id,
       label: p.label,
       models: p.fallbackModels,
       source: 'fallback',
-    }));
-  }, [modelGroups, configuredProviders]);
+    });
+  }, [loadedModels, aiConfig, configuredProviders]);
+
+  const activeSelection = useMemo(() => {
+    const model = resolveAiModel(configuredProviders, selectedModel, desktop);
+    if (model?.providerId === 'chatgpt' && !selectedModel) {
+      const firstChatGptModel = effectiveGroups.find((group) => group.providerId === 'chatgpt')?.models[0];
+      if (firstChatGptModel) return { ...model, model: firstChatGptModel };
+    }
+    return model;
+  }, [configuredProviders, selectedModel, desktop, effectiveGroups]);
 
   const abortActiveStream = useCallback(() => {
     if (abortControllerRef.current) {
@@ -272,16 +290,25 @@ export function AiPromptBar({
   }, [docMutationVersion, docKey, getDocMutationCount]);
 
   const loadModels = useCallback(async (refresh = false) => {
+    const request = ++modelRequest.current;
     setModelsLoading(true);
     try {
       const res = await getAiModels(refresh);
-      setModelGroups(res.providers);
+      if (request === modelRequest.current) {
+        setLoadedModels({ config: aiConfig, groups: res.providers });
+      }
     } catch {
-      // Fallback groups remain active
+      // Fallback groups remain active.
     } finally {
-      setModelsLoading(false);
+      if (request === modelRequest.current) setModelsLoading(false);
     }
-  }, []);
+  }, [aiConfig]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    void loadModels();
+    return () => { ++modelRequest.current; };
+  }, [isOpen, loadModels]);
 
   const openPill = useCallback(() => {
     const ctx = getEditorContext();
@@ -297,13 +324,10 @@ export function AiPromptBar({
     }
     setIsOpen(true);
     setModelMenuOpen(false);
-    if (modelGroups.length === 0) {
-      void loadModels(false);
-    }
     requestAnimationFrame(() => {
       inputRef.current?.focus();
     });
-  }, [getEditorContext, streaming, readOnly, modelGroups.length, loadModels]);
+  }, [getEditorContext, streaming, readOnly]);
 
   const closePill = useCallback(() => {
     abortActiveStream();
@@ -352,10 +376,15 @@ export function AiPromptBar({
     };
   }, [abortActiveStream, cancelScheduledFlush, onOpenChange]);
 
-  const handleSelectModel = (providerId: AiProviderId, model: string) => {
-    const next = { providerId, model };
-    setSelectedModel(next);
-    savePreferredAiModel(next);
+  const handleSelectModel = (providerId: DesktopAiProviderId, model: string) => {
+    if (desktop) {
+      saveDesktopAiModelPreference({ providerId, model });
+    } else if (isAiProviderId(providerId)) {
+      savePreferredAiModel({ providerId, model });
+    } else {
+      return;
+    }
+    setSelectedModel({ providerId, model });
     setModelMenuOpen(false);
   };
 
@@ -363,6 +392,14 @@ export function AiPromptBar({
     if (streaming || !activeSelection) return;
     const trimmedPrompt = prompt.trim();
     if (!trimmedPrompt) return;
+    if (activeSelection.providerId === 'chatgpt') {
+      setSelectedModel(activeSelection);
+      if (!configuredProviders.some((provider) => provider.id === 'chatgpt')) {
+        setIsExpanded(true);
+        setErrorMsg('Logga in med ChatGPT under Inställningar → AI eller välj en annan modell.');
+        return;
+      }
+    }
 
     const ctx = getEditorContext();
     if (!ctx) return;
@@ -434,10 +471,12 @@ export function AiPromptBar({
           cancelScheduledFlush();
           setAnswer(streamBufRef.current);
           setStreaming(false);
-          if (finishReason === 'length') {
+          if (!isCompleteAiResponse(activeSelection.providerId, finishReason)) {
             setResponseComplete(false);
             setAbortedOrTruncated(true);
-            setTruncatedReason('Svaret nådde längdgränsen och kan bara kopieras.');
+            setTruncatedReason(finishReason === 'length'
+              ? 'Svaret nådde längdgränsen och kan bara kopieras.'
+              : 'Svaret avslutades ofullständigt och kan bara kopieras.');
           } else {
             setResponseComplete(true);
           }
@@ -473,6 +512,7 @@ export function AiPromptBar({
   }, [
     streaming,
     activeSelection,
+    configuredProviders,
     prompt,
     getEditorContext,
     readOnly,
@@ -506,11 +546,15 @@ export function AiPromptBar({
     }
   }, [answer, onShowToast]);
 
-  const canInsert = useMemo(() => {
-    const snap = snapshotRef.current;
-    if (!snap || snap.mode !== 'ask') return false;
-    return Boolean(!readOnly && !streaming && answer && responseComplete && !errorMsg);
-  }, [readOnly, streaming, answer, responseComplete, errorMsg]);
+  const { canCopy, canInsert, canReplace } = aiAnswerActions({
+    mode: snapshotRef.current?.mode,
+    answer,
+    streaming,
+    complete: responseComplete && !abortedOrTruncated && !errorMsg,
+    readOnly,
+    targetInvalidated,
+    appliedReplace,
+  });
 
   const handleInsert = useCallback(() => {
     if (!canInsert) return;
@@ -520,14 +564,6 @@ export function AiPromptBar({
       closePill();
     }
   }, [canInsert, answer, onInsertAnswer, onShowToast, closePill]);
-
-  const canReplace = useMemo(() => {
-    const snap = snapshotRef.current;
-    if (!snap || snap.mode !== 'edit') return false;
-    if (readOnly || streaming || !answer || !responseComplete) return false;
-    if (abortedOrTruncated || targetInvalidated || appliedReplace || errorMsg) return false;
-    return true;
-  }, [readOnly, streaming, answer, responseComplete, abortedOrTruncated, targetInvalidated, appliedReplace, errorMsg]);
 
   const handleReplace = useCallback(() => {
     const snap = snapshotRef.current;
@@ -779,7 +815,7 @@ export function AiPromptBar({
                       </button>
                     ) : (
                       <>
-                        {answer && (
+                        {canCopy && (
                           <button
                             type="button"
                             className="btn ai-action-btn"
@@ -893,9 +929,8 @@ export function AiPromptBar({
                   onClick={() => {
                     const next = !modelMenuOpen;
                     setModelMenuOpen(next);
-                    if (next) void loadModels(false);
                   }}
-                  title={`Modell: ${activeSelection.model}`}
+                  title={`Modell: ${activeSelection.providerId === 'chatgpt' ? 'ChatGPT · ' : ''}${activeSelection.model}`}
                   aria-label="Välj AI-modell"
                   aria-expanded={modelMenuOpen}
                 >
@@ -932,7 +967,7 @@ export function AiPromptBar({
                                 className={`ai-model-option ${selected ? 'is-active' : ''}`}
                                 onClick={() => handleSelectModel(group.providerId, modelId)}
                               >
-                                <span className="ai-model-option-name">{modelId}</span>
+                                <span className="ai-model-option-name">{group.displayNames?.[modelId] ?? modelId}</span>
                                 {selected && <Check size={12} weight="bold" />}
                               </button>
                             );

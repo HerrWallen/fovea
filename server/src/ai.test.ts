@@ -225,6 +225,53 @@ describe('AI-promptrad backend och säkerhet', () => {
     await app.close();
   });
 
+  it('håller ChatGPT-abonnemang utanför webbens AI-endpoints', async () => {
+    const dataDir = await makeTempDir();
+    const app = await buildApp({
+      rootRealPath: dataDir,
+      auth: {
+        username: 'admin',
+        passwordHash: await bcrypt.hash('secret-password', 4),
+        sessionSecret: TEST_SECRET,
+        cookieSecure: false,
+      },
+      ai: loadAiConfig({ AI_OPENAI_API_KEY: 'mock-openai-key' }),
+      aiFetch: (async () => Response.json({ data: [{ id: 'gpt-4o' }] })) as typeof fetch,
+      logLevel: 'silent',
+      rateLimiter: new LoginRateLimiter(10, 60_000),
+    });
+    try {
+      const cookie = await loginCookie(app);
+      const config = await app.inject({ url: '/api/ai/config', headers: { cookie } });
+      expect(config.statusCode).toBe(200);
+      expect(config.json().providers.map((provider: { id: string }) => provider.id)).toEqual([
+        'gemini', 'openai', 'openrouter', 'ollama',
+      ]);
+
+      const models = await app.inject({ url: '/api/ai/models', headers: { cookie } });
+      expect(models.statusCode).toBe(200);
+      expect(models.json().providers).toMatchObject([{ providerId: 'openai', models: ['gpt-4o'] }]);
+
+      const chat = await app.inject({
+        method: 'POST',
+        url: '/api/ai/chat',
+        headers: { cookie },
+        payload: {
+          providerId: 'chatgpt',
+          model: 'gpt-4o',
+          mode: 'ask',
+          scope: 'document',
+          prompt: 'Sammanfatta',
+          documentText: '',
+        },
+      });
+      expect(chat.statusCode).toBe(400);
+      expect(chat.json().message).toContain('Okänd AI-leverantör');
+    } finally {
+      await app.close();
+    }
+  });
+
   it('sanerar rå HTML och javascript:-länkar i AI-svar och beräknar raddiff', () => {
     expect(sanitizeAiLinkHref('javascript:alert(1)')).toBeNull();
     expect(sanitizeAiLinkHref('  java\tscript:alert(1)')).toBeNull();

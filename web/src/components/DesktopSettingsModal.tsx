@@ -17,6 +17,7 @@ import {
   type AiProviderId,
 } from '../lib/ai';
 import type {
+  ChatGptAccountAction,
   DesktopAiConfigResponse,
   DesktopSettings,
   UpdateAiProviderInput,
@@ -62,6 +63,7 @@ function buildInitialAiDraft(aiConfig: DesktopAiConfigResponse | null): AiDraftM
 interface DesktopSettingsModalProps {
   settings: DesktopSettings;
   aiConfig: DesktopAiConfigResponse | null;
+  onChatGptAccountAction: (action: ChatGptAccountAction) => Promise<void>;
   committedAppearance: AppearanceSettings;
   systemDark: boolean;
   busy: boolean;
@@ -84,6 +86,7 @@ const THEME_OPTIONS: readonly { mode: ThemeMode; label: string; Icon: typeof Mon
 export function DesktopSettingsModal({
   settings,
   aiConfig,
+  onChatGptAccountAction,
   committedAppearance,
   systemDark,
   busy,
@@ -105,6 +108,43 @@ export function DesktopSettingsModal({
     normalizePaletteId(committedAppearance.paletteId),
   );
   const [aiDraft, setAiDraft] = useState<AiDraftMap>(() => buildInitialAiDraft(aiConfig));
+
+  const chatGpt = aiConfig?.providers.find((provider) => provider.id === 'chatgpt');
+  const [chatGptModel, setChatGptModel] = useState(chatGpt?.customModel ?? '');
+  const [chatGptAction, setChatGptAction] = useState<ChatGptAccountAction | null>(null);
+  const [chatGptError, setChatGptError] = useState<string | null>(null);
+  const accountOperation = useRef<{ action: ChatGptAccountAction } | null>(null);
+
+  useEffect(() => () => {
+    const operation = accountOperation.current;
+    accountOperation.current = null;
+    if (operation?.action === 'start') {
+      void onChatGptAccountAction('cancel').catch(() => {});
+    }
+  }, [onChatGptAccountAction]);
+
+  const handleChatGptAction = async (action: ChatGptAccountAction) => {
+    const previous = accountOperation.current;
+    if (previous && !(previous.action === 'start' && action === 'cancel')) return;
+    const operation = { action };
+    accountOperation.current = operation;
+    setChatGptAction(action);
+    setChatGptError(null);
+    try {
+      await onChatGptAccountAction(action);
+    } catch (error) {
+      if (accountOperation.current === operation) {
+        setChatGptError(
+          typeof error === 'string' ? error : 'Kunde inte uppdatera ChatGPT. Försök igen.',
+        );
+      }
+    } finally {
+      if (accountOperation.current === operation) {
+        accountOperation.current = null;
+        setChatGptAction(null);
+      }
+    }
+  };
 
   const inboxTouchedRef = useRef(false);
   const assetsTouchedRef = useRef(false);
@@ -179,6 +219,7 @@ export function DesktopSettingsModal({
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
+    if (accountOperation.current) return;
     const payload: UpdateDesktopSettingsInput = {};
 
     if (inboxDir !== settings.inboxDir || (inboxTouchedRef.current && settings.inboxDirCustom)) {
@@ -229,6 +270,10 @@ export function DesktopSettingsModal({
       if (changed) {
         aiProvidersUpdates.push(item);
       }
+    }
+
+    if (chatGptModel.trim() !== (chatGpt?.customModel ?? '')) {
+      aiProvidersUpdates.push({ id: 'chatgpt', customModel: chatGptModel.trim() });
     }
 
     void onSaveSettings(
@@ -661,10 +706,65 @@ export function DesktopSettingsModal({
             {activeTab === 'ai' && (
               <>
                 <span className="desktop-settings-hint">
-                  API-nycklar sparas separat med behörighet 0600 och lämnar aldrig din dator.
-                  Lämna alla fält tomma för att dölja AI-promptraden.
+                  API-nycklar sparas separat i datorappens inställningar.
                 </span>
                 <div className="ai-settings-list">
+                  <div className="ai-provider-card">
+                    <div className="ai-provider-card-head">
+                      <span className="desktop-settings-label">ChatGPT (abonnemang)</span>
+                      {chatGpt?.configured && <span className="ai-provider-badge">Kopplad</span>}
+                    </div>
+                    <span className="desktop-settings-hint">
+                      Följer datainställningarna i ditt ChatGPT-konto
+                    </span>
+                    {chatGpt?.configured && (
+                      <span className="ai-provider-account">
+                        {chatGpt.accountLabel ?? 'Inloggad med ChatGPT'}
+                      </span>
+                    )}
+                    {chatGptAction === 'start' && (
+                      <span className="desktop-settings-hint" role="status">
+                        Fortsätt inloggningen i webbläsaren.
+                      </span>
+                    )}
+                    <div className="ai-provider-account-actions">
+                      {chatGptAction === 'start' ? (
+                        <button type="button" className="btn"
+                          onClick={() => void handleChatGptAction('cancel')}
+                        >
+                          Avbryt
+                        </button>
+                      ) : (
+                        <>
+                          <button type="button" className="btn"
+                            disabled={busy || chatGptAction !== null}
+                            onClick={() => void handleChatGptAction('start')}
+                          >
+                            {chatGpt?.configured ? 'Logga in igen' : 'Logga in med ChatGPT'}
+                          </button>
+                          {chatGpt?.configured && (
+                            <button type="button" className="btn"
+                              disabled={busy || chatGptAction !== null}
+                              onClick={() => void handleChatGptAction('disconnect')}
+                            >
+                              Koppla från
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </div>
+                    {chatGptError && <div className="error-inline" role="alert">{chatGptError}</div>}
+                    <label className="ai-provider-field">
+                      <span className="ai-provider-sublabel">Valfri egen modell</span>
+                      <input
+                        className="text-input"
+                        placeholder={chatGpt?.fallbackModels.find((model) => model !== chatGpt.customModel)}
+                        value={chatGptModel}
+                        disabled={busy}
+                        onChange={(event) => setChatGptModel(event.target.value)}
+                      />
+                    </label>
+                  </div>
                   {AI_PROVIDER_IDS.map((id) => {
                     const preset = AI_PROVIDER_PRESETS[id];
                     const existing = aiConfig?.providers.find((p) => p.id === id);
@@ -677,7 +777,7 @@ export function DesktopSettingsModal({
                     return (
                       <div key={id} className="ai-provider-card">
                         <div className="ai-provider-card-head">
-                          <span className="desktop-settings-label">{preset.label}</span>
+                          <span className="desktop-settings-label">{id === 'openai' ? 'OpenAI (API-nyckel)' : preset.label}</span>
                           {isActive && <span className="ai-provider-badge">Aktiv</span>}
                         </div>
 
@@ -774,7 +874,7 @@ export function DesktopSettingsModal({
             <button type="button" className="btn" onClick={onClose} disabled={busy}>
               Avbryt
             </button>
-            <button type="submit" className="btn btn-primary" disabled={busy}>
+            <button type="submit" className="btn btn-primary" disabled={busy || chatGptAction !== null}>
               {busy ? 'Sparar…' : 'Spara'}
             </button>
           </div>

@@ -1,12 +1,16 @@
-import type {
-  AiPromptMode,
-  AiPromptScope,
-  AiProviderConfigSummary,
-  AiProviderId,
-  AiProviderModelsGroup,
+import {
+  isAiProviderId,
+  type AiPromptMode,
+  type AiPromptScope,
+  type AiProviderConfigSummary,
+  type AiProviderModelsGroup,
 } from './lib/ai';
 import {
   cancelDesktopAiChat,
+  isTauriDesktop,
+  type DesktopAiConfigResponse,
+  type DesktopAiModelsResponse,
+  type DesktopAiProviderId,
   desktopApiRequest,
   desktopUploadAsset,
   getDesktopAiConfig,
@@ -150,7 +154,7 @@ export function configureApiClient(baseUrl: string, token: string | null = null)
 }
 
 function isDesktopIpcMode(): boolean {
-  return Boolean(apiBaseUrl && apiSessionToken);
+  return Boolean(apiBaseUrl && apiSessionToken && isTauriDesktop());
 }
 
 function resolveApiUrl(path: string): string {
@@ -508,17 +512,10 @@ export async function uploadAsset(file: File): Promise<UploadedAssetResponse> {
 
 // --- AI Prompt Bar API (unified for Web + Tauri Desktop) ---
 
-export interface AiConfigResponse {
-  enabled: boolean;
-  providers: AiProviderConfigSummary[];
-}
-
-export interface AiModelsResponse {
-  providers: AiProviderModelsGroup[];
-}
+export type AiConfigResponse = DesktopAiConfigResponse;
 
 export interface AiChatRequest {
-  providerId: AiProviderId;
+  providerId: DesktopAiProviderId;
   model: string;
   mode: AiPromptMode;
   scope: AiPromptScope;
@@ -527,20 +524,23 @@ export interface AiChatRequest {
   selectionText?: string;
 }
 
-export function getAiConfig(): Promise<AiConfigResponse> {
+export async function getAiConfig(): Promise<AiConfigResponse> {
   if (isDesktopIpcMode()) {
     return getDesktopAiConfig();
   }
-  return requestJson<AiConfigResponse>('/api/ai/config');
+  const config = await requestJson<{ providers: AiProviderConfigSummary[] }>('/api/ai/config');
+  const providers = config.providers.filter(({ id }) => isAiProviderId(id));
+  return { enabled: providers.some(({ configured }) => configured), providers };
 }
 
-export function getAiModels(refresh = false): Promise<AiModelsResponse> {
+export async function getAiModels(refresh = false): Promise<DesktopAiModelsResponse> {
   if (isDesktopIpcMode()) {
     return getDesktopAiModels(refresh);
   }
-  return requestJson<AiModelsResponse>(
+  const models = await requestJson<{ providers: AiProviderModelsGroup[] }>(
     refresh ? '/api/ai/models?refresh=1' : '/api/ai/models',
   );
+  return { providers: models.providers.filter(({ providerId }) => isAiProviderId(providerId)) };
 }
 
 export async function streamAiChat(
@@ -601,11 +601,16 @@ export async function streamAiChat(
           return;
         }
         callbacks.onError(
-          err instanceof Error ? err.message : 'Kunde inte starta AI-anropet.',
+          typeof err === 'string' ? err : err instanceof Error ? err.message : 'Kunde inte starta AI-anropet.',
         );
         finish();
       });
     });
+  }
+
+  if (!isAiProviderId(req.providerId)) {
+    callbacks.onError('Ogiltig AI-leverantör.');
+    return;
   }
 
   let res: Response;
