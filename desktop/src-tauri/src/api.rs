@@ -744,7 +744,7 @@ mod tests {
             main_folder: Some(dir.path().to_string_lossy().to_string()),
             inbox_dir: Some("inbox".to_string()),
             assets_dir: Some("attachments".to_string()),
-            focus_with_typewriter: false,
+            ..Default::default()
         };
         let resolved = resolve_settings(stored);
         let token = "test-session-token-123".to_string();

@@ -22,7 +22,10 @@ import {
   uploadAsset,
 } from './api';
 import { BigSearchModal, type BigSearchOpenResult } from './components/BigSearchModal';
-import { DesktopSettingsModal } from './components/DesktopSettingsModal';
+import {
+  type AppearanceSettings,
+  DesktopSettingsModal,
+} from './components/DesktopSettingsModal';
 import { DesktopSidebar } from './components/DesktopSidebar';
 import { DesktopTabBar } from './components/DesktopTabBar';
 import { ConflictCompareView } from './components/ConflictCompareView';
@@ -71,6 +74,7 @@ import {
   type UpdateDesktopSettingsInput,
 } from './lib/desktop';
 import { resolveRelativeMarkdownLink } from './lib/markdown-link';
+import { DEFAULT_PALETTE_ID, normalizePaletteId } from './lib/palettes';
 import { useFocusMode } from './lib/useFocusMode';
 import {
   applyFileRenamedOrMoved,
@@ -146,6 +150,8 @@ import {
   loadExpandedDirs,
   loadLastOpenFile,
   loadLineWidth,
+  loadPaletteId,
+  loadRawThemeMode,
   loadRecentFiles,
   loadSidebarOpen,
   loadThemeMode,
@@ -156,6 +162,7 @@ import {
   saveExpandedDirs,
   saveLastOpenFile,
   saveLineWidth,
+  savePaletteId,
   saveRecentFiles,
   saveSidebarOpen,
   saveThemeMode,
@@ -404,7 +411,24 @@ export function App() {
   const [modalError, setModalError] = useState<string | null>(null);
 
   // Theme, writing modes & status bar state
-  const [themeMode, setThemeMode] = useState<ThemeMode>(loadThemeMode);
+  const [committedAppearance, setCommittedAppearance] = useState<AppearanceSettings>(() => ({
+    mode: loadThemeMode(),
+    paletteId: IS_DESKTOP_APP ? loadPaletteId() : DEFAULT_PALETTE_ID,
+  }));
+  const [previewAppearance, setPreviewAppearance] = useState<AppearanceSettings | null>(null);
+  const activeAppearance = previewAppearance ?? committedAppearance;
+  const [systemDark, setSystemDark] = useState<boolean>(() =>
+    typeof window !== 'undefined' && window.matchMedia
+      ? window.matchMedia('(prefers-color-scheme: dark)').matches
+      : false,
+  );
+  const userChangedAppearanceRef = useRef<boolean>(false);
+  const appearancePersistSeqRef = useRef<number>(0);
+  const appearancePersistChainRef = useRef<Promise<void>>(Promise.resolve());
+  const lastConfirmedAppearanceRef = useRef<AppearanceSettings>(committedAppearance);
+  const lastWindowThemeModeRef = useRef<ThemeMode | null>(null);
+  const windowThemeSeqRef = useRef<number>(0);
+  const settingsReturnFocusRef = useRef<HTMLElement | null>(null);
   const [lineWidth, setLineWidth] = useState<LineWidthMode>(loadLineWidth);
   const { focusMode, setFocusMode, typewriterMode, setTypewriterMode } = useFocusMode({
     autoTypewriterInFocus: Boolean(IS_DESKTOP_APP && desktopSettings?.focusWithTypewriter),
@@ -688,28 +712,43 @@ export function App() {
 
   const tree = useMemo(() => buildFileTree(dirs, files), [dirs, files]);
 
-  // Apply light/dark theme to <html data-theme="..."> + <meta name="theme-color"> for PWA
+  // Keep system color scheme listener active so switching back to "system" always resolves cleanly
   useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
-    const apply = () => {
-      const resolved =
-        themeMode === 'system' ? (mq.matches ? 'dark' : 'light') : themeMode;
-      document.documentElement.setAttribute('data-theme', resolved);
-      document.documentElement.style.colorScheme = resolved;
+    setSystemDark(mq.matches);
+    const onChange = (e: MediaQueryListEvent) => setSystemDark(e.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  // Apply light/dark theme + desktop palette to <html> and <meta name="theme-color"> for PWA
+  useEffect(() => {
+    const resolved =
+      activeAppearance.mode === 'system' ? (systemDark ? 'dark' : 'light') : activeAppearance.mode;
+    document.documentElement.setAttribute('data-theme', resolved);
+    document.documentElement.style.colorScheme = resolved;
+    if (IS_DESKTOP_APP) {
+      document.documentElement.setAttribute('data-desktop', 'true');
+      document.documentElement.setAttribute('data-palette', activeAppearance.paletteId);
+      if (lastWindowThemeModeRef.current !== activeAppearance.mode) {
+        lastWindowThemeModeRef.current = activeAppearance.mode;
+        const seq = ++windowThemeSeqRef.current;
+        void setDesktopWindowTheme(activeAppearance.mode)
+          .catch(() => {
+            if (windowThemeSeqRef.current === seq) {
+              lastWindowThemeModeRef.current = null;
+            }
+          });
+      }
+    } else {
+      document.documentElement.removeAttribute('data-palette');
       const themeMeta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
       if (themeMeta) {
         themeMeta.content = resolved === 'dark' ? '#1A1A1D' : '#FCFCFB';
       }
-      if (IS_DESKTOP_APP) {
-        void setDesktopWindowTheme(themeMode).catch(() => {});
-      }
-    };
-    apply();
-    if (themeMode === 'system') {
-      mq.addEventListener('change', apply);
-      return () => mq.removeEventListener('change', apply);
     }
-  }, [themeMode]);
+  }, [activeAppearance.mode, activeAppearance.paletteId, systemDark]);
 
   // Update browser tab title to show current document name (+ unsaved dot)
   useEffect(() => {
@@ -725,11 +764,6 @@ export function App() {
     const hasUnsaved = isDirty || (Boolean(doc.isDraft) && doc.content.length > 0);
     document.title = hasUnsaved ? `• ${displayName}` : displayName;
   }, [authState, doc?.name, doc?.isDraft, doc?.content, isDirty, viewport, mobileScreen]);
-
-  const handleChangeTheme = useCallback((mode: ThemeMode) => {
-    setThemeMode(mode);
-    saveThemeMode(mode);
-  }, []);
 
   const handleChangeLineWidth = useCallback((mode: LineWidthMode) => {
     setLineWidth(mode);
@@ -832,6 +866,48 @@ export function App() {
       }, options?.durationMs ?? 3000);
     },
     [],
+  );
+
+  const handleChangeTheme = useCallback(
+    (mode: ThemeMode) => {
+      userChangedAppearanceRef.current = true;
+      if (!IS_DESKTOP_APP) {
+        setCommittedAppearance((prev) => ({ ...prev, mode }));
+        saveThemeMode(mode);
+        return;
+      }
+
+      const seq = ++appearancePersistSeqRef.current;
+      setCommittedAppearance((prev) => ({ ...prev, mode }));
+
+      appearancePersistChainRef.current = appearancePersistChainRef.current
+        .then(async () => {
+          const updated = await updateDesktopSettings({ themeMode: mode });
+          const nextAppearance: AppearanceSettings = {
+            mode: updated.themeMode,
+            paletteId: normalizePaletteId(updated.paletteId),
+          };
+          lastConfirmedAppearanceRef.current = nextAppearance;
+          saveThemeMode(nextAppearance.mode);
+          savePaletteId(nextAppearance.paletteId);
+          setDesktopSettings(updated);
+          if (appearancePersistSeqRef.current === seq) {
+            setCommittedAppearance(nextAppearance);
+          }
+        })
+        .catch((err) => {
+          if (appearancePersistSeqRef.current !== seq) return;
+          const rollback = lastConfirmedAppearanceRef.current;
+          setCommittedAppearance(rollback);
+          saveThemeMode(rollback.mode);
+          savePaletteId(rollback.paletteId);
+          showToast(
+            err instanceof Error ? err.message : 'Kunde inte spara ljushetsläge.',
+            { durationMs: 5000 },
+          );
+        });
+    },
+    [showToast],
   );
 
   const applyQueueWrite = useCallback((res: QueueWriteResult) => {
@@ -2145,6 +2221,40 @@ export function App() {
           if (cancelled) return;
           configureApiClient(cfg.baseUrl, cfg.token);
           setDesktopSettings(settings);
+          if (!userChangedAppearanceRef.current) {
+            const filePalette = normalizePaletteId(settings.paletteId);
+            const rawLocalMode = loadRawThemeMode();
+            if (!settings.themeModePresent && !settings.corruptReset && rawLocalMode) {
+              const migratedDraft: AppearanceSettings = { mode: rawLocalMode, paletteId: filePalette };
+              lastConfirmedAppearanceRef.current = migratedDraft;
+              setCommittedAppearance(migratedDraft);
+              savePaletteId(filePalette);
+              void updateDesktopSettings({ themeMode: rawLocalMode })
+                .then((migrated) => {
+                  const confirmed: AppearanceSettings = {
+                    mode: migrated.themeMode,
+                    paletteId: normalizePaletteId(migrated.paletteId),
+                  };
+                  lastConfirmedAppearanceRef.current = confirmed;
+                  saveThemeMode(confirmed.mode);
+                  savePaletteId(confirmed.paletteId);
+                  if (!userChangedAppearanceRef.current) {
+                    setDesktopSettings(migrated);
+                    setCommittedAppearance(confirmed);
+                  }
+                })
+                .catch(() => {});
+            } else {
+              const confirmed: AppearanceSettings = {
+                mode: settings.themeMode,
+                paletteId: filePalette,
+              };
+              lastConfirmedAppearanceRef.current = confirmed;
+              setCommittedAppearance(confirmed);
+              saveThemeMode(confirmed.mode);
+              savePaletteId(confirmed.paletteId);
+            }
+          }
           mainFolderRef.current = settings.mainFolder ?? null;
           hasMainFolderRef.current = settings.mainFolderStatus === 'ok';
           setRecentFiles(
@@ -4188,7 +4298,6 @@ export function App() {
       setDesktopSettings(updated);
       hasMainFolderRef.current = updated.mainFolderStatus === 'ok';
       bootstrappedAuthRef.current = true;
-      setShowDesktopSettings(false);
 
       if (updated.mainFolderStatus === 'ok') {
         setIndexLoading(true);
@@ -4220,16 +4329,56 @@ export function App() {
     showToast,
   ]);
 
+  const handleCloseDesktopSettings = useCallback(() => {
+    setPreviewAppearance(null);
+    setDesktopSettingsError(null);
+    setShowDesktopSettings(false);
+    const returnEl = settingsReturnFocusRef.current;
+    settingsReturnFocusRef.current = null;
+    if (returnEl) {
+      requestAnimationFrame(() => {
+        if (returnEl.isConnected) returnEl.focus();
+      });
+    }
+  }, []);
+
   const handleSaveDesktopSettings = useCallback(
     async (input: UpdateDesktopSettingsInput) => {
       if (!IS_DESKTOP_APP) return;
+      userChangedAppearanceRef.current = true;
+      const hasAnyChanges = Object.keys(input).length > 0;
+      if (!hasAnyChanges) {
+        handleCloseDesktopSettings();
+        return;
+      }
+
+      const hasFolderChanges =
+        input.mainFolder !== undefined ||
+        input.inboxDir !== undefined ||
+        input.assetsDir !== undefined;
       setDesktopSettingsBusy(true);
       setDesktopSettingsError(null);
       try {
         const updated = await updateDesktopSettings(input);
         setDesktopSettings(updated);
+        const nextAppearance: AppearanceSettings = {
+          mode: updated.themeMode,
+          paletteId: normalizePaletteId(updated.paletteId),
+        };
+        lastConfirmedAppearanceRef.current = nextAppearance;
+        setCommittedAppearance(nextAppearance);
+        saveThemeMode(nextAppearance.mode);
+        savePaletteId(nextAppearance.paletteId);
+        setPreviewAppearance(null);
         setShowDesktopSettings(false);
-        if (updated.mainFolderStatus === 'ok') {
+        const returnEl = settingsReturnFocusRef.current;
+        settingsReturnFocusRef.current = null;
+        if (returnEl) {
+          requestAnimationFrame(() => {
+            if (returnEl.isConnected) returnEl.focus();
+          });
+        }
+        if (hasFolderChanges && updated.mainFolderStatus === 'ok') {
           void refreshIndex();
         }
         showToast('Inställningar sparade');
@@ -4245,7 +4394,7 @@ export function App() {
         setDesktopSettingsBusy(false);
       }
     },
-    [refreshIndex, showToast],
+    [handleCloseDesktopSettings, refreshIndex, showToast],
   );
 
   const handleTrashFile = useCallback(
@@ -4828,7 +4977,7 @@ export function App() {
             lineWidth={lineWidth}
             typewriterMode={typewriterMode}
             focusMode={focusMode}
-            themeMode={themeMode}
+            themeMode={activeAppearance.mode}
             menuOpen={menuOpen}
             menuRef={menuRef}
             isDesktopApp={IS_DESKTOP_APP}
@@ -4905,8 +5054,18 @@ export function App() {
             onOpenDesktopSettings={
               IS_DESKTOP_APP
                 ? () => {
+                    const activeEl = document.activeElement;
+                    let returnTarget: HTMLElement | null = null;
+                    if (activeEl instanceof HTMLElement) {
+                      const wrapper = activeEl.closest('.menu-wrapper');
+                      const triggerBtn = wrapper?.querySelector<HTMLElement>('button');
+                      returnTarget =
+                        triggerBtn && activeEl.closest('.dropdown-menu') ? triggerBtn : activeEl;
+                    }
+                    settingsReturnFocusRef.current = returnTarget;
                     setMenuOpen(false);
                     setDesktopSettingsError(null);
+                    setPreviewAppearance(null);
                     setShowDesktopSettings(true);
                   }
                 : undefined
@@ -5454,11 +5613,14 @@ export function App() {
       {IS_DESKTOP_APP && showDesktopSettings && desktopSettings && (
         <DesktopSettingsModal
           settings={desktopSettings}
+          committedAppearance={committedAppearance}
+          systemDark={systemDark}
           busy={desktopSettingsBusy}
           error={desktopSettingsError}
           onPickMainFolder={handlePickMainFolder}
+          onPreviewAppearance={setPreviewAppearance}
           onSaveSettings={handleSaveDesktopSettings}
-          onClose={() => setShowDesktopSettings(false)}
+          onClose={handleCloseDesktopSettings}
         />
       )}
 

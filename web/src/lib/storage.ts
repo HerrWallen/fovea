@@ -1,7 +1,10 @@
+import { DEFAULT_PALETTE_ID, normalizePaletteId, type PaletteId } from './palettes';
+
 const RECENT_FILES_KEY = 'simp-md:recent-files';
 const SIDEBAR_OPEN_KEY = 'simp-md:sidebar-open';
 const EXPANDED_DIRS_KEY = 'simp-md:expanded-dirs';
 const THEME_MODE_KEY = 'simp-md:theme-mode';
+const PALETTE_ID_KEY = 'simp-md:palette';
 const LINE_WIDTH_KEY = 'simp-md:line-width';
 const LAST_OPEN_FILE_KEY = 'simp-md:last-open-file';
 const ZOOMED_DIR_KEY = 'simp-md:zoomed-dir';
@@ -88,19 +91,39 @@ export function clearLastOpenFile(storage: Pick<Storage, 'removeItem'> = localSt
 export type ThemeMode = 'system' | 'light' | 'dark';
 export type LineWidthMode = 'narrow' | 'normal' | 'wide';
 
-export function loadThemeMode(): ThemeMode {
+export function loadRawThemeMode(): ThemeMode | null {
   try {
     const raw = localStorage.getItem(THEME_MODE_KEY);
     if (raw === 'light' || raw === 'dark' || raw === 'system') return raw;
-    return 'system';
+    return null;
   } catch {
-    return 'system';
+    return null;
   }
+}
+
+export function loadThemeMode(): ThemeMode {
+  return loadRawThemeMode() ?? 'system';
 }
 
 export function saveThemeMode(mode: ThemeMode): void {
   try {
     localStorage.setItem(THEME_MODE_KEY, mode);
+  } catch {
+    // Ignore
+  }
+}
+
+export function loadPaletteId(): PaletteId {
+  try {
+    return normalizePaletteId(localStorage.getItem(PALETTE_ID_KEY));
+  } catch {
+    return DEFAULT_PALETTE_ID;
+  }
+}
+
+export function savePaletteId(paletteId: PaletteId): void {
+  try {
+    localStorage.setItem(PALETTE_ID_KEY, normalizePaletteId(paletteId));
   } catch {
     // Ignore
   }

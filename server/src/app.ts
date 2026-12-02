@@ -33,6 +33,7 @@ const PUBLIC_EXACT_PATHS = new Set([
   '/manifest.webmanifest',
   '/icon.svg',
   '/sw.js',
+  '/theme-boot.js',
   '/favicon.ico',
 ]);
 

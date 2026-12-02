@@ -404,8 +404,8 @@ export function EditorToolbar({
             className="sm-icon-btn"
             title={
               isDesktopApp
-                ? 'Fler val (Huvudmapp, Inställningar, Tema)'
-                : 'Fler val (Döp om, Flytta, Tema, Logga ut)'
+                ? 'Fler val (Huvudmapp, Inställningar, Ljust/mörkt)'
+                : 'Fler val (Döp om, Flytta, Ljust/mörkt, Logga ut)'
             }
             aria-label="Fler val"
             aria-expanded={menuOpen}
@@ -531,7 +531,7 @@ export function EditorToolbar({
                 </>
               )}
 
-              <div className="dropdown-section-label">Tema</div>
+              <div className="dropdown-section-label">Ljust/mörkt</div>
               {(
                 [
                   ['system', 'System', Monitor],

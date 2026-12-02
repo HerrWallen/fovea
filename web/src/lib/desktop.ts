@@ -11,6 +11,11 @@ export interface DesktopSettings {
   inboxDirCustom: boolean;
   assetsDir: string;
   focusWithTypewriter: boolean;
+  themeMode: 'system' | 'light' | 'dark';
+  themeModeConfigured: boolean;
+  themeModePresent: boolean;
+  paletteId: string;
+  corruptReset: boolean;
 }
 
 export interface UpdateDesktopSettingsInput {
@@ -18,6 +23,8 @@ export interface UpdateDesktopSettingsInput {
   inboxDir?: string;
   assetsDir?: string;
   focusWithTypewriter?: boolean;
+  themeMode?: 'system' | 'light' | 'dark';
+  paletteId?: string;
 }
 
 export interface DesktopApiProxyResponse {

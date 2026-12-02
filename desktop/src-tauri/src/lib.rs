@@ -18,8 +18,8 @@ use crate::api::{
     build_router, dispatch_ipc_request, dispatch_uri_scheme_request, ApiProxyResponse, AppState,
 };
 use crate::settings::{
-    apply_settings_update, load_stored_settings, resolve_settings, save_stored_settings,
-    DesktopSettingsResponse, ResolvedFolderState, UpdateSettingsInput,
+    apply_settings_update, load_stored_settings_with_status, resolve_settings,
+    save_stored_settings, DesktopSettingsResponse, ResolvedFolderState, UpdateSettingsInput,
 };
 
 pub const API_SCHEME: &str = "simpapi";
@@ -359,8 +359,11 @@ pub fn run() {
                 .app_config_dir()
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
 
-            let stored = load_stored_settings(&config_dir);
-            let resolved = resolve_settings(stored);
+            let loaded = load_stored_settings_with_status(&config_dir);
+            let mut resolved = resolve_settings(loaded.stored);
+            resolved.theme_mode_present = loaded.theme_mode_present;
+            resolved.corrupt_reset = loaded.corrupt_reset;
+            let startup_theme_mode = resolved.stored.theme_mode.clone();
             if let Ok(mut guard) = shared_settings.write() {
                 *guard = resolved;
             }
@@ -442,9 +445,16 @@ pub fn run() {
 
             app.set_menu(menu)?;
 
-            #[cfg(target_os = "macos")]
             if let Some(window) = app.get_webview_window("main") {
+                let target_theme = match startup_theme_mode.as_deref() {
+                    Some("dark") => Some(tauri::Theme::Dark),
+                    Some("light") => Some(tauri::Theme::Light),
+                    _ => None,
+                };
+                let _ = window.set_theme(target_theme);
+                #[cfg(target_os = "macos")]
                 sync_window_corner_radius(&window.as_ref().window(), &fullscreen_corners_setup);
+                let _ = window.show();
             }
 
             Ok(())

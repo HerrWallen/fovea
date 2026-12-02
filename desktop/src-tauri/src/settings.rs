@@ -1,23 +1,48 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::fs_service::{validate_relative_dir_path, ApiError};
 
 pub const DEFAULT_ASSETS_DIR: &str = "attachments";
+pub const DEFAULT_THEME_MODE: &str = "system";
+pub const DEFAULT_PALETTE_ID: &str = "salvia";
+
+pub fn is_valid_theme_mode(mode: &str) -> bool {
+    matches!(mode, "system" | "light" | "dark")
+}
+
+pub fn is_valid_palette_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 32
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct StoredSettings {
+    #[serde(default)]
     pub main_folder: Option<String>,
     /// `None` = auto-detect ("inbox" if `<mainFolder>/inbox` exists, else "").
     /// `Some(s)` = explicit relative directory path ("" means root of main folder).
+    #[serde(default)]
     pub inbox_dir: Option<String>,
     /// Relative directory path for image attachments. Defaults to "attachments".
+    #[serde(default)]
     pub assets_dir: Option<String>,
     /// Whether entering Focus mode should automatically turn on typewriter scrolling.
     #[serde(default)]
     pub focus_with_typewriter: bool,
+    /// Preferred light/dark mode ("system" | "light" | "dark").
+    #[serde(default)]
+    pub theme_mode: Option<String>,
+    /// Selected palette ID (e.g. "salvia", "nord", "gruvbox").
+    #[serde(default)]
+    pub palette_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -30,15 +55,22 @@ pub struct DesktopSettingsResponse {
     pub inbox_dir_custom: bool,
     pub assets_dir: String,
     pub focus_with_typewriter: bool,
+    pub theme_mode: String,
+    pub theme_mode_configured: bool,
+    pub theme_mode_present: bool,
+    pub palette_id: String,
+    pub corrupt_reset: bool,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateSettingsInput {
     pub main_folder: Option<String>,
     pub inbox_dir: Option<String>,
     pub assets_dir: Option<String>,
     pub focus_with_typewriter: Option<bool>,
+    pub theme_mode: Option<String>,
+    pub palette_id: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -49,10 +81,33 @@ pub struct ResolvedFolderState {
     pub main_folder_error: Option<String>,
     pub effective_inbox_dir: String,
     pub effective_assets_dir: String,
+    pub theme_mode_present: bool,
+    pub corrupt_reset: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct LoadedStoredSettings {
+    pub stored: StoredSettings,
+    pub theme_mode_present: bool,
+    pub corrupt_reset: bool,
 }
 
 impl ResolvedFolderState {
     pub fn to_response(&self) -> DesktopSettingsResponse {
+        let theme_mode = self
+            .stored
+            .theme_mode
+            .as_deref()
+            .filter(|m| is_valid_theme_mode(m))
+            .unwrap_or(DEFAULT_THEME_MODE)
+            .to_string();
+        let palette_id = self
+            .stored
+            .palette_id
+            .as_deref()
+            .filter(|p| is_valid_palette_id(p))
+            .unwrap_or(DEFAULT_PALETTE_ID)
+            .to_string();
         DesktopSettingsResponse {
             main_folder: self.stored.main_folder.clone(),
             main_folder_status: self.main_folder_status.clone(),
@@ -61,6 +116,11 @@ impl ResolvedFolderState {
             inbox_dir_custom: self.stored.inbox_dir.is_some(),
             assets_dir: self.effective_assets_dir.clone(),
             focus_with_typewriter: self.stored.focus_with_typewriter,
+            theme_mode,
+            theme_mode_configured: self.stored.theme_mode.is_some(),
+            theme_mode_present: self.theme_mode_present || self.stored.theme_mode.is_some(),
+            palette_id,
+            corrupt_reset: self.corrupt_reset,
         }
     }
 }
@@ -69,12 +129,96 @@ pub fn settings_file_path(config_dir: &Path) -> PathBuf {
     config_dir.join("settings.json")
 }
 
-pub fn load_stored_settings(config_dir: &Path) -> StoredSettings {
+fn backup_corrupt_settings(config_dir: &Path, path: &Path) -> Result<(), ApiError> {
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let mut candidate = config_dir.join(format!("settings.json.corrupt-{millis}"));
+    let mut suffix = 1u32;
+    while candidate.exists() {
+        candidate = config_dir.join(format!("settings.json.corrupt-{millis}-{suffix}"));
+        suffix += 1;
+    }
+    if fs::rename(path, &candidate).is_ok() {
+        return Ok(());
+    }
+    fs::copy(path, &candidate).map_err(|e| {
+        ApiError::internal(format!(
+            "Kunde inte säkerhetskopiera trasig settings.json: {e}"
+        ))
+    })?;
+    Ok(())
+}
+
+pub fn load_stored_settings_with_status(config_dir: &Path) -> LoadedStoredSettings {
     let path = settings_file_path(config_dir);
-    let Ok(raw) = fs::read_to_string(&path) else {
-        return StoredSettings::default();
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            return LoadedStoredSettings {
+                stored: StoredSettings::default(),
+                theme_mode_present: false,
+                corrupt_reset: false,
+            };
+        }
+        Err(_) => {
+            let _ = backup_corrupt_settings(config_dir, &path);
+            return LoadedStoredSettings {
+                stored: StoredSettings::default(),
+                theme_mode_present: false,
+                corrupt_reset: true,
+            };
+        }
     };
-    serde_json::from_str::<StoredSettings>(&raw).unwrap_or_default()
+
+    let Ok(serde_json::Value::Object(map)) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        let _ = backup_corrupt_settings(config_dir, &path);
+        return LoadedStoredSettings {
+            stored: StoredSettings::default(),
+            theme_mode_present: false,
+            corrupt_reset: true,
+        };
+    };
+
+    let theme_mode_present = map.contains_key("themeMode");
+    let stored = StoredSettings {
+        main_folder: map
+            .get("mainFolder")
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
+        inbox_dir: map
+            .get("inboxDir")
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
+        assets_dir: map
+            .get("assetsDir")
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
+        focus_with_typewriter: map
+            .get("focusWithTypewriter")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        theme_mode: map
+            .get("themeMode")
+            .and_then(|v| v.as_str())
+            .filter(|m| is_valid_theme_mode(m))
+            .map(str::to_string),
+        palette_id: map
+            .get("paletteId")
+            .and_then(|v| v.as_str())
+            .filter(|p| is_valid_palette_id(p))
+            .map(str::to_string),
+    };
+    LoadedStoredSettings {
+        stored,
+        theme_mode_present,
+        corrupt_reset: false,
+    }
+}
+
+pub fn load_stored_settings(config_dir: &Path) -> StoredSettings {
+    load_stored_settings_with_status(config_dir).stored
 }
 
 pub fn save_stored_settings(config_dir: &Path, settings: &StoredSettings) -> Result<(), ApiError> {
@@ -82,6 +226,19 @@ pub fn save_stored_settings(config_dir: &Path, settings: &StoredSettings) -> Res
         ApiError::internal(format!("Kunde inte skapa konfigurationsmapp: {e}"))
     })?;
     let path = settings_file_path(config_dir);
+    if path.exists() {
+        let needs_backup = match fs::read(&path) {
+            Ok(bytes) => !matches!(
+                serde_json::from_slice::<serde_json::Value>(&bytes),
+                Ok(serde_json::Value::Object(_))
+            ),
+            Err(err) if err.kind() == ErrorKind::NotFound => false,
+            Err(_) => true,
+        };
+        if needs_backup {
+            backup_corrupt_settings(config_dir, &path)?;
+        }
+    }
     let json = serde_json::to_string_pretty(settings)
         .map_err(|e| ApiError::internal(format!("Kunde inte serialisera inställningar: {e}")))?;
 
@@ -161,6 +318,8 @@ pub fn resolve_settings(stored: StoredSettings) -> ResolvedFolderState {
             main_folder_error: None,
             effective_inbox_dir,
             effective_assets_dir,
+            theme_mode_present: false,
+            corrupt_reset: false,
         };
     };
 
@@ -179,6 +338,8 @@ pub fn resolve_settings(stored: StoredSettings) -> ResolvedFolderState {
                 main_folder_error: None,
                 effective_inbox_dir,
                 effective_assets_dir,
+                theme_mode_present: false,
+                corrupt_reset: false,
             }
         }
         Err(msg) => {
@@ -195,6 +356,8 @@ pub fn resolve_settings(stored: StoredSettings) -> ResolvedFolderState {
                 main_folder_error: Some(msg),
                 effective_inbox_dir,
                 effective_assets_dir,
+                theme_mode_present: false,
+                corrupt_reset: false,
             }
         }
     }
@@ -239,6 +402,30 @@ pub fn apply_settings_update(
         next.focus_with_typewriter = focus_with_typewriter;
     }
 
+    if let Some(raw_theme_mode) = input.theme_mode {
+        let trimmed = raw_theme_mode.trim();
+        if !is_valid_theme_mode(trimmed) {
+            return Err(ApiError::new(
+                400,
+                "invalid_theme_mode",
+                "Ogiltigt ljushetsläge. Tillåtna värden är system, light eller dark.",
+            ));
+        }
+        next.theme_mode = Some(trimmed.to_string());
+    }
+
+    if let Some(raw_palette_id) = input.palette_id {
+        let trimmed = raw_palette_id.trim();
+        if !is_valid_palette_id(trimmed) {
+            return Err(ApiError::new(
+                400,
+                "invalid_palette_id",
+                "Ogiltigt palett-ID.",
+            ));
+        }
+        next.palette_id = Some(trimmed.to_string());
+    }
+
     Ok(resolve_settings(next))
 }
 
@@ -257,7 +444,12 @@ mod tests {
         assert_eq!(resolved.effective_assets_dir, "attachments");
         assert_eq!(resolved.effective_inbox_dir, "");
         assert!(!resolved.stored.focus_with_typewriter);
-        assert!(!resolved.to_response().focus_with_typewriter);
+        let resp = resolved.to_response();
+        assert!(!resp.focus_with_typewriter);
+        assert_eq!(resp.theme_mode, "system");
+        assert!(!resp.theme_mode_configured);
+        assert_eq!(resp.palette_id, "salvia");
+        assert!(!resp.corrupt_reset);
     }
 
     #[test]
@@ -270,9 +462,7 @@ mod tests {
             &StoredSettings::default(),
             UpdateSettingsInput {
                 main_folder: Some(vault_dir.path().to_string_lossy().to_string()),
-                inbox_dir: None,
-                assets_dir: None,
-                focus_with_typewriter: None,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -295,10 +485,8 @@ mod tests {
         let err = apply_settings_update(
             &StoredSettings::default(),
             UpdateSettingsInput {
-                main_folder: None,
                 inbox_dir: Some("../utanfor".to_string()),
-                assets_dir: None,
-                focus_with_typewriter: None,
+                ..Default::default()
             },
         )
         .unwrap_err();
@@ -308,10 +496,8 @@ mod tests {
         let err_hidden = apply_settings_update(
             &StoredSettings::default(),
             UpdateSettingsInput {
-                main_folder: None,
-                inbox_dir: None,
                 assets_dir: Some(".secret".to_string()),
-                focus_with_typewriter: None,
+                ..Default::default()
             },
         )
         .unwrap_err();
@@ -321,10 +507,8 @@ mod tests {
         let err_abs = apply_settings_update(
             &StoredSettings::default(),
             UpdateSettingsInput {
-                main_folder: None,
                 inbox_dir: Some("/etc/passwd".to_string()),
-                assets_dir: None,
-                focus_with_typewriter: None,
+                ..Default::default()
             },
         )
         .unwrap_err();
@@ -335,9 +519,7 @@ mod tests {
     fn handles_missing_main_folder_gracefully() {
         let stored = StoredSettings {
             main_folder: Some("/nonexistent/path/simp-md-missing-12345".to_string()),
-            inbox_dir: None,
-            assets_dir: None,
-            focus_with_typewriter: false,
+            ..Default::default()
         };
         let resolved = resolve_settings(stored);
         assert_eq!(resolved.main_folder_status, "missing");
@@ -346,16 +528,25 @@ mod tests {
     }
 
     #[test]
-    fn loads_legacy_settings_json_without_focus_with_typewriter() {
+    fn loads_legacy_settings_json_without_focus_or_appearance() {
         let cfg_dir = TempDir::new().unwrap();
         let legacy_json = r#"{"mainFolder":"/tmp/anteckningar","inboxDir":"inbox","assetsDir":"attachments"}"#;
         fs::write(settings_file_path(cfg_dir.path()), legacy_json).unwrap();
 
-        let loaded = load_stored_settings(cfg_dir.path());
-        assert_eq!(loaded.main_folder.as_deref(), Some("/tmp/anteckningar"));
-        assert_eq!(loaded.inbox_dir.as_deref(), Some("inbox"));
-        assert_eq!(loaded.assets_dir.as_deref(), Some("attachments"));
-        assert!(!loaded.focus_with_typewriter);
+        let loaded = load_stored_settings_with_status(cfg_dir.path());
+        assert!(!loaded.corrupt_reset);
+        assert!(!loaded.theme_mode_present);
+        assert_eq!(loaded.stored.main_folder.as_deref(), Some("/tmp/anteckningar"));
+        assert_eq!(loaded.stored.inbox_dir.as_deref(), Some("inbox"));
+        assert_eq!(loaded.stored.assets_dir.as_deref(), Some("attachments"));
+        assert!(!loaded.stored.focus_with_typewriter);
+        assert!(loaded.stored.theme_mode.is_none());
+        assert!(loaded.stored.palette_id.is_none());
+        let resp = resolve_settings(loaded.stored).to_response();
+        assert_eq!(resp.theme_mode, "system");
+        assert!(!resp.theme_mode_configured);
+        assert!(!resp.theme_mode_present);
+        assert_eq!(resp.palette_id, "salvia");
     }
 
     #[test]
@@ -364,10 +555,8 @@ mod tests {
         let updated = apply_settings_update(
             &StoredSettings::default(),
             UpdateSettingsInput {
-                main_folder: None,
-                inbox_dir: None,
-                assets_dir: None,
                 focus_with_typewriter: Some(true),
+                ..Default::default()
             },
         )
         .unwrap();
@@ -381,14 +570,166 @@ mod tests {
         let partial = apply_settings_update(
             &reloaded,
             UpdateSettingsInput {
-                main_folder: None,
                 inbox_dir: Some("notes".to_string()),
-                assets_dir: None,
-                focus_with_typewriter: None,
+                ..Default::default()
             },
         )
         .unwrap();
         assert!(partial.stored.focus_with_typewriter);
         assert_eq!(partial.effective_inbox_dir, "notes");
+    }
+
+    #[test]
+    fn per_field_fallback_preserves_folders_on_invalid_appearance_fields() {
+        let cfg_dir = TempDir::new().unwrap();
+        let weird_json = r#"{
+            "mainFolder": "/tmp/anteckningar",
+            "inboxDir": "inbox",
+            "assetsDir": "bilder",
+            "focusWithTypewriter": true,
+            "themeMode": 42,
+            "paletteId": "OKAND PALETT!"
+        }"#;
+        fs::write(settings_file_path(cfg_dir.path()), weird_json).unwrap();
+
+        let loaded = load_stored_settings_with_status(cfg_dir.path());
+        assert!(!loaded.corrupt_reset);
+        assert!(loaded.theme_mode_present);
+        assert_eq!(loaded.stored.main_folder.as_deref(), Some("/tmp/anteckningar"));
+        assert_eq!(loaded.stored.inbox_dir.as_deref(), Some("inbox"));
+        assert_eq!(loaded.stored.assets_dir.as_deref(), Some("bilder"));
+        assert!(loaded.stored.focus_with_typewriter);
+        assert!(loaded.stored.theme_mode.is_none());
+        assert!(loaded.stored.palette_id.is_none());
+
+        let mut resolved = resolve_settings(loaded.stored);
+        resolved.theme_mode_present = loaded.theme_mode_present;
+        let resp = resolved.to_response();
+        assert_eq!(resp.theme_mode, "system");
+        assert!(!resp.theme_mode_configured);
+        assert!(resp.theme_mode_present);
+        assert_eq!(resp.palette_id, "salvia");
+    }
+
+    #[test]
+    fn partial_appearance_update_preserves_folders() {
+        let cfg_dir = TempDir::new().unwrap();
+        let vault_dir = TempDir::new().unwrap();
+        let initial = StoredSettings {
+            main_folder: Some(vault_dir.path().to_string_lossy().to_string()),
+            inbox_dir: Some("inbox".to_string()),
+            assets_dir: Some("media".to_string()),
+            focus_with_typewriter: true,
+            theme_mode: None,
+            palette_id: None,
+        };
+        let updated = apply_settings_update(
+            &initial,
+            UpdateSettingsInput {
+                theme_mode: Some("dark".to_string()),
+                palette_id: Some("nord".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        save_stored_settings(cfg_dir.path(), &updated.stored).unwrap();
+
+        let reloaded = resolve_settings(load_stored_settings(cfg_dir.path())).to_response();
+        assert_eq!(
+            reloaded.main_folder.as_deref(),
+            Some(vault_dir.path().to_string_lossy().as_ref())
+        );
+        assert_eq!(reloaded.inbox_dir, "inbox");
+        assert_eq!(reloaded.assets_dir, "media");
+        assert!(reloaded.focus_with_typewriter);
+        assert_eq!(reloaded.theme_mode, "dark");
+        assert!(reloaded.theme_mode_configured);
+        assert_eq!(reloaded.palette_id, "nord");
+
+        // Reject invalid values on update
+        let bad_mode = apply_settings_update(
+            &updated.stored,
+            UpdateSettingsInput {
+                theme_mode: Some("sepia".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert_eq!(bad_mode.status, 400);
+
+        let bad_palette = apply_settings_update(
+            &updated.stored,
+            UpdateSettingsInput {
+                palette_id: Some("Nord Upper!".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert_eq!(bad_palette.status, 400);
+    }
+
+    #[test]
+    fn corrupt_settings_json_creates_backup_and_sets_corrupt_reset() {
+        let cfg_dir = TempDir::new().unwrap();
+        let raw_corrupt = "{ inte giltig json";
+        fs::write(settings_file_path(cfg_dir.path()), raw_corrupt).unwrap();
+
+        let loaded = load_stored_settings_with_status(cfg_dir.path());
+        assert!(loaded.corrupt_reset);
+        assert_eq!(loaded.stored, StoredSettings::default());
+        assert!(!settings_file_path(cfg_dir.path()).exists());
+
+        let backups: Vec<_> = fs::read_dir(cfg_dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("settings.json.corrupt-")
+            })
+            .collect();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(fs::read_to_string(backups[0].path()).unwrap(), raw_corrupt);
+    }
+
+    #[test]
+    fn invalid_utf8_settings_json_creates_backup_and_save_aborts_if_backup_fails() {
+        let cfg_dir = TempDir::new().unwrap();
+        let raw_bytes = [0xff_u8, 0xfe, 0x00, 0x7b];
+        fs::write(settings_file_path(cfg_dir.path()), raw_bytes).unwrap();
+
+        let loaded = load_stored_settings_with_status(cfg_dir.path());
+        assert!(loaded.corrupt_reset);
+        assert_eq!(loaded.stored, StoredSettings::default());
+
+        let backups: Vec<_> = fs::read_dir(cfg_dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("settings.json.corrupt-")
+            })
+            .collect();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(fs::read(backups[0].path()).unwrap(), raw_bytes);
+
+        // Save must abort with error if an existing corrupt file cannot be backed up
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let locked_dir = TempDir::new().unwrap();
+            let corrupt_path = settings_file_path(locked_dir.path());
+            fs::write(&corrupt_path, b"not-json").unwrap();
+            let orig_perms = fs::metadata(locked_dir.path()).unwrap().permissions();
+            let mut ro_perms = orig_perms.clone();
+            ro_perms.set_mode(0o555);
+            fs::set_permissions(locked_dir.path(), ro_perms).unwrap();
+
+            let err = save_stored_settings(locked_dir.path(), &StoredSettings::default()).unwrap_err();
+            fs::set_permissions(locked_dir.path(), orig_perms).unwrap();
+            assert_eq!(err.status, 500);
+            assert_eq!(fs::read(&corrupt_path).unwrap(), b"not-json");
+        }
     }
 }
