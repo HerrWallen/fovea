@@ -9,6 +9,11 @@ use crate::fs_service::{validate_relative_dir_path, ApiError};
 pub const DEFAULT_ASSETS_DIR: &str = "attachments";
 pub const DEFAULT_THEME_MODE: &str = "system";
 pub const DEFAULT_PALETTE_ID: &str = "salvia";
+pub const DEFAULT_EXCALIDRAW_OPEN_MODE: &str = "modal";
+
+pub fn is_valid_excalidraw_open_mode(mode: &str) -> bool {
+    matches!(mode, "modal" | "tab")
+}
 
 pub fn is_valid_theme_mode(mode: &str) -> bool {
     matches!(mode, "system" | "light" | "dark")
@@ -43,6 +48,9 @@ pub struct StoredSettings {
     /// Selected palette ID (e.g. "salvia", "nord", "gruvbox").
     #[serde(default)]
     pub palette_id: Option<String>,
+    /// Preferred way to open .excalidraw.svg sketches ("modal" | "tab").
+    #[serde(default)]
+    pub excalidraw_open_mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -59,6 +67,7 @@ pub struct DesktopSettingsResponse {
     pub theme_mode_configured: bool,
     pub theme_mode_present: bool,
     pub palette_id: String,
+    pub excalidraw_open_mode: String,
     pub corrupt_reset: bool,
 }
 
@@ -71,6 +80,7 @@ pub struct UpdateSettingsInput {
     pub focus_with_typewriter: Option<bool>,
     pub theme_mode: Option<String>,
     pub palette_id: Option<String>,
+    pub excalidraw_open_mode: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -108,6 +118,13 @@ impl ResolvedFolderState {
             .filter(|p| is_valid_palette_id(p))
             .unwrap_or(DEFAULT_PALETTE_ID)
             .to_string();
+        let excalidraw_open_mode = self
+            .stored
+            .excalidraw_open_mode
+            .as_deref()
+            .filter(|m| is_valid_excalidraw_open_mode(m))
+            .unwrap_or(DEFAULT_EXCALIDRAW_OPEN_MODE)
+            .to_string();
         DesktopSettingsResponse {
             main_folder: self.stored.main_folder.clone(),
             main_folder_status: self.main_folder_status.clone(),
@@ -120,6 +137,7 @@ impl ResolvedFolderState {
             theme_mode_configured: self.stored.theme_mode.is_some(),
             theme_mode_present: self.theme_mode_present || self.stored.theme_mode.is_some(),
             palette_id,
+            excalidraw_open_mode,
             corrupt_reset: self.corrupt_reset,
         }
     }
@@ -208,6 +226,11 @@ pub fn load_stored_settings_with_status(config_dir: &Path) -> LoadedStoredSettin
             .get("paletteId")
             .and_then(|v| v.as_str())
             .filter(|p| is_valid_palette_id(p))
+            .map(str::to_string),
+        excalidraw_open_mode: map
+            .get("excalidrawOpenMode")
+            .and_then(|v| v.as_str())
+            .filter(|m| is_valid_excalidraw_open_mode(m))
             .map(str::to_string),
     };
     LoadedStoredSettings {
@@ -426,6 +449,18 @@ pub fn apply_settings_update(
         next.palette_id = Some(trimmed.to_string());
     }
 
+    if let Some(raw_mode) = input.excalidraw_open_mode {
+        let trimmed = raw_mode.trim();
+        if !is_valid_excalidraw_open_mode(trimmed) {
+            return Err(ApiError::new(
+                400,
+                "invalid_excalidraw_open_mode",
+                "Ogiltigt öppningsläge för skisser. Tillåtna värden är modal eller tab.",
+            ));
+        }
+        next.excalidraw_open_mode = Some(trimmed.to_string());
+    }
+
     Ok(resolve_settings(next))
 }
 
@@ -622,6 +657,7 @@ mod tests {
             focus_with_typewriter: true,
             theme_mode: None,
             palette_id: None,
+            excalidraw_open_mode: None,
         };
         let updated = apply_settings_update(
             &initial,

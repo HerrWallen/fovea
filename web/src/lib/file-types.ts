@@ -1,8 +1,10 @@
-export type FileCategory = 'markdown' | 'text' | 'log' | 'image' | 'pdf';
+export type FileCategory = 'markdown' | 'text' | 'log' | 'image' | 'pdf' | 'excalidraw';
 
+export const EXCALIDRAW_EXTENSION = '.excalidraw.svg';
 export const MAX_TEXT_FILE_BYTES = 2 * 1024 * 1024;
 export const MAX_IMAGE_FILE_BYTES = 25 * 1024 * 1024;
 export const MAX_PDF_FILE_BYTES = 50 * 1024 * 1024;
+export const MAX_EXCALIDRAW_FILE_BYTES = 8 * 1024 * 1024;
 
 const EDITABLE_TEXT_EXTS = new Set(['.txt', '.json', '.yaml', '.yml', '.csv']);
 const READONLY_TEXT_EXTS = new Set(['.log']);
@@ -13,6 +15,13 @@ const PDF_EXTS = new Set(['.pdf']);
 export function getFileExtension(fileName: string): string {
   const baseIdx = fileName.lastIndexOf('/');
   const base = baseIdx === -1 ? fileName : fileName.slice(baseIdx + 1);
+  if (base.startsWith('.')) return '';
+  if (
+    base.toLowerCase().endsWith(EXCALIDRAW_EXTENSION) &&
+    base.length > EXCALIDRAW_EXTENSION.length
+  ) {
+    return base.slice(base.length - EXCALIDRAW_EXTENSION.length);
+  }
   const dotIdx = base.lastIndexOf('.');
   if (dotIdx <= 0) return '';
   return base.slice(dotIdx);
@@ -20,12 +29,17 @@ export function getFileExtension(fileName: string): string {
 
 export function getFileCategory(fileName: string): FileCategory | null {
   const ext = getFileExtension(fileName).toLowerCase();
+  if (ext === EXCALIDRAW_EXTENSION) return 'excalidraw';
   if (ext === '.md') return 'markdown';
   if (EDITABLE_TEXT_EXTS.has(ext)) return 'text';
   if (READONLY_TEXT_EXTS.has(ext)) return 'log';
   if (IMAGE_EXTS.has(ext)) return 'image';
   if (PDF_EXTS.has(ext)) return 'pdf';
   return null;
+}
+
+export function isExcalidrawFileName(fileName: string): boolean {
+  return getFileCategory(fileName) === 'excalidraw';
 }
 
 export function isMarkdownFileName(fileName: string): boolean {
@@ -70,6 +84,7 @@ export function getMaxPreviewBytesForCategory(category: FileCategory | null): nu
   if (category === 'text' || category === 'log') return MAX_TEXT_FILE_BYTES;
   if (category === 'image') return MAX_IMAGE_FILE_BYTES;
   if (category === 'pdf') return MAX_PDF_FILE_BYTES;
+  if (category === 'excalidraw') return MAX_EXCALIDRAW_FILE_BYTES;
   return null;
 }
 

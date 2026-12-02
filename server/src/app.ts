@@ -48,6 +48,7 @@ const PUBLIC_EXACT_PATHS = new Set([
 function isPublicPath(urlPath: string): boolean {
   if (PUBLIC_EXACT_PATHS.has(urlPath)) return true;
   if (urlPath.startsWith('/assets/')) return true;
+  if (urlPath.startsWith('/excalidraw-assets/')) return true;
   return false;
 }
 
@@ -86,7 +87,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
             level: options.logLevel ?? 'info',
           },
     trustProxy: options.trustProxy ?? false,
-    bodyLimit: 10 * 1024 * 1024, // 10 MiB for large Markdown files
+    bodyLimit: 12 * 1024 * 1024, // 12 MiB parity with desktop Rust body cap for escaped 8 MiB SVGs
   });
 
   await app.register(fastifyCookie, {
@@ -309,6 +310,23 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     return reply.status(201).send(created);
   });
 
+  app.post<{ Body: { dir?: string; baseName?: string; content?: string } }>(
+    '/api/excalidraw',
+    async (request, reply) => {
+      const body = request.body ?? {};
+      if (body.content !== undefined && typeof body.content !== 'string') {
+        throw new HttpError(400, 'invalid_body', 'Fältet content måste vara en textsträng.');
+      }
+      const created = await fsService.createExcalidraw(
+        body.dir ?? '',
+        body.baseName ?? '',
+        body.content,
+        normalizedInboxDir,
+      );
+      return reply.status(201).send(created);
+    },
+  );
+
   app.get<{ Querystring: { path?: string } }>('/api/file', async (request) => {
     return fsService.readFile(request.query.path ?? '');
   });
@@ -343,7 +361,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
       if (asset.isSvg) {
         reply.header(
           'Content-Security-Policy',
-          "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+          "default-src 'none'; style-src 'unsafe-inline'; font-src data:; img-src data:; sandbox",
         );
       }
       if (request.method === 'HEAD') {

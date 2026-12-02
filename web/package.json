@@ -4,7 +4,10 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "sync-assets": "node scripts/sync-excalidraw-assets.mjs",
+    "predev": "npm run sync-assets",
     "dev": "vite",
+    "prebuild": "npm run sync-assets",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit"
@@ -15,6 +18,7 @@
     "@codemirror/language": "^6.11.0",
     "@codemirror/state": "^6.5.2",
     "@codemirror/view": "^6.36.5",
+    "@excalidraw/excalidraw": "^0.18.1",
     "@phosphor-icons/react": "^2.1.10",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"

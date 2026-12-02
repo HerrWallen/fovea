@@ -13,6 +13,8 @@ const TRASH_DIR_NAME: &str = ".trash";
 pub const MAX_TEXT_FILE_BYTES: u64 = 2 * 1024 * 1024;
 pub const MAX_IMAGE_FILE_BYTES: u64 = 25 * 1024 * 1024;
 pub const MAX_PDF_FILE_BYTES: u64 = 50 * 1024 * 1024;
+pub const MAX_EXCALIDRAW_FILE_BYTES: u64 = 8 * 1024 * 1024;
+pub const EXCALIDRAW_EXT: &str = ".excalidraw.svg";
 const MAX_SEARCH_FILE_BYTES: u64 = MAX_TEXT_FILE_BYTES;
 const MAX_SEARCH_FILE_HITS: usize = 50;
 const DEFAULT_SEARCH_MAX_SNIPPETS: usize = 2;
@@ -423,21 +425,45 @@ pub enum FileCategory {
     ReadOnlyLog,
     Image,
     Pdf,
+    Excalidraw,
 }
 
 pub fn get_file_category(name: &str) -> Option<FileCategory> {
-    let ext = Path::new(name)
-        .extension()
-        .and_then(|s| s.to_str())
-        .map(|s| s.to_ascii_lowercase())?;
+    let (_, raw_ext) = split_ext(name);
+    let ext = raw_ext.to_ascii_lowercase();
     match ext.as_str() {
-        "md" => Some(FileCategory::Markdown),
-        "txt" | "json" | "yaml" | "yml" | "csv" => Some(FileCategory::EditableText),
-        "log" => Some(FileCategory::ReadOnlyLog),
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" => Some(FileCategory::Image),
-        "pdf" => Some(FileCategory::Pdf),
+        ".excalidraw.svg" => Some(FileCategory::Excalidraw),
+        ".md" => Some(FileCategory::Markdown),
+        ".txt" | ".json" | ".yaml" | ".yml" | ".csv" => Some(FileCategory::EditableText),
+        ".log" => Some(FileCategory::ReadOnlyLog),
+        ".png" | ".jpg" | ".jpeg" | ".gif" | ".webp" | ".svg" => Some(FileCategory::Image),
+        ".pdf" => Some(FileCategory::Pdf),
         _ => None,
     }
+}
+
+fn base64_encode(input: &[u8]) -> String {
+    const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(((input.len() + 2) / 3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(CHARS[((n >> 18) & 63) as usize] as char);
+        out.push(CHARS[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 { CHARS[((n >> 6) & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { CHARS[(n & 63) as usize] as char } else { '=' });
+    }
+    out
+}
+
+pub fn create_empty_excalidraw_svg() -> String {
+    let payload = r##"{"type":"excalidraw","version":2,"source":"simp-md","elements":[],"appState":{"viewBackgroundColor":"#ffffff"},"files":{}}"##;
+    let encoded = base64_encode(payload.as_bytes());
+    format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 800 600\" width=\"800\" height=\"600\"><metadata><!-- payload-type:application/vnd.excalidraw+json --><!-- payload-version:2 --><!-- payload-start -->{encoded}<!-- payload-end --></metadata><rect x=\"0\" y=\"0\" width=\"800\" height=\"600\" fill=\"#ffffff\"/></svg>\n"
+    )
 }
 
 pub fn is_allowed_file(name: &str) -> bool {
@@ -462,37 +488,33 @@ fn is_markdown_file(name: &str) -> bool {
 }
 
 fn get_allowed_image_mime(file_name: &str) -> Option<&'static str> {
-    let ext = Path::new(file_name)
-        .extension()
-        .and_then(|s| s.to_str())
-        .map(|s| s.to_ascii_lowercase())?;
+    let (_, raw_ext) = split_ext(file_name);
+    let ext = raw_ext.to_ascii_lowercase();
     match ext.as_str() {
-        "png" => Some("image/png"),
-        "jpg" | "jpeg" => Some("image/jpeg"),
-        "gif" => Some("image/gif"),
-        "webp" => Some("image/webp"),
-        "svg" => Some("image/svg+xml"),
+        ".excalidraw.svg" | ".svg" => Some("image/svg+xml"),
+        ".png" => Some("image/png"),
+        ".jpg" | ".jpeg" => Some("image/jpeg"),
+        ".gif" => Some("image/gif"),
+        ".webp" => Some("image/webp"),
         _ => None,
     }
 }
 
 fn get_download_mime(file_name: &str) -> &'static str {
-    let ext = Path::new(file_name)
-        .extension()
-        .and_then(|s| s.to_str())
-        .map(|s| s.to_ascii_lowercase());
-    match ext.as_deref() {
-        Some("md") => "text/markdown; charset=utf-8",
-        Some("txt") | Some("log") => "text/plain; charset=utf-8",
-        Some("csv") => "text/csv; charset=utf-8",
-        Some("json") => "application/json; charset=utf-8",
-        Some("yaml") | Some("yml") => "text/yaml; charset=utf-8",
-        Some("pdf") => "application/pdf",
-        Some("png") => "image/png",
-        Some("jpg") | Some("jpeg") => "image/jpeg",
-        Some("gif") => "image/gif",
-        Some("webp") => "image/webp",
-        Some("svg") => "image/svg+xml",
+    let (_, raw_ext) = split_ext(file_name);
+    let ext = raw_ext.to_ascii_lowercase();
+    match ext.as_str() {
+        ".excalidraw.svg" | ".svg" => "image/svg+xml",
+        ".md" => "text/markdown; charset=utf-8",
+        ".txt" | ".log" => "text/plain; charset=utf-8",
+        ".csv" => "text/csv; charset=utf-8",
+        ".json" => "application/json; charset=utf-8",
+        ".yaml" | ".yml" => "text/yaml; charset=utf-8",
+        ".pdf" => "application/pdf",
+        ".png" => "image/png",
+        ".jpg" | ".jpeg" => "image/jpeg",
+        ".gif" => "image/gif",
+        ".webp" => "image/webp",
         _ => "application/octet-stream",
     }
 }
@@ -659,6 +681,19 @@ fn validate_pdf_head_tail(real_path: &Path, size: u64) -> Result<(), ApiError> {
 }
 
 fn split_ext(file_name: &str) -> (&str, &str) {
+    let base = file_name.rsplit('/').next().unwrap_or(file_name);
+    if base.starts_with('.') {
+        return (file_name, "");
+    }
+    if base.len() > EXCALIDRAW_EXT.len()
+        && base
+            .get(base.len() - EXCALIDRAW_EXT.len()..)
+            .map(|s| s.eq_ignore_ascii_case(EXCALIDRAW_EXT))
+            .unwrap_or(false)
+    {
+        let cut = file_name.len() - EXCALIDRAW_EXT.len();
+        return (&file_name[..cut], &file_name[cut..]);
+    }
     match file_name.rfind('.') {
         Some(idx) if idx > 0 => (&file_name[..idx], &file_name[idx..]),
         _ => (file_name, ""),
@@ -963,12 +998,17 @@ impl FsService {
         let category = get_file_category(&file_name);
         if !matches!(
             category,
-            Some(FileCategory::Markdown | FileCategory::EditableText | FileCategory::ReadOnlyLog)
+            Some(
+                FileCategory::Markdown
+                    | FileCategory::EditableText
+                    | FileCategory::ReadOnlyLog
+                    | FileCategory::Excalidraw
+            )
         ) {
             return Err(ApiError::new(
                 400,
                 "unsupported_file_type",
-                "Endast .md och tillåtna textfiler kan öppnas som text.",
+                "Endast .md, skisser (.excalidraw.svg) och tillåtna textfiler kan öppnas.",
             ));
         }
 
@@ -984,7 +1024,32 @@ impl FsService {
         }
 
         let size = meta.len();
-        if category != Some(FileCategory::Markdown) && size > MAX_TEXT_FILE_BYTES {
+        if category == Some(FileCategory::Excalidraw) && size > MAX_EXCALIDRAW_FILE_BYTES {
+            let mut details = Map::new();
+            details.insert("size".to_string(), Value::Number(size.into()));
+            details.insert(
+                "maxBytes".to_string(),
+                Value::Number(MAX_EXCALIDRAW_FILE_BYTES.into()),
+            );
+            details.insert("path".to_string(), Value::String(segments.join("/")));
+            details.insert("name".to_string(), Value::String(file_name));
+            details.insert("etag".to_string(), Value::String(format_etag(&meta)));
+            details.insert("mtime".to_string(), Value::String(format_mtime(&meta)));
+            if let Some(bt) = format_birthtime(&meta) {
+                details.insert("birthtime".to_string(), Value::String(bt));
+            }
+            return Err(ApiError::with_details(
+                413,
+                "file_too_large",
+                "Skissfilen är större än 8 MiB och kan inte öppnas i editorn.",
+                details,
+            ));
+        }
+        if !matches!(
+            category,
+            Some(FileCategory::Markdown | FileCategory::Excalidraw)
+        ) && size > MAX_TEXT_FILE_BYTES
+        {
             let mut details = Map::new();
             details.insert("size".to_string(), Value::Number(size.into()));
             details.insert(
@@ -1222,12 +1287,28 @@ impl FsService {
         }
         if !matches!(
             category,
-            Some(FileCategory::Markdown | FileCategory::EditableText)
+            Some(FileCategory::Markdown | FileCategory::EditableText | FileCategory::Excalidraw)
         ) {
             return Err(ApiError::new(
                 400,
                 "unsupported_file_type",
-                "Endast Markdown- och redigerbara textfiler kan sparas.",
+                "Endast Markdown-, skiss- och redigerbara textfiler kan sparas.",
+            ));
+        }
+        if category == Some(FileCategory::Excalidraw)
+            && (content.len() as u64) > MAX_EXCALIDRAW_FILE_BYTES
+        {
+            let mut details = Map::new();
+            details.insert("size".to_string(), Value::Number((content.len() as u64).into()));
+            details.insert(
+                "maxBytes".to_string(),
+                Value::Number(MAX_EXCALIDRAW_FILE_BYTES.into()),
+            );
+            return Err(ApiError::with_details(
+                413,
+                "file_too_large",
+                "Skissfilen överskrider gränsen på 8 MiB och kunde inte sparas.",
+                details,
             ));
         }
 
@@ -1575,7 +1656,8 @@ impl FsService {
             return Ok(format!("{trimmed}{ext}"));
         }
 
-        if !old_ext.is_empty() && trimmed.to_ascii_lowercase().ends_with(&old_ext.to_ascii_lowercase()) {
+        let (_, typed_ext) = split_ext(trimmed);
+        if !old_ext.is_empty() && typed_ext.eq_ignore_ascii_case(old_ext) {
             if trimmed.len() <= old_ext.len() {
                 return Err(ApiError::new(
                     400,
@@ -1587,7 +1669,6 @@ impl FsService {
             return Ok(format!("{stem}{old_ext}"));
         }
 
-        let (_, typed_ext) = split_ext(trimmed);
         if !typed_ext.is_empty() {
             return Err(ApiError::new(
                 400,
@@ -1827,6 +1908,150 @@ impl FsService {
         })
     }
 
+    pub fn create_excalidraw(
+        &self,
+        raw_dir: &str,
+        raw_base_name: &str,
+        content: Option<&str>,
+        auto_create_inbox_dir: &str,
+    ) -> Result<FileResponse, ApiError> {
+        let dir_segments = self.parse_relative_path(raw_dir, true)?;
+        let parent_real =
+            self.resolve_or_auto_create_parent_dir(&dir_segments, auto_create_inbox_dir)?;
+        let parent_meta = fs::metadata(&parent_real)
+            .map_err(|e| ApiError::internal(format!("Kunde inte läsa målmappen: {e}")))?;
+        if !parent_meta.is_dir() {
+            return Err(ApiError::new(
+                400,
+                "not_a_directory",
+                "Målmappen är inte en giltig mapp.",
+            ));
+        }
+
+        let trimmed = raw_base_name.trim();
+        let stem = if !trimmed.is_empty() {
+            if trimmed.contains('/')
+                || trimmed.contains('\\')
+                || trimmed.contains('\0')
+                || trimmed.contains("..")
+                || trimmed.starts_with('.')
+            {
+                return Err(ApiError::new(
+                    400,
+                    "invalid_filename",
+                    "Filnamnet innehåller ogiltiga tecken.",
+                ));
+            }
+            let lower = trimmed.to_ascii_lowercase();
+            let s = if lower.ends_with(EXCALIDRAW_EXT) {
+                &trimmed[..trimmed.len() - EXCALIDRAW_EXT.len()]
+            } else if lower.ends_with(".svg") {
+                &trimmed[..trimmed.len() - 4]
+            } else {
+                trimmed
+            };
+            if s.is_empty() || s.starts_with('.') {
+                return Err(ApiError::new(
+                    400,
+                    "invalid_filename",
+                    "Filnamnet får inte vara tomt eller börja med punkt.",
+                ));
+            }
+            s.to_string()
+        } else {
+            let now = Local::now();
+            format!("Skiss-{}", now.format("%Y-%m-%d-%H%M"))
+        };
+
+        let effective_content = match content {
+            Some(c) if !c.is_empty() => c.to_string(),
+            _ => create_empty_excalidraw_svg(),
+        };
+        if (effective_content.len() as u64) > MAX_EXCALIDRAW_FILE_BYTES {
+            let mut details = Map::new();
+            details.insert(
+                "size".to_string(),
+                Value::Number((effective_content.len() as u64).into()),
+            );
+            details.insert(
+                "maxBytes".to_string(),
+                Value::Number(MAX_EXCALIDRAW_FILE_BYTES.into()),
+            );
+            return Err(ApiError::with_details(
+                413,
+                "file_too_large",
+                "Skissfilen överskrider gränsen på 8 MiB och kunde inte skapas.",
+                details,
+            ));
+        }
+
+        let mut suffix: u32 = 1;
+        let (file_name, target_path) = loop {
+            let name = if suffix == 1 {
+                format!("{stem}{EXCALIDRAW_EXT}")
+            } else {
+                format!("{stem}-{suffix}{EXCALIDRAW_EXT}")
+            };
+            let candidate = parent_real.join(&name);
+            if fs::symlink_metadata(&candidate).is_ok() {
+                suffix += 1;
+                if suffix > 999 {
+                    return Err(ApiError::new(
+                        500,
+                        "excalidraw_collision",
+                        "Kunde inte hitta ledigt skissnamn.",
+                    ));
+                }
+                continue;
+            }
+            match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&candidate)
+            {
+                Ok(mut f) => {
+                    if let Err(e) = f.write_all(effective_content.as_bytes()).and_then(|_| f.flush()) {
+                        drop(f);
+                        let _ = fs::remove_file(&candidate);
+                        return Err(ApiError::internal(format!("Kunde inte skriva skissfil: {e}")));
+                    }
+                    break (name, candidate);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    suffix += 1;
+                    if suffix > 999 {
+                        return Err(ApiError::new(
+                            500,
+                            "excalidraw_collision",
+                            "Kunde inte hitta ledigt skissnamn.",
+                        ));
+                    }
+                    continue;
+                }
+                Err(e) => {
+                    return Err(ApiError::internal(format!("Kunde inte skapa skissfil: {e}")));
+                }
+            }
+        };
+
+        let meta = fs::metadata(&target_path)
+            .map_err(|e| ApiError::internal(format!("Kunde inte läsa filmetadata: {e}")))?;
+        let mut rel_segs = dir_segments;
+        rel_segs.push(file_name.clone());
+
+        Ok(FileResponse {
+            path: rel_segs.join("/"),
+            name: file_name,
+            content: effective_content,
+            etag: format_etag(&meta),
+            mtime: format_mtime(&meta),
+            birthtime: format_birthtime(&meta),
+            size: Some(meta.len()),
+            read_only: false,
+            encoding_warning: false,
+        })
+    }
+
     pub fn read_image_asset(
         &self,
         raw_path: &str,
@@ -1929,7 +2154,11 @@ impl FsService {
                     details,
                 ));
             }
-            if category == Some(FileCategory::Image) && size > MAX_IMAGE_FILE_BYTES {
+            if matches!(
+                category,
+                Some(FileCategory::Image | FileCategory::Excalidraw)
+            ) && size > MAX_IMAGE_FILE_BYTES
+            {
                 let mut details = Map::new();
                 details.insert("size".to_string(), Value::Number(size.into()));
                 details.insert(
@@ -3331,5 +3560,52 @@ mod tests {
                 400
             );
         }
+    }
+
+    #[test]
+    fn excalidraw_category_rename_create_limit_and_svg_asset_parity() {
+        let (_dir, svc) = make_service();
+
+        assert_eq!(
+            get_file_category("Skiss.EXCALIDRAW.SVG"),
+            Some(FileCategory::Excalidraw)
+        );
+        assert_eq!(get_file_category("vanlig.SVG"), Some(FileCategory::Image));
+        assert_eq!(get_file_category(".excalidraw.svg"), None);
+
+        let c1 = svc.create_excalidraw("", "Flode", None, "").unwrap();
+        assert_eq!(c1.name, "Flode.excalidraw.svg");
+        let c2 = svc.create_excalidraw("", "Flode", None, "").unwrap();
+        assert_eq!(c2.name, "Flode-2.excalidraw.svg");
+
+        // Låst dubbeländelse åt båda hållen
+        let bad1 = svc.rename_file(&c1.path, "Bytt.svg").unwrap_err();
+        assert_eq!(bad1.status, 400);
+        assert_eq!(bad1.code, "extension_change_forbidden");
+
+        fs::write(svc.root_real_path.join("vanlig.svg"), b"<svg/>").unwrap();
+        let bad2 = svc
+            .rename_file("vanlig.svg", "uppgraderad.excalidraw.svg")
+            .unwrap_err();
+        assert_eq!(bad2.status, 400);
+        assert_eq!(bad2.code, "extension_change_forbidden");
+
+        let renamed = svc.rename_file(&c1.path, "NyttFlode").unwrap();
+        assert_eq!(renamed.name, "NyttFlode.excalidraw.svg");
+
+        // 8 MiB-tak och ETag-konflikt
+        let too_big = format!("<svg>{}</svg>", "x".repeat((MAX_EXCALIDRAW_FILE_BYTES as usize) + 8));
+        let err_big = svc
+            .save_file(&renamed.path, &too_big, Some(&renamed.etag), false)
+            .unwrap_err();
+        assert_eq!(err_big.status, 413);
+        let err_conflict = svc
+            .save_file(&renamed.path, &c1.content, Some("stale-etag"), false)
+            .unwrap_err();
+        assert_eq!(err_conflict.status, 409);
+
+        let asset = svc.read_asset_with_options(&renamed.path, "", false).unwrap();
+        assert!(asset.is_svg);
+        assert_eq!(asset.content_type, "image/svg+xml");
     }
 }

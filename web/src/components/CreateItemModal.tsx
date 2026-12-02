@@ -1,5 +1,5 @@
 import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
-import { FileText, Folder, Plus, X } from '@phosphor-icons/react';
+import { FileText, Folder, Plus, ScribbleLoop, X } from '@phosphor-icons/react';
 import {
   CreateItemMode,
   resolveCreateDefaultDir,
@@ -19,6 +19,7 @@ interface CreateItemModalProps {
   error: string | null;
   onSubmit: (mode: CreateItemMode, targetDir: string, name: string) => void;
   onCreateSubfolder: (parentDir: string, folderName: string) => Promise<string>;
+  onCreateSketch?: (targetDir: string) => void;
   onCancel: () => void;
 }
 
@@ -34,6 +35,7 @@ export function CreateItemModal({
   error,
   onSubmit,
   onCreateSubfolder,
+  onCreateSketch,
   onCancel,
 }: CreateItemModalProps) {
   const [mode, setMode] = useState<CreateItemMode>(initialMode);
@@ -214,6 +216,18 @@ export function CreateItemModal({
           </div>
 
           <div className="modal-footer">
+            {onCreateSketch && (
+              <button
+                type="button"
+                className="btn create-sketch-shortcut-btn"
+                disabled={busy}
+                onClick={() => onCreateSketch(targetDir)}
+                title="Skapar direkt en fristående .excalidraw.svg-skiss i vald mapp"
+              >
+                <ScribbleLoop size={14} weight="regular" />
+                <span>Ny skiss</span>
+              </button>
+            )}
             <button type="button" className="btn" onClick={onCancel} disabled={busy}>
               Avbryt
             </button>

@@ -72,6 +72,32 @@ export function StatusBar({
     );
   }
 
+  if (fileCategory === 'excalidraw') {
+    return (
+      <footer className="status-bar sm-chrome" aria-label="Skiss-status">
+        <div className="status-bar-group">
+          <span>Excalidraw-skiss (.excalidraw.svg)</span>
+          {sizeLabel && (
+            <>
+              <span className="status-bar-sep">·</span>
+              <span>{sizeLabel}</span>
+            </>
+          )}
+        </div>
+        <div className="status-bar-group">
+          {readOnly && (
+            <>
+              <span className="status-bar-readonly">Läsläge</span>
+              {modifiedLabel && <span className="status-bar-sep">·</span>}
+            </>
+          )}
+          {modifiedLabel && <span>Ändrad {modifiedLabel}</span>}
+          {!modifiedLabel && createdLabel && <span>Skapad {createdLabel}</span>}
+        </div>
+      </footer>
+    );
+  }
+
   return (
     <footer className="status-bar sm-chrome" aria-label="Dokumentstatus">
       <div className="status-bar-group">

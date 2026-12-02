@@ -18,6 +18,8 @@ import {
   Moon,
   PencilSimple,
   Quotes,
+  ScribbleLoop,
+  Shapes,
   SidebarSimple,
   SignOut,
   Sun,
@@ -55,6 +57,8 @@ interface EditorToolbarProps {
   onToggleSidebar: () => void;
   onMobileBack: () => void;
   onFormat: (cmd: FormatCommand) => void;
+  onInsertNewSketch?: () => void;
+  onInsertExistingSketch?: () => void;
   onChangeLineWidth: (mode: LineWidthMode) => void;
   onToggleTypewriter: () => void;
   onToggleFocus: () => void;
@@ -99,6 +103,8 @@ export function EditorToolbar({
   onToggleSidebar,
   onMobileBack,
   onFormat,
+  onInsertNewSketch,
+  onInsertExistingSketch,
   onChangeLineWidth,
   onToggleTypewriter,
   onToggleFocus,
@@ -314,6 +320,36 @@ export function EditorToolbar({
           >
             <Code size={16} weight="regular" />
           </button>
+
+          {(onInsertNewSketch || onInsertExistingSketch) && (
+            <>
+              <span className="toolbar-divider" aria-hidden="true" />
+              {onInsertNewSketch && (
+                <button
+                  type="button"
+                  className="sm-icon-btn"
+                  title="Infoga ny skiss"
+                  aria-label="Infoga ny skiss"
+                  onMouseDown={preventBlur}
+                  onClick={onInsertNewSketch}
+                >
+                  <ScribbleLoop size={16} weight="regular" />
+                </button>
+              )}
+              {onInsertExistingSketch && (
+                <button
+                  type="button"
+                  className="sm-icon-btn"
+                  title="Infoga befintlig skiss"
+                  aria-label="Infoga befintlig skiss"
+                  onMouseDown={preventBlur}
+                  onClick={onInsertExistingSketch}
+                >
+                  <Shapes size={16} weight="regular" />
+                </button>
+              )}
+            </>
+          )}
         </div>
       )}
 

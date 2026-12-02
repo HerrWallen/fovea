@@ -21,6 +21,7 @@ import {
   MagnifyingGlassPlus,
   PencilSimple,
   Plus,
+  ScribbleLoop,
   Trash,
 } from '@phosphor-icons/react';
 import { ApiError, ContentSearchFileHit, searchContent } from '../api';
@@ -62,6 +63,7 @@ interface DesktopSidebarProps {
   onOpenFileInNewTab?: (filePath: string, target?: { line: number; query: string }) => void;
   onOpenBigSearch?: (opts?: { bridgeQuery?: string }) => void;
   onOpenCreate: (opts?: { mode?: CreateItemMode; contextDir?: string | null }) => void;
+  onCreateSketch?: (contextDir: string | null) => void;
   onRenameFile?: (filePath: string) => void;
   onMoveFile?: (filePath: string) => void;
   onOpenInDefaultApp?: (filePath: string) => void;
@@ -103,6 +105,7 @@ export function DesktopSidebar({
   onOpenFileInNewTab,
   onOpenBigSearch,
   onOpenCreate,
+  onCreateSketch,
   onRenameFile,
   onMoveFile,
   onOpenInDefaultApp,
@@ -489,6 +492,18 @@ export function DesktopSidebar({
               onClick={() => onOpenBigSearch()}
             >
               <MagnifyingGlass size={15} weight="regular" />
+            </button>
+          )}
+          {onCreateSketch && (
+            <button
+              type="button"
+              className="sm-icon-btn is-boxed"
+              disabled={disabled}
+              title={disabled ? 'Välj en huvudmapp först' : 'Ny skiss (.excalidraw.svg)'}
+              aria-label="Ny skiss"
+              onClick={() => onCreateSketch(zoomedDir ?? null)}
+            >
+              <ScribbleLoop size={15} weight="regular" />
             </button>
           )}
           <button
@@ -919,6 +934,23 @@ export function DesktopSidebar({
                   <span>Ny mapp</span>
                 </span>
               </button>
+              {onCreateSketch && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="dropdown-item dropdown-item-row"
+                  onClick={() => {
+                    const target = contextMenu.path;
+                    setContextMenu(null);
+                    onCreateSketch(target);
+                  }}
+                >
+                  <span className="dropdown-item-left">
+                    <ScribbleLoop size={15} weight="regular" />
+                    <span>Ny skiss</span>
+                  </span>
+                </button>
+              )}
               {contextMenu.isEmpty && onDeleteEmptyFolder && (
                 <>
                   <div className="dropdown-separator" />

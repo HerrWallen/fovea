@@ -39,7 +39,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self' tauri: http://tauri.localhost; img-src 'self' data: blob: simpapi: http://simpapi.localhost; frame-src 'self' blob:; object-src 'none'; style-src 'self' 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost simpapi: http://simpapi.localhost ws://localhost:5173 http://localhost:5173; font-src 'self' data:"
+      "csp": "default-src 'self' tauri: http://tauri.localhost; script-src 'self' 'wasm-unsafe-eval' tauri: http://tauri.localhost; worker-src 'self' blob: tauri: http://tauri.localhost; img-src 'self' data: blob: simpapi: http://simpapi.localhost; frame-src 'self' blob:; object-src 'none'; style-src 'self' 'unsafe-inline'; connect-src 'self' tauri: http://tauri.localhost ipc: http://ipc.localhost simpapi: http://simpapi.localhost ws://localhost:5173 http://localhost:5173; font-src 'self' data: tauri: http://tauri.localhost"
     }
   },
   "bundle": {

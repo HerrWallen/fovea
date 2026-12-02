@@ -127,6 +127,8 @@ const TRASH_DIR_NAME = '.trash';
 export const MAX_TEXT_FILE_BYTES = 2 * 1024 * 1024;
 export const MAX_IMAGE_FILE_BYTES = 25 * 1024 * 1024;
 export const MAX_PDF_FILE_BYTES = 50 * 1024 * 1024;
+export const MAX_EXCALIDRAW_FILE_BYTES = 8 * 1024 * 1024;
+export const EXCALIDRAW_EXT = '.excalidraw.svg';
 const MAX_SEARCH_FILE_BYTES = MAX_TEXT_FILE_BYTES;
 const MAX_SEARCH_FILE_HITS = 50;
 const SEARCH_CONCURRENCY = 12;
@@ -292,16 +294,50 @@ const READONLY_TEXT_EXTS = new Set(['.log']);
 const STRICT_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const LOSSY_UTF8_DECODER = new TextDecoder('utf-8', { fatal: false, ignoreBOM: true });
 
-export type FileCategory = 'markdown' | 'text' | 'log' | 'image' | 'pdf';
+export type FileCategory = 'markdown' | 'text' | 'log' | 'image' | 'pdf' | 'excalidraw';
+
+export function splitFileExt(fileName: string): [string, string] {
+  const baseIdx = fileName.lastIndexOf('/');
+  const base = baseIdx === -1 ? fileName : fileName.slice(baseIdx + 1);
+  if (base.startsWith('.')) return [fileName, ''];
+  if (base.toLowerCase().endsWith(EXCALIDRAW_EXT) && base.length > EXCALIDRAW_EXT.length) {
+    const cut = fileName.length - EXCALIDRAW_EXT.length;
+    return [fileName.slice(0, cut), fileName.slice(cut)];
+  }
+  const dotIdx = base.lastIndexOf('.');
+  if (dotIdx <= 0) return [fileName, ''];
+  const cut = (baseIdx === -1 ? 0 : baseIdx + 1) + dotIdx;
+  return [fileName.slice(0, cut), fileName.slice(cut)];
+}
 
 export function getFileCategory(fileName: string): FileCategory | null {
-  const ext = path.extname(fileName).toLowerCase();
+  const [, rawExt] = splitFileExt(fileName);
+  const ext = rawExt.toLowerCase();
+  if (ext === EXCALIDRAW_EXT) return 'excalidraw';
   if (ext === '.md') return 'markdown';
   if (EDITABLE_TEXT_EXTS.has(ext)) return 'text';
   if (READONLY_TEXT_EXTS.has(ext)) return 'log';
   if (ext in IMAGE_MIME_TYPES) return 'image';
   if (ext === '.pdf') return 'pdf';
   return null;
+}
+
+export function createEmptyExcalidrawSvg(): string {
+  const payload = JSON.stringify({
+    type: 'excalidraw',
+    version: 2,
+    source: 'simp-md',
+    elements: [],
+    appState: { viewBackgroundColor: '#ffffff' },
+    files: {},
+  });
+  const encoded = Buffer.from(payload, 'utf8').toString('base64');
+  return [
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600" width="800" height="600">',
+    `<metadata><!-- payload-type:application/vnd.excalidraw+json --><!-- payload-version:2 --><!-- payload-start -->${encoded}<!-- payload-end --></metadata>`,
+    '<rect x="0" y="0" width="800" height="600" fill="#ffffff"/>',
+    '</svg>\n',
+  ].join('');
 }
 
 export function isAllowedFile(fileName: string): boolean {
@@ -321,7 +357,9 @@ function isInsideAssetsDir(relPath: string, normalizedAssetsDir: string): boolea
 }
 
 function getAllowedImageMime(fileName: string): string | null {
-  const ext = path.extname(fileName).toLowerCase();
+  const [, rawExt] = splitFileExt(fileName);
+  const ext = rawExt.toLowerCase();
+  if (ext === EXCALIDRAW_EXT) return 'image/svg+xml';
   return IMAGE_MIME_TYPES[ext] ?? null;
 }
 
@@ -334,11 +372,13 @@ const DOWNLOAD_MIME_TYPES: Record<string, string> = {
   '.yaml': 'text/yaml; charset=utf-8',
   '.yml': 'text/yaml; charset=utf-8',
   '.pdf': 'application/pdf',
+  [EXCALIDRAW_EXT]: 'image/svg+xml',
   ...IMAGE_MIME_TYPES,
 };
 
 function getDownloadMime(fileName: string): string {
-  const ext = path.extname(fileName).toLowerCase();
+  const [, rawExt] = splitFileExt(fileName);
+  const ext = rawExt.toLowerCase();
   return DOWNLOAD_MIME_TYPES[ext] ?? 'application/octet-stream';
 }
 
@@ -631,11 +671,16 @@ export class FsService {
     const segments = this.parseRelativePath(rawPath, false);
     const fileName = segments[segments.length - 1];
     const category = getFileCategory(fileName);
-    if (category !== 'markdown' && category !== 'text' && category !== 'log') {
+    if (
+      category !== 'markdown' &&
+      category !== 'text' &&
+      category !== 'log' &&
+      category !== 'excalidraw'
+    ) {
       throw new HttpError(
         400,
         'unsupported_file_type',
-        'Endast .md och tillåtna textfiler kan öppnas som text.',
+        'Endast .md, skisser (.excalidraw.svg) och tillåtna textfiler kan öppnas.',
       );
     }
 
@@ -646,7 +691,23 @@ export class FsService {
     }
 
     const size = Number(stat.size);
-    if (category !== 'markdown' && size > MAX_TEXT_FILE_BYTES) {
+    if (category === 'excalidraw' && size > MAX_EXCALIDRAW_FILE_BYTES) {
+      throw new HttpError(
+        413,
+        'file_too_large',
+        'Skissfilen är större än 8 MiB och kan inte öppnas i editorn.',
+        {
+          size,
+          maxBytes: MAX_EXCALIDRAW_FILE_BYTES,
+          path: segments.join('/'),
+          name: fileName,
+          etag: formatEtag(stat),
+          mtime: formatMtime(stat),
+          birthtime: formatBirthtime(stat),
+        },
+      );
+    }
+    if (category !== 'markdown' && category !== 'excalidraw' && size > MAX_TEXT_FILE_BYTES) {
       throw new HttpError(
         413,
         'file_too_large',
@@ -824,12 +885,26 @@ export class FsService {
         'Loggfiler (.log) öppnas alltid i läsläge och kan inte ändras.',
       );
     }
-    if (category !== 'markdown' && category !== 'text') {
+    if (category !== 'markdown' && category !== 'text' && category !== 'excalidraw') {
       throw new HttpError(
         400,
         'unsupported_file_type',
-        'Endast Markdown- och redigerbara textfiler kan sparas.',
+        'Endast Markdown-, skiss- och redigerbara textfiler kan sparas.',
       );
+    }
+    if (category === 'excalidraw') {
+      const byteSize = Buffer.byteLength(content, 'utf8');
+      if (byteSize > MAX_EXCALIDRAW_FILE_BYTES) {
+        throw new HttpError(
+          413,
+          'file_too_large',
+          'Skissfilen överskrider gränsen på 8 MiB och kunde inte sparas.',
+          {
+            size: byteSize,
+            maxBytes: MAX_EXCALIDRAW_FILE_BYTES,
+          },
+        );
+      }
     }
 
     if (!force && (!expectedEtag || typeof expectedEtag !== 'string')) {
@@ -1056,8 +1131,7 @@ export class FsService {
       throw new HttpError(400, 'invalid_filename', 'Filnamnet får inte börja med punkt.');
     }
 
-    const oldDotIdx = oldName.lastIndexOf('.');
-    const oldExt = oldDotIdx > 0 ? oldName.slice(oldDotIdx) : '';
+    const [, oldExt] = splitFileExt(oldName);
 
     if (isMarkdownFile(oldName)) {
       if (trimmed.toLowerCase().endsWith('.md')) {
@@ -1066,7 +1140,8 @@ export class FsService {
         }
         return `${trimmed.slice(0, -3)}${oldExt || '.md'}`;
       }
-      const typedExt = path.extname(trimmed).toLowerCase();
+      const [, typedExtRaw] = splitFileExt(trimmed);
+      const typedExt = typedExtRaw.toLowerCase();
       if (typedExt && typedExt !== '.md' && getFileCategory(trimmed) !== null) {
         throw new HttpError(
           400,
@@ -1077,14 +1152,15 @@ export class FsService {
       return `${trimmed}${oldExt || '.md'}`;
     }
 
-    if (oldExt && trimmed.toLowerCase().endsWith(oldExt.toLowerCase())) {
+    const [, typedExt] = splitFileExt(trimmed);
+    if (oldExt && typedExt.toLowerCase() === oldExt.toLowerCase()) {
       if (trimmed.length <= oldExt.length) {
         throw new HttpError(400, 'invalid_filename', 'Filnamnet saknar namn före filändelsen.');
       }
       return `${trimmed.slice(0, trimmed.length - oldExt.length)}${oldExt}`;
     }
 
-    if (path.extname(trimmed)) {
+    if (typedExt) {
       throw new HttpError(
         400,
         'extension_change_forbidden',
@@ -1276,6 +1352,108 @@ export class FsService {
     };
   }
 
+  async createExcalidraw(
+    rawDir = '',
+    rawBaseName = '',
+    content?: string,
+    autoCreateInboxDir = '',
+    now = new Date(),
+  ): Promise<FileResponse> {
+    const dirSegments = this.parseRelativePath(rawDir, true);
+    const parentRealPath = await this.resolveOrAutoCreateParentDir(dirSegments, autoCreateInboxDir);
+    const parentStat = await fs.stat(parentRealPath);
+    if (!parentStat.isDirectory()) {
+      throw new HttpError(400, 'not_a_directory', 'Målmappen är inte en giltig mapp.');
+    }
+
+    let stem = (rawBaseName ?? '').trim();
+    if (stem) {
+      if (
+        stem.includes('/') ||
+        stem.includes('\\') ||
+        stem.includes('\0') ||
+        stem.includes('..') ||
+        stem.startsWith('.')
+      ) {
+        throw new HttpError(400, 'invalid_filename', 'Filnamnet innehåller ogiltiga tecken.');
+      }
+      if (stem.toLowerCase().endsWith(EXCALIDRAW_EXT)) {
+        stem = stem.slice(0, -EXCALIDRAW_EXT.length);
+      } else if (stem.toLowerCase().endsWith('.svg')) {
+        stem = stem.slice(0, -4);
+      }
+      if (!stem || stem.startsWith('.')) {
+        throw new HttpError(400, 'invalid_filename', 'Filnamnet får inte vara tomt eller börja med punkt.');
+      }
+    } else {
+      stem = `Skiss-${formatInboxTimestamp(now)}`;
+    }
+
+    const effectiveContent = content !== undefined && content.length > 0
+      ? content
+      : createEmptyExcalidrawSvg();
+    const byteSize = Buffer.byteLength(effectiveContent, 'utf8');
+    if (byteSize > MAX_EXCALIDRAW_FILE_BYTES) {
+      throw new HttpError(
+        413,
+        'file_too_large',
+        'Skissfilen överskrider gränsen på 8 MiB och kunde inte skapas.',
+        { size: byteSize, maxBytes: MAX_EXCALIDRAW_FILE_BYTES },
+      );
+    }
+
+    let fileName = `${stem}${EXCALIDRAW_EXT}`;
+    let targetPath = path.join(parentRealPath, fileName);
+    let suffix = 1;
+
+    while (true) {
+      let exists = false;
+      try {
+        await fs.lstat(targetPath);
+        exists = true;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+      }
+
+      if (!exists) {
+        let handle;
+        try {
+          handle = await fs.open(targetPath, 'wx');
+          await handle.writeFile(effectiveContent, 'utf8');
+          await handle.close();
+          break;
+        } catch (err) {
+          await handle?.close().catch(() => {});
+          if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
+            // File already existed before we opened it exclusively
+          } else {
+            await fs.unlink(targetPath).catch(() => {});
+            throw err;
+          }
+        }
+      }
+
+      suffix += 1;
+      if (suffix > 999) {
+        throw new HttpError(500, 'excalidraw_collision', 'Kunde inte hitta ledigt skissnamn.');
+      }
+      fileName = `${stem}-${suffix}${EXCALIDRAW_EXT}`;
+      targetPath = path.join(parentRealPath, fileName);
+    }
+
+    const stat = await fs.stat(targetPath, { bigint: true });
+    const relPath = [...dirSegments, fileName].join('/');
+    return {
+      path: relPath,
+      name: fileName,
+      content: effectiveContent,
+      etag: formatEtag(stat),
+      mtime: formatMtime(stat),
+      birthtime: formatBirthtime(stat),
+      size: Number(stat.size),
+    };
+  }
+
   /**
    * Read-only image asset lookup within rootRealPath.
    * Applies the same traversal, hidden-segment, and symlink-containment checks as the file API,
@@ -1360,7 +1538,7 @@ export class FsService {
           { size: resolvedSize, maxBytes: MAX_PDF_FILE_BYTES },
         );
       }
-      if (category === 'image' && resolvedSize > MAX_IMAGE_FILE_BYTES) {
+      if ((category === 'image' || category === 'excalidraw') && resolvedSize > MAX_IMAGE_FILE_BYTES) {
         throw new HttpError(
           413,
           'file_too_large',

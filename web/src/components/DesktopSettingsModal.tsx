@@ -97,6 +97,9 @@ export function DesktopSettingsModal({
   const [inboxDir, setInboxDir] = useState(settings.inboxDir);
   const [assetsDir, setAssetsDir] = useState(settings.assetsDir);
   const [focusWithTypewriter, setFocusWithTypewriter] = useState(settings.focusWithTypewriter);
+  const [excalidrawOpenMode, setExcalidrawOpenMode] = useState<'modal' | 'tab'>(
+    settings.excalidrawOpenMode ?? 'modal',
+  );
   const [draftMode, setDraftMode] = useState<ThemeMode>(committedAppearance.mode);
   const [draftPaletteId, setDraftPaletteId] = useState<PaletteId>(
     normalizePaletteId(committedAppearance.paletteId),
@@ -186,6 +189,9 @@ export function DesktopSettingsModal({
     }
     if (focusWithTypewriter !== settings.focusWithTypewriter) {
       payload.focusWithTypewriter = focusWithTypewriter;
+    }
+    if (excalidrawOpenMode !== settings.excalidrawOpenMode) {
+      payload.excalidrawOpenMode = excalidrawOpenMode;
     }
     if (draftMode !== committedAppearance.mode) {
       payload.themeMode = draftMode;
@@ -509,6 +515,45 @@ export function DesktopSettingsModal({
                   <span className="desktop-settings-hint">
                     Välj om skrivmaskinsrullning ska slås på automatiskt i fokusläge. Föregående läge
                     återställs när fokusläge avslutas.
+                  </span>
+                </div>
+
+                <div className="desktop-settings-field">
+                  <span className="desktop-settings-label" id="desktop-settings-sketch-label">
+                    Skisser (.excalidraw.svg)
+                  </span>
+                  <div
+                    className="desktop-settings-segmented"
+                    role="radiogroup"
+                    aria-labelledby="desktop-settings-sketch-label"
+                  >
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={excalidrawOpenMode === 'modal'}
+                      className={`desktop-settings-segment-btn ${
+                        excalidrawOpenMode === 'modal' ? 'is-active' : ''
+                      }`}
+                      onClick={() => setExcalidrawOpenMode('modal')}
+                      disabled={busy}
+                    >
+                      Modal (standard)
+                    </button>
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={excalidrawOpenMode === 'tab'}
+                      className={`desktop-settings-segment-btn ${
+                        excalidrawOpenMode === 'tab' ? 'is-active' : ''
+                      }`}
+                      onClick={() => setExcalidrawOpenMode('tab')}
+                      disabled={busy}
+                    >
+                      Ny flik
+                    </button>
+                  </div>
+                  <span className="desktop-settings-hint">
+                    Välj hur skisser öppnas vid klick på skisslänk eller bild i en anteckning.
                   </span>
                 </div>
               </>

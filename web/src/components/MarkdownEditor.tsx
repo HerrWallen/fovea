@@ -27,7 +27,7 @@ import {
   uploadPlaceholderField,
 } from '../editor/imagePaste';
 import { createListHelpersExtension } from '../editor/listHelpers';
-import { createLivePreviewExtension } from '../editor/livePreview';
+import { createLivePreviewExtension, setExcalidrawVersionsEffect } from '../editor/livePreview';
 import { createRichCopyExtension } from '../editor/richCopy';
 import { createTableWidgetExtension } from '../editor/tableWidget';
 import { createWordHighlightExtension } from '../editor/wordHighlight';
@@ -72,6 +72,18 @@ export interface AiEditorContext {
   docMutationCount: number;
 }
 
+export interface SketchInsertContext {
+  mode: QuickCommandMode;
+  docVersion: number;
+  externalReloadCount: number;
+  docMutationCount: number;
+  sourceFilePath: string;
+  from: number;
+  to: number;
+  expectedSlice: string;
+  selectedText: string;
+}
+
 export interface MarkdownEditorHandle {
   runFormat: (command: FormatCommand) => void;
   indentList: (direction: 'indent' | 'outdent') => void;
@@ -103,6 +115,11 @@ export interface MarkdownEditorHandle {
   replaceDocSearchAll: (query: string, replacement: string) => number;
   jumpToLine: (line: number, query?: string) => void;
   uploadImageFiles: (files: File[], coords?: { x: number; y: number }) => void;
+  captureSketchInsertContext: () => SketchInsertContext | null;
+  insertSketchLink: (params: {
+    targetPath: string;
+    context?: SketchInsertContext | null;
+  }) => boolean;
   getViewState: () => { scrollTop: number; anchor: number; head: number } | null;
   restoreViewState: (state: { scrollTop?: number; anchor?: number; head?: number }) => void;
 }
@@ -144,6 +161,9 @@ interface MarkdownEditorProps {
   onFocusChange?: (focused: boolean) => void;
   onQuickOverlayOpenChange?: (open: boolean) => void;
   onDocMutation?: () => void;
+  onRequestNewSketchInsert?: (ctx: SketchInsertContext) => void;
+  onRequestExistingSketchInsert?: (ctx: SketchInsertContext) => void;
+  excalidrawVersions?: Record<string, string>;
   files?: string[];
   zoomedDir?: string | null;
   rootLabel?: string;
@@ -246,6 +266,9 @@ export function MarkdownEditor({
   onFocusChange,
   onQuickOverlayOpenChange,
   onDocMutation,
+  onRequestNewSketchInsert,
+  onRequestExistingSketchInsert,
+  excalidrawVersions,
   files = [],
   zoomedDir = null,
   rootLabel = 'Huvudmapp',
@@ -310,6 +333,8 @@ export function MarkdownEditor({
   const onFocusChangeRef = useRef(onFocusChange);
   const onQuickOverlayOpenChangeRef = useRef(onQuickOverlayOpenChange);
   const onDocMutationRef = useRef(onDocMutation);
+  const onRequestNewSketchInsertRef = useRef(onRequestNewSketchInsert);
+  const onRequestExistingSketchInsertRef = useRef(onRequestExistingSketchInsert);
   const onJumpHandledRef = useRef(onJumpHandled);
   const onDocSearchMatchesChangeRef = useRef(onDocSearchMatchesChange);
 
@@ -336,6 +361,8 @@ export function MarkdownEditor({
   onFocusChangeRef.current = onFocusChange;
   onQuickOverlayOpenChangeRef.current = onQuickOverlayOpenChange;
   onDocMutationRef.current = onDocMutation;
+  onRequestNewSketchInsertRef.current = onRequestNewSketchInsert;
+  onRequestExistingSketchInsertRef.current = onRequestExistingSketchInsert;
   onJumpHandledRef.current = onJumpHandled;
   onDocSearchMatchesChangeRef.current = onDocSearchMatchesChange;
 
@@ -413,6 +440,29 @@ export function MarkdownEditor({
           expectedSlice: session.expectedSlice,
           selectedText,
         });
+        return;
+      }
+
+      if (commandId === 'newSketch' || commandId === 'existingSketch') {
+        const selectedText =
+          session.mode === 'shortcut' ? view.state.doc.sliceString(session.from, session.to) : '';
+        const ctx: SketchInsertContext = {
+          mode: session.mode,
+          docVersion: session.docVersion,
+          externalReloadCount: session.externalReloadCount,
+          docMutationCount: session.docMutationCount,
+          sourceFilePath: session.filePath,
+          from: session.from,
+          to: session.to,
+          expectedSlice: session.expectedSlice,
+          selectedText,
+        };
+        setPaletteSessionSync(null);
+        if (commandId === 'newSketch') {
+          onRequestNewSketchInsertRef.current?.(ctx);
+        } else {
+          onRequestExistingSketchInsertRef.current?.(ctx);
+        }
         return;
       }
 
@@ -589,7 +639,9 @@ export function MarkdownEditor({
       const session = paletteSessionRef.current;
       if (!session || session.mode !== 'at') return;
 
-      const commands = filterQuickCommands(session.query);
+      const commands = filterQuickCommands(session.query, {
+        includeSketches: quickCommandsEnabledRef.current,
+      });
 
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -1010,7 +1062,12 @@ export function MarkdownEditor({
                 setPaletteSessionSync(null);
               } else {
                 const filter = extractAtFilter(docStr, activePalette.from, sel.head);
-                if (!filter.active || filterQuickCommands(filter.query).length === 0) {
+                if (
+                  !filter.active ||
+                  filterQuickCommands(filter.query, {
+                    includeSketches: quickCommandsEnabledRef.current,
+                  }).length === 0
+                ) {
                   setPaletteSessionSync(null);
                 } else {
                   setPaletteSessionSync((prev) =>
@@ -1290,6 +1347,70 @@ export function MarkdownEditor({
           v.focus();
           void startImageUploadBatch(v, files, range);
         },
+        captureSketchInsertContext: () => {
+          const v = viewRef.current;
+          if (!v || !v.dom.isConnected) return null;
+          if (missingOnDiskRef.current || modeRef.current !== 'markdown' || readOnlyRef.current) {
+            return null;
+          }
+          const sel = v.state.selection.main;
+          return {
+            mode: 'shortcut',
+            docVersion: docVersionRef.current,
+            externalReloadCount: externalReloadCountRef.current,
+            docMutationCount: docMutationCountRef.current,
+            sourceFilePath: filePathRef.current,
+            from: sel.from,
+            to: sel.to,
+            expectedSlice: v.state.doc.sliceString(sel.from, sel.to),
+            selectedText: v.state.doc.sliceString(sel.from, sel.to),
+          };
+        },
+        insertSketchLink: ({ targetPath, context }) => {
+          const v = viewRef.current;
+          if (!v || !v.dom.isConnected) return false;
+          if (missingOnDiskRef.current || modeRef.current !== 'markdown' || readOnlyRef.current) {
+            return false;
+          }
+          let from = v.state.selection.main.from;
+          let to = v.state.selection.main.to;
+          let selectedText = '';
+          let sourcePath = filePathRef.current;
+
+          if (context) {
+            sourcePath = context.sourceFilePath;
+            if (filePathRef.current !== context.sourceFilePath) {
+              return false;
+            }
+            const validSession =
+              docVersionRef.current === context.docVersion &&
+              externalReloadCountRef.current === context.externalReloadCount &&
+              docMutationCountRef.current === context.docMutationCount &&
+              context.from >= 0 &&
+              context.to <= v.state.doc.length &&
+              context.from <= context.to &&
+              v.state.doc.sliceString(context.from, context.to) === context.expectedSlice;
+            if (validSession) {
+              from = context.from;
+              to = context.to;
+              selectedText = context.selectedText;
+            } else {
+              from = v.state.selection.main.from;
+              to = v.state.selection.main.to;
+              selectedText = '';
+            }
+          }
+
+          const linkMarkdown = buildMarkdownDocumentLink(sourcePath, targetPath, selectedText);
+          v.dispatch({
+            changes: { from, to, insert: linkMarkdown },
+            selection: { anchor: from + linkMarkdown.length },
+            annotations: isolateHistory.of('full'),
+            scrollIntoView: true,
+          });
+          v.focus();
+          return true;
+        },
         getViewState: () => {
           const v = viewRef.current;
           if (!v) return null;
@@ -1386,9 +1507,21 @@ export function MarkdownEditor({
     return () => cancelAnimationFrame(rafId);
   }, [docVersion, pendingJump]);
 
+  // Update Live Preview cache-busting versions when an .excalidraw.svg is saved
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || modeRef.current !== 'markdown') return;
+    view.dispatch({
+      effects: setExcalidrawVersionsEffect.of(excalidrawVersions ?? {}),
+    });
+  }, [excalidrawVersions, docVersion]);
+
   const paletteCommands = useMemo(
-    () => (paletteSession ? filterQuickCommands(paletteSession.query) : []),
-    [paletteSession],
+    () =>
+      paletteSession
+        ? filterQuickCommands(paletteSession.query, { includeSketches: quickCommandsEnabled })
+        : [],
+    [paletteSession, quickCommandsEnabled],
   );
 
   return (

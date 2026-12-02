@@ -9,6 +9,8 @@ import {
   MagnifyingGlass,
   Minus,
   Quotes,
+  ScribbleLoop,
+  Shapes,
   TextHOne,
   TextHThree,
   TextHTwo,
@@ -63,6 +65,10 @@ function CommandIcon({ id }: { id: QuickCommandId }) {
       return <ListBullets size={15} weight="regular" />;
     case 'ordered':
       return <ListNumbers size={15} weight="regular" />;
+    case 'newSketch':
+      return <ScribbleLoop size={15} weight="regular" />;
+    case 'existingSketch':
+      return <Shapes size={15} weight="regular" />;
   }
 }
 

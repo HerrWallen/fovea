@@ -3,6 +3,7 @@ import {
   EditorState,
   Extension,
   Range,
+  StateEffect,
   StateField,
 } from '@codemirror/state';
 import {
@@ -15,8 +16,25 @@ import {
 } from '@codemirror/view';
 import { buildAssetUrl } from '../api';
 import { CalloutFamily, parseCalloutHeader } from '../lib/callout';
+import { isExcalidrawFileName } from '../lib/file-types';
 import { unescapeMarkdownLinkText } from '../lib/markdown-link';
 import { getParentDir } from '../lib/storage';
+
+export const setExcalidrawVersionsEffect = StateEffect.define<Record<string, string>>();
+
+export const excalidrawVersionsField = StateField.define<Record<string, string>>({
+  create() {
+    return {};
+  },
+  update(value, tr) {
+    for (const effect of tr.effects) {
+      if (effect.is(setExcalidrawVersionsEffect)) {
+        return effect.value;
+      }
+    }
+    return value;
+  },
+});
 
 export interface LivePreviewOptions {
   /** Current open document path (used to resolve relative image paths). */
@@ -79,10 +97,22 @@ function isExternalUrl(src: string): boolean {
   return /^https?:\/\//i.test(src) || src.startsWith('data:image/');
 }
 
-function resolveImageSrc(rawSrc: string, currentFilePath: string): string | null {
+interface ResolvedImageTarget {
+  src: string;
+  isExcalidraw: boolean;
+  rawHref: string;
+}
+
+function resolveImageSrc(
+  rawSrc: string,
+  currentFilePath: string,
+  excalidrawVersions?: Record<string, string>,
+): ResolvedImageTarget | null {
   const cleaned = rawSrc.trim().replace(/^<|>$/g, '');
   if (!cleaned) return null;
-  if (isExternalUrl(cleaned)) return cleaned;
+  if (isExternalUrl(cleaned)) {
+    return { src: cleaned, isExcalidraw: false, rawHref: cleaned };
+  }
 
   // Strip optional Obsidian size/alias suffix (e.g. "photo.png|400")
   const withoutAlias = cleaned.split('|')[0].trim();
@@ -96,8 +126,11 @@ function resolveImageSrc(rawSrc: string, currentFilePath: string): string | null
     // keep raw
   }
 
-  // Normalize leading ./ and relative ../ against the current document's folder
   const fromDir = getParentDir(currentFilePath);
+  let targetPath = decoded;
+  let fromDirArg = fromDir;
+  let exactRelPath: string;
+
   if (decoded.startsWith('./') || decoded.startsWith('../')) {
     const baseParts = fromDir ? fromDir.split('/') : [];
     const relParts = decoded.split('/');
@@ -110,10 +143,24 @@ function resolveImageSrc(rawSrc: string, currentFilePath: string): string | null
         baseParts.push(part);
       }
     }
-    return buildAssetUrl(baseParts.join('/'), '');
+    targetPath = baseParts.join('/');
+    fromDirArg = '';
+    exactRelPath = targetPath;
+  } else {
+    exactRelPath = fromDir ? `${fromDir}/${decoded}` : decoded;
   }
 
-  return buildAssetUrl(decoded, fromDir);
+  const isExcalidraw = isExcalidrawFileName(decoded);
+  if (isExcalidraw) {
+    targetPath = exactRelPath;
+    fromDirArg = '';
+  }
+  const version = isExcalidraw ? excalidrawVersions?.[exactRelPath] : undefined;
+  return {
+    src: buildAssetUrl(targetPath, fromDirArg, version ? { version } : undefined),
+    isExcalidraw,
+    rawHref: withoutAlias,
+  };
 }
 
 // --- Widgets ---
@@ -313,12 +360,17 @@ class ImageWidget extends WidgetType {
     private readonly src: string,
     private readonly alt: string,
     private readonly onOpenImage?: (src: string, alt: string) => void,
+    private readonly isExcalidraw = false,
   ) {
     super();
   }
 
   eq(other: ImageWidget): boolean {
-    return this.src === other.src && this.alt === other.alt;
+    return (
+      this.src === other.src &&
+      this.alt === other.alt &&
+      this.isExcalidraw === other.isExcalidraw
+    );
   }
 
   toDOM(): HTMLElement {
@@ -329,7 +381,9 @@ class ImageWidget extends WidgetType {
     const img = document.createElement('img');
     img.src = this.src;
     img.alt = this.alt;
-    img.className = 'cm-md-image';
+    img.className = this.isExcalidraw
+      ? 'cm-md-image cm-md-image-excalidraw'
+      : 'cm-md-image';
     img.loading = 'lazy';
 
     img.addEventListener('error', () => {
@@ -340,7 +394,11 @@ class ImageWidget extends WidgetType {
 
     if (this.onOpenImage) {
       img.classList.add('cm-md-image-clickable');
-      img.title = this.alt ? `${this.alt} — klicka för att förstora` : 'Klicka för att förstora';
+      img.title = this.isExcalidraw
+        ? `${this.alt || 'Skiss'} — klicka för att öppna skiss`
+        : this.alt
+          ? `${this.alt} — klicka för att förstora`
+          : 'Klicka för att förstora';
       img.addEventListener('click', (e) => {
         if (loadFailed) return;
         e.preventDefault();
@@ -816,6 +874,7 @@ function buildLivePreviewDecorations(
     const startLine = state.doc.lineAt(visFrom).number;
     const endLine = state.doc.lineAt(visTo).number;
     const currentFilePath = options.getFilePath();
+    const excalidrawVersions = state.field(excalidrawVersionsField, false);
 
     for (let ln = startLine; ln <= endLine; ln++) {
       const line = state.doc.line(ln);
@@ -910,19 +969,27 @@ function buildLivePreviewDecorations(
         const mFrom = line.from + wImg.index;
         const mTo = mFrom + wImg[0].length;
         if (isInsideCode(mFrom, mTo)) continue;
-        const src = resolveImageSrc(wImg[1], currentFilePath);
-        if (!src) continue;
+        const resolved = resolveImageSrc(wImg[1], currentFilePath, excalidrawVersions);
+        if (!resolved) continue;
         const alt = wImg[1].split('|')[0].trim();
+        const clickHandler =
+          resolved.isExcalidraw &&
+          options.onOpenMarkdownLink &&
+          (options.canOpenMarkdownLink?.() ?? true)
+            ? () => options.onOpenMarkdownLink?.(resolved.rawHref)
+            : options.onOpenImage;
         if (!isSelectionOverlapping(state, mFrom, mTo)) {
           addReplace(
             mFrom,
             mTo,
-            Decoration.replace({ widget: new ImageWidget(src, alt, options.onOpenImage) }),
+            Decoration.replace({
+              widget: new ImageWidget(resolved.src, alt, clickHandler, resolved.isExcalidraw),
+            }),
           );
         } else {
           decos.push(
             Decoration.widget({
-              widget: new ImageWidget(src, alt, options.onOpenImage),
+              widget: new ImageWidget(resolved.src, alt, clickHandler, resolved.isExcalidraw),
               side: 1,
             }).range(mTo),
           );
@@ -936,19 +1003,27 @@ function buildLivePreviewDecorations(
         const mFrom = line.from + mImg.index;
         const mTo = mFrom + mImg[0].length;
         if (isInsideCode(mFrom, mTo)) continue;
-        const src = resolveImageSrc(mImg[2], currentFilePath);
-        if (!src) continue;
+        const resolved = resolveImageSrc(mImg[2], currentFilePath, excalidrawVersions);
+        if (!resolved) continue;
         const alt = mImg[1] || mImg[2];
+        const clickHandler =
+          resolved.isExcalidraw &&
+          options.onOpenMarkdownLink &&
+          (options.canOpenMarkdownLink?.() ?? true)
+            ? () => options.onOpenMarkdownLink?.(resolved.rawHref)
+            : options.onOpenImage;
         if (!isSelectionOverlapping(state, mFrom, mTo)) {
           addReplace(
             mFrom,
             mTo,
-            Decoration.replace({ widget: new ImageWidget(src, alt, options.onOpenImage) }),
+            Decoration.replace({
+              widget: new ImageWidget(resolved.src, alt, clickHandler, resolved.isExcalidraw),
+            }),
           );
         } else {
           decos.push(
             Decoration.widget({
-              widget: new ImageWidget(src, alt, options.onOpenImage),
+              widget: new ImageWidget(resolved.src, alt, clickHandler, resolved.isExcalidraw),
               side: 1,
             }).range(mTo),
           );
@@ -996,7 +1071,11 @@ export function createLivePreviewExtension(options: LivePreviewOptions): Extensi
       }
 
       update(update: ViewUpdate) {
+        const versionsChanged =
+          update.startState.field(excalidrawVersionsField, false) !==
+          update.state.field(excalidrawVersionsField, false);
         if (
+          versionsChanged ||
           update.docChanged ||
           update.selectionSet ||
           update.viewportChanged ||
@@ -1011,5 +1090,5 @@ export function createLivePreviewExtension(options: LivePreviewOptions): Extensi
     },
   );
 
-  return [frontmatterField, plugin];
+  return [frontmatterField, excalidrawVersionsField, plugin];
 }

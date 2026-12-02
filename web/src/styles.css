@@ -5896,6 +5896,159 @@ html[data-desktop='true'] #root {
   font: inherit;
 }
 
+/* Excalidraw-integration */
+.is-sketch-file-icon {
+  color: var(--sm-accent-ink);
+}
+
+.create-sketch-shortcut-btn {
+  margin-right: auto;
+}
+
+.excalidraw-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 65;
+  background: var(--sm-backdrop);
+  backdrop-filter: blur(2px);
+}
+
+.excalidraw-modal-card {
+  position: fixed;
+  top: 24px;
+  left: 24px;
+  right: 24px;
+  bottom: 24px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: var(--radius-card);
+  border: 1px solid var(--sm-border);
+  background: var(--sm-paper);
+  box-shadow: var(--shadow-lg);
+}
+
+.excalidraw-tab-view {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+}
+
+.excalidraw-panel-root {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  background: var(--sm-paper);
+}
+
+.excalidraw-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--sm-border);
+  background: var(--sm-surface);
+  min-height: 40px;
+}
+
+.excalidraw-panel-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.excalidraw-panel-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--sm-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.excalidraw-panel-status {
+  font-size: 12px;
+  color: var(--sm-muted);
+  white-space: nowrap;
+}
+
+.excalidraw-panel-status.is-error {
+  color: var(--sm-danger);
+}
+
+.excalidraw-panel-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.excalidraw-header-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--sm-border);
+  background: var(--sm-paper);
+  color: var(--sm-text);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.excalidraw-header-btn:hover {
+  background: var(--sm-hover);
+}
+
+.excalidraw-canvas-host {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.excalidraw-canvas-host .excalidraw {
+  width: 100%;
+  height: 100%;
+}
+
+.excalidraw-conflict-backdrop {
+  z-index: 85;
+}
+
+.excalidraw-conflict-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.excalidraw-readonly-banner {
+  background: var(--sm-surface);
+  color: var(--sm-text);
+  border-bottom: 1px solid var(--sm-border);
+  font-size: 12.5px;
+}
+
+:root[data-theme='dark'] .cm-md-image-excalidraw,
+:root[data-theme='dark'] .image-viewer-img[src*='.excalidraw.svg'] {
+  border: 1px solid var(--sm-border);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-sm);
+}
+
 
 
 

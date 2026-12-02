@@ -71,7 +71,7 @@ export function buildMarkdownDocumentLink(
   selectedText?: string,
 ): string {
   const escapedSelection = selectedText ? escapeMarkdownLinkText(selectedText) : '';
-  const defaultLabel = getBaseName(targetFilePath).replace(/\.md$/i, '');
+  const defaultLabel = getBaseName(targetFilePath).replace(/\.(?:md|excalidraw\.svg)$/i, '');
   const label = escapedSelection.length > 0 ? escapedSelection : escapeMarkdownLinkText(defaultLabel);
   const href = computeRelativeMarkdownPath(sourceFilePath, targetFilePath);
   return `[${label}](${href})`;

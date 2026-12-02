@@ -131,6 +131,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/trash/folder", post(delete_folder_handler))
         .route("/api/trash/restore", post(restore_trash_handler))
         .route("/api/inbox", post(create_inbox_handler))
+        .route("/api/excalidraw", post(create_excalidraw_handler))
         .route(
             "/api/asset",
             get(read_asset_handler).post(upload_asset_handler),
@@ -607,6 +608,39 @@ async fn create_inbox_handler(
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateExcalidrawBody {
+    dir: Option<String>,
+    base_name: Option<String>,
+    content: Option<serde_json::Value>,
+}
+
+async fn create_excalidraw_handler(
+    State(state): State<AppState>,
+    Json(body): Json<CreateExcalidrawBody>,
+) -> ApiResult<impl IntoResponse> {
+    let content = match body.content {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(s)) => Some(s),
+        Some(_) => {
+            return Err(error_response(ApiError::new(
+                400,
+                "invalid_body",
+                "Fältet content måste vara en textsträng.",
+            )));
+        }
+    };
+    let (svc, inbox_dir, _) = to_api_result(state.get_service_and_dirs())?;
+    let res = to_api_result(svc.create_excalidraw(
+        body.dir.as_deref().unwrap_or(""),
+        body.base_name.as_deref().unwrap_or(""),
+        content.as_deref(),
+        &inbox_dir,
+    ))?;
+    Ok((StatusCode::CREATED, Json(res)))
+}
+
+#[derive(Deserialize)]
 struct AssetQuery {
     path: Option<String>,
     from: Option<String>,
@@ -674,7 +708,7 @@ async fn read_asset_handler(
     if asset.is_svg {
         builder = builder.header(
             header::CONTENT_SECURITY_POLICY,
-            "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+            "default-src 'none'; style-src 'unsafe-inline'; font-src data:; img-src data:; sandbox",
         );
     }
 

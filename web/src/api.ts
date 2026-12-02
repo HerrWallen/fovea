@@ -291,6 +291,21 @@ export function createInboxFile(content: string): Promise<FileResponse> {
   });
 }
 
+export function createExcalidraw(
+  dir = '',
+  baseName = '',
+  content?: string,
+): Promise<FileResponse> {
+  return requestJson<FileResponse>('/api/excalidraw', {
+    method: 'POST',
+    body: JSON.stringify({
+      dir,
+      baseName: baseName || undefined,
+      content: content !== undefined ? content : undefined,
+    }),
+  });
+}
+
 export function readFile(filePath: string): Promise<FileResponse> {
   return requestJson<FileResponse>(`/api/file?path=${encodeURIComponent(filePath)}`);
 }

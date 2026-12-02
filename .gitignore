@@ -2,6 +2,7 @@ node_modules/
 dist/
 server/dist/
 web/dist/
+web/public/excalidraw-assets/
 .env
 .env.local
 dev-data/

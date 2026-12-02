@@ -23,6 +23,7 @@ export interface DesktopSettings {
   themeModeConfigured: boolean;
   themeModePresent: boolean;
   paletteId: string;
+  excalidrawOpenMode: 'modal' | 'tab';
   corruptReset: boolean;
 }
 
@@ -33,6 +34,7 @@ export interface UpdateDesktopSettingsInput {
   focusWithTypewriter?: boolean;
   themeMode?: 'system' | 'light' | 'dark';
   paletteId?: string;
+  excalidrawOpenMode?: 'modal' | 'tab';
 }
 
 export interface DesktopApiProxyResponse {

@@ -4,6 +4,9 @@ export default defineConfig({
   esbuild: {
     jsx: 'automatic',
   },
+  resolve: {
+    dedupe: ['react', 'react-dom'],
+  },
   server: {
     port: 5173,
     proxy: {
@@ -16,5 +19,19 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (
+            id.includes('@excalidraw/excalidraw/dist/prod/chunk-SRAX5OIU') ||
+            id.includes('@excalidraw/excalidraw/dist/prod/chunk-ZUYEQ4TG') ||
+            id.includes('@excalidraw/excalidraw/dist/prod/chunk-EIO257PC')
+          ) {
+            return 'excalidraw-subset-runtime';
+          }
+          return undefined;
+        },
+      },
+    },
   },
 });

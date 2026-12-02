@@ -16,7 +16,9 @@ export type QuickCommandId =
   | 'h2'
   | 'h3'
   | 'bullet'
-  | 'ordered';
+  | 'ordered'
+  | 'newSketch'
+  | 'existingSketch';
 
 export type QuickCommandMode = 'at' | 'shortcut';
 
@@ -119,6 +121,23 @@ export const QUICK_COMMANDS: readonly QuickCommandDef[] = [
   },
 ];
 
+export const SKETCH_QUICK_COMMANDS: readonly QuickCommandDef[] = [
+  {
+    id: 'newSketch',
+    shortcutDigit: null,
+    label: 'Infoga ny skiss',
+    syntaxHint: '[Skiss](.excalidraw.svg)',
+    keywords: ['skiss', 'rita', 'diagram', 'excalidraw', 'ny', 'sketch'],
+  },
+  {
+    id: 'existingSketch',
+    shortcutDigit: null,
+    label: 'Infoga befintlig skiss',
+    syntaxHint: '[…](.excalidraw.svg)',
+    keywords: ['skiss', 'befintlig', 'diagram', 'excalidraw', 'länk', 'sketch'],
+  },
+];
+
 /**
  * Returns true if an `@` typed at `atPos` is at the start of a line or
  * immediately preceded by a space or tab (never inside words or emails).
@@ -159,10 +178,16 @@ export function extractAtFilter(
 /**
  * Filters `QUICK_COMMANDS` by query against label, syntax hint, and keywords.
  */
-export function filterQuickCommands(query: string): QuickCommandDef[] {
+export function filterQuickCommands(
+  query: string,
+  options?: { includeSketches?: boolean },
+): QuickCommandDef[] {
+  const pool = options?.includeSketches
+    ? [...QUICK_COMMANDS, ...SKETCH_QUICK_COMMANDS]
+    : [...QUICK_COMMANDS];
   const q = query.trim().toLowerCase();
-  if (!q) return [...QUICK_COMMANDS];
-  return QUICK_COMMANDS.filter(
+  if (!q) return pool;
+  return pool.filter(
     (cmd) =>
       cmd.label.toLowerCase().includes(q) ||
       cmd.syntaxHint.toLowerCase().includes(q) ||
