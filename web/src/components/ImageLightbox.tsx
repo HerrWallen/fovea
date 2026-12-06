@@ -1,3 +1,4 @@
+import { translate } from '../i18n/translations';
 import { useEffect, useState } from 'react';
 import { X } from '@phosphor-icons/react';
 
@@ -37,7 +38,7 @@ export function ImageLightbox({ src, alt, onClose }: ImageLightboxProps) {
       className="lightbox-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label={alt ? `Bildvisning: ${alt}` : 'Bildvisning'}
+      aria-label={alt ? `Bildvisning: ${alt}` : translate('imageLightbox.imageViewer')}
       onClick={(e) => {
         if (e.target === e.currentTarget) {
           onClose();
@@ -47,8 +48,8 @@ export function ImageLightbox({ src, alt, onClose }: ImageLightboxProps) {
       <button
         type="button"
         className="lightbox-close-btn"
-        aria-label="Stäng bildvisning"
-        title="Stäng (Esc)"
+        aria-label={translate('imageLightbox.closeImageViewer')}
+        title={translate('aiPromptBar.closeEsc')}
         onClick={onClose}
       >
         <X size={19} weight="regular" />
@@ -66,7 +67,7 @@ export function ImageLightbox({ src, alt, onClose }: ImageLightboxProps) {
           src={src}
           alt={alt}
           className={`lightbox-image ${zoomed100 ? 'is-zoomed' : 'is-fit'}`}
-          title={zoomed100 ? 'Klicka för att passa i fönstret' : 'Klicka för 100 % storlek'}
+          title={zoomed100 ? translate('imageLightbox.clickToFitTheWindow') : translate('imageLightbox.clickFor100Size')}
           onClick={(e) => {
             e.stopPropagation();
             setZoomed100((z) => !z);

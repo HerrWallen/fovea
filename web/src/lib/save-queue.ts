@@ -1,6 +1,7 @@
+import { translate } from '../i18n/translations';
 import { ApiError } from '../api';
 
-export const SAVE_QUEUE_KEY = 'simp-md:save-queue';
+export const SAVE_QUEUE_KEY = 'fovea:save-queue';
 export const RETRY_DELAYS_MS = [5000, 15000, 30000] as const;
 
 export type QueueBlockedReason = 'conflict' | 'missing';
@@ -85,7 +86,7 @@ export function persistSaveQueue(
     return {
       items,
       ok: false,
-      error: 'Lokal lagring saknas i denna miljö — ändringar kan inte köas vid anslutningsavbrott.',
+      error: translate('save-queue.localStorageIsUnavailableChangesCannot'),
     };
   }
   try {
@@ -100,7 +101,7 @@ export function persistSaveQueue(
       items,
       ok: false,
       error:
-        'Kunde inte spara ändringen lokalt i webbläsaren (lagringsutrymmet kan vara fullt eller blockerat).',
+        translate('save-queue.couldNotSaveTheChangeLocally'),
     };
   }
 }

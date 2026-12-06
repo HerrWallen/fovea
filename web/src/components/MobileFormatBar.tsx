@@ -1,3 +1,4 @@
+import { translate } from '../i18n/translations';
 import { useEffect, useState } from 'react';
 import {
   ArrowCounterClockwise,
@@ -69,7 +70,7 @@ export function MobileFormatBar({
     <div
       className="mobile-format-bar"
       role="toolbar"
-      aria-label="Mobilformatering"
+      aria-label={translate('mobileFormatBar.mobileFormatting')}
       style={{
         bottom: `${bottomOffset}px`,
         paddingBottom: bottomOffset > 0 ? '4px' : 'max(4px, env(safe-area-inset-bottom))',
@@ -79,8 +80,8 @@ export function MobileFormatBar({
         <button
           type="button"
           className="mobile-fmt-btn mobile-fmt-text"
-          aria-label="Rubrik"
-          title="Växla rubriknivå"
+          aria-label={translate('mobileFormatBar.heading')}
+          title={translate('mobileFormatBar.switchHeadingLevel')}
           onPointerDown={keepFocus}
           onClick={() => onFormat('headingCycle')}
         >
@@ -89,7 +90,7 @@ export function MobileFormatBar({
         <button
           type="button"
           className="mobile-fmt-btn mobile-fmt-text fmt-bold"
-          aria-label="Fetstil"
+          aria-label={translate('toolbar.bold')}
           onPointerDown={keepFocus}
           onClick={() => onFormat('bold')}
         >
@@ -98,16 +99,16 @@ export function MobileFormatBar({
         <button
           type="button"
           className="mobile-fmt-btn mobile-fmt-text fmt-italic"
-          aria-label="Kursiv"
+          aria-label={translate('toolbar.italic')}
           onPointerDown={keepFocus}
           onClick={() => onFormat('italic')}
         >
-          I
+          {translate('toolbar.italicSymbol')}
         </button>
         <button
           type="button"
           className="mobile-fmt-btn mobile-fmt-text fmt-underline"
-          aria-label="Understruken"
+          aria-label={translate('toolbar.underline')}
           onPointerDown={keepFocus}
           onClick={() => onFormat('underline')}
         >
@@ -119,7 +120,7 @@ export function MobileFormatBar({
         <button
           type="button"
           className="mobile-fmt-btn"
-          aria-label="Punktlista"
+          aria-label={translate('toolbar.bulletedList')}
           onPointerDown={keepFocus}
           onClick={() => onFormat('bullet')}
         >
@@ -128,7 +129,7 @@ export function MobileFormatBar({
         <button
           type="button"
           className="mobile-fmt-btn"
-          aria-label="Bockruta"
+          aria-label={translate('toolbar.checkbox')}
           onPointerDown={keepFocus}
           onClick={() => onFormat('checkbox')}
         >
@@ -137,7 +138,7 @@ export function MobileFormatBar({
         <button
           type="button"
           className="mobile-fmt-btn"
-          aria-label="Dra in listpunkt"
+          aria-label={translate('mobileFormatBar.indentListItem')}
           onPointerDown={keepFocus}
           onClick={() => onIndent('indent')}
         >
@@ -146,7 +147,7 @@ export function MobileFormatBar({
         <button
           type="button"
           className="mobile-fmt-btn"
-          aria-label="Dra ut listpunkt"
+          aria-label={translate('mobileFormatBar.outdentListItem')}
           onPointerDown={keepFocus}
           onClick={() => onIndent('outdent')}
         >
@@ -158,7 +159,7 @@ export function MobileFormatBar({
         <button
           type="button"
           className="mobile-fmt-btn"
-          aria-label="Ångra"
+          aria-label={translate('workspace.undo')}
           onPointerDown={keepFocus}
           onClick={onUndo}
         >
@@ -169,8 +170,8 @@ export function MobileFormatBar({
       <button
         type="button"
         className="mobile-fmt-btn mobile-fmt-dismiss"
-        aria-label="Dölj tangentbord"
-        title="Dölj tangentbord"
+        aria-label={translate('mobileFormatBar.hideKeyboard')}
+        title={translate('mobileFormatBar.hideKeyboard')}
         onPointerDown={keepFocus}
         onClick={onDismissKeyboard}
       >

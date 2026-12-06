@@ -1,3 +1,5 @@
+import { LocalizedWidget, setEditorLanguage } from './uiLanguage';
+import { translate } from '../i18n/translations';
 import { syntaxTree } from '@codemirror/language';
 import {
   EditorState,
@@ -165,12 +167,13 @@ function resolveImageSrc(
 
 // --- Widgets ---
 
-class FrontmatterWidget extends WidgetType {
+class FrontmatterWidget extends LocalizedWidget {
   constructor(private readonly fieldCount: number) {
     super();
   }
 
   eq(other: FrontmatterWidget): boolean {
+    if (this.language !== other.language) return false;
     return this.fieldCount === other.fieldCount;
   }
 
@@ -179,19 +182,19 @@ class FrontmatterWidget extends WidgetType {
     wrapper.className = 'cm-md-frontmatter-pill';
     wrapper.setAttribute('role', 'button');
     wrapper.setAttribute('tabindex', '0');
-    wrapper.title = 'Klicka för att visa och redigera YAML-frontmatter';
+    wrapper.title = translate('livePreview.clickToShowAndEditYaml');
 
     const label = document.createElement('span');
     label.className = 'cm-md-frontmatter-label';
     label.textContent =
       this.fieldCount === 1
-        ? 'Egenskaper · 1 fält'
-        : `Egenskaper · ${this.fieldCount} fält`;
+        ? translate('livePreview.properties1Field')
+        : translate('livePreview.propertiesFields', { value1: this.fieldCount });
     wrapper.appendChild(label);
 
     const hint = document.createElement('span');
     hint.className = 'cm-md-frontmatter-hint';
-    hint.textContent = 'Redigera';
+    hint.textContent = translate('livePreview.edit');
     wrapper.appendChild(hint);
 
     const openFrontmatter = (e: Event) => {
@@ -229,7 +232,7 @@ class BulletWidget extends WidgetType {
   }
 }
 
-class CheckboxWidget extends WidgetType {
+class CheckboxWidget extends LocalizedWidget {
   constructor(
     private readonly checked: boolean,
     private readonly bracketPos: number,
@@ -238,6 +241,7 @@ class CheckboxWidget extends WidgetType {
   }
 
   eq(other: CheckboxWidget): boolean {
+    if (this.language !== other.language) return false;
     return this.checked === other.checked && this.bracketPos === other.bracketPos;
   }
 
@@ -246,7 +250,7 @@ class CheckboxWidget extends WidgetType {
     input.type = 'checkbox';
     input.checked = this.checked;
     input.className = 'cm-md-checkbox';
-    input.setAttribute('aria-label', this.checked ? 'Avbockad uppgift' : 'Ej avbockad uppgift');
+    input.setAttribute('aria-label', this.checked ? translate('livePreview.checkedTask') : translate('livePreview.uncheckedTask'));
 
     input.addEventListener('mousedown', (e) => {
       e.preventDefault();
@@ -355,7 +359,7 @@ class CalloutHeaderWidget extends WidgetType {
   }
 }
 
-class ImageWidget extends WidgetType {
+class ImageWidget extends LocalizedWidget {
   constructor(
     private readonly src: string,
     private readonly alt: string,
@@ -366,6 +370,7 @@ class ImageWidget extends WidgetType {
   }
 
   eq(other: ImageWidget): boolean {
+    if (this.language !== other.language) return false;
     return (
       this.src === other.src &&
       this.alt === other.alt &&
@@ -389,16 +394,16 @@ class ImageWidget extends WidgetType {
     img.addEventListener('error', () => {
       loadFailed = true;
       container.classList.add('cm-md-image-error');
-      container.textContent = `Bild kunde inte laddas: ${this.alt || this.src}`;
+      container.textContent = translate('livePreview.couldNotLoadImage', { value1: this.alt || this.src });
     });
 
     if (this.onOpenImage) {
       img.classList.add('cm-md-image-clickable');
       img.title = this.isExcalidraw
-        ? `${this.alt || 'Skiss'} — klicka för att öppna skiss`
+        ? translate('livePreview.clickToOpenSketch', { value1: this.alt || translate('livePreview.sketch') })
         : this.alt
-          ? `${this.alt} — klicka för att förstora`
-          : 'Klicka för att förstora';
+          ? translate('livePreview.clickToEnlarge', { value1: this.alt })
+          : translate('livePreview.clickToEnlarge2');
       img.addEventListener('click', (e) => {
         if (loadFailed) return;
         e.preventDefault();
@@ -416,7 +421,7 @@ class ImageWidget extends WidgetType {
   }
 }
 
-class WikiLinkWidget extends WidgetType {
+class WikiLinkWidget extends LocalizedWidget {
   constructor(
     private readonly display: string,
     private readonly target: string,
@@ -426,6 +431,7 @@ class WikiLinkWidget extends WidgetType {
   }
 
   eq(other: WikiLinkWidget): boolean {
+    if (this.language !== other.language) return false;
     return this.display === other.display && this.target === other.target;
   }
 
@@ -433,7 +439,7 @@ class WikiLinkWidget extends WidgetType {
     const link = document.createElement('span');
     link.className = 'cm-md-wikilink';
     link.textContent = this.display;
-    link.title = `Öppna "${this.target}"`;
+    link.title = translate('livePreview.open', { value1: this.target });
 
     link.addEventListener('mousedown', (e) => {
       if (this.onOpen && !e.altKey) {
@@ -453,7 +459,7 @@ class WikiLinkWidget extends WidgetType {
   }
 }
 
-class ExternalLinkWidget extends WidgetType {
+class ExternalLinkWidget extends LocalizedWidget {
   constructor(
     private readonly label: string,
     private readonly href: string,
@@ -462,6 +468,7 @@ class ExternalLinkWidget extends WidgetType {
   }
 
   eq(other: ExternalLinkWidget): boolean {
+    if (this.language !== other.language) return false;
     return this.label === other.label && this.href === other.href;
   }
 
@@ -472,7 +479,7 @@ class ExternalLinkWidget extends WidgetType {
     a.href = this.href;
     a.target = '_blank';
     a.rel = 'noopener noreferrer';
-    a.title = `${this.href} (öppnas i ny flik)`;
+    a.title = translate('livePreview.opensInANewTab', { value1: this.href });
     a.addEventListener('mousedown', (e) => {
       e.stopPropagation();
     });
@@ -484,7 +491,7 @@ class ExternalLinkWidget extends WidgetType {
   }
 }
 
-class InternalLinkWidget extends WidgetType {
+class InternalLinkWidget extends LocalizedWidget {
   constructor(
     private readonly label: string,
     private readonly href: string,
@@ -494,6 +501,7 @@ class InternalLinkWidget extends WidgetType {
   }
 
   eq(other: InternalLinkWidget): boolean {
+    if (this.language !== other.language) return false;
     return this.label === other.label && this.href === other.href;
   }
 
@@ -501,7 +509,7 @@ class InternalLinkWidget extends WidgetType {
     const link = document.createElement('span');
     link.className = 'cm-md-link';
     link.textContent = this.label;
-    link.title = `Öppna "${this.href}" (Alt+klick för att redigera)`;
+    link.title = translate('livePreview.openAltClickToEdit', { value1: this.href });
 
     link.addEventListener('mousedown', (e) => {
       if (this.onOpen && !e.altKey) {
@@ -1075,6 +1083,7 @@ export function createLivePreviewExtension(options: LivePreviewOptions): Extensi
           update.startState.field(excalidrawVersionsField, false) !==
           update.state.field(excalidrawVersionsField, false);
         if (
+          update.transactions.some((tr) => tr.effects.some((effect) => effect.is(setEditorLanguage))) ||
           versionsChanged ||
           update.docChanged ||
           update.selectionSet ||

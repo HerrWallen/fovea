@@ -315,7 +315,7 @@ describe('Etapp 1 – Filindex, sortering, ASSETS_DIR och ren text', () => {
       (await app.inject({ method: 'POST', url: '/api/trash/file', cookies, payload: { path: 'data.json' } })).statusCode,
     ).toBe(200);
 
-    // Återställ Arkiv/skiss.png när en ny fil redan finns på plats -> Arkiv/skiss (återställd).png
+    // Återställ Arkiv/skiss.png när en ny fil redan finns på plats -> Arkiv/skiss (restored).png
     await fs.writeFile(path.join(dataDir, 'Arkiv', 'skiss.png'), 'png3');
     const rest = await app.inject({
       method: 'POST',
@@ -324,7 +324,7 @@ describe('Etapp 1 – Filindex, sortering, ASSETS_DIR och ren text', () => {
       payload: { trashPath: 'Arkiv/skiss.png' },
     });
     expect(rest.statusCode).toBe(200);
-    expect(rest.json().restoredPath).toBe('Arkiv/skiss (återställd).png');
+    expect(rest.json().restoredPath).toBe('Arkiv/skiss (restored).png');
 
     // Fliktitlar behåller ändelse för icke-.md
     expect(getTabTitle({ name: 'anteckning.md', isDraft: false })).toBe('anteckning');

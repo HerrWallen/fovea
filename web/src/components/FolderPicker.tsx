@@ -1,3 +1,4 @@
+import { translate, translateError } from '../i18n/translations';
 import { KeyboardEvent, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
@@ -184,7 +185,7 @@ export function FolderPicker({
     if (!onCreateSubfolder || inlineBusy || busy) return;
     const trimmed = inlineName.trim();
     if (!trimmed) {
-      setInlineError('Ange ett mappnamn.');
+      setInlineError(translate('folderPicker.enterAFolderName'));
       return;
     }
     setInlineBusy(true);
@@ -197,7 +198,7 @@ export function FolderPicker({
       setQuery('');
       onChangeDir(createdPath);
     } catch (err) {
-      setInlineError(err instanceof Error ? err.message : 'Kunde inte skapa mappen.');
+      setInlineError(translateError(err, translate('folderPicker.couldNotCreateTheFolder')));
     } finally {
       setInlineBusy(false);
     }
@@ -227,12 +228,12 @@ export function FolderPicker({
           ref={filterInputRef}
           type="text"
           className="folder-picker-search-input"
-          placeholder="Filtrera mappar…"
+          placeholder={translate('folderPicker.filterFolders')}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={handleFilterKeyDown}
           disabled={disabled}
-          aria-label="Filtrera mappar"
+          aria-label={translate('folderPicker.filterFolders2')}
         />
         {query && !disabled && (
           <button
@@ -242,8 +243,8 @@ export function FolderPicker({
               setQuery('');
               filterInputRef.current?.focus();
             }}
-            aria-label="Rensa filter"
-            title="Rensa filter"
+            aria-label={translate('folderPicker.clearFilters')}
+            title={translate('folderPicker.clearFilters')}
           >
             <X size={12} weight="bold" />
           </button>
@@ -258,13 +259,13 @@ export function FolderPicker({
               className="folder-picker-back-btn"
               onClick={handleBack}
               disabled={disabled}
-              aria-label="Tillbaka en nivå"
-              title="Tillbaka en nivå"
+              aria-label={translate('folderPicker.goUpOneLevel')}
+              title={translate('folderPicker.goUpOneLevel')}
             >
               <ArrowLeft size={14} weight="regular" />
             </button>
           )}
-          <nav className="folder-picker-breadcrumbs" aria-label="Aktuell mapp">
+          <nav className="folder-picker-breadcrumbs" aria-label={translate('folderPicker.currentFolder')}>
             {breadcrumbs.map((seg, idx) => {
               const isLast = idx === breadcrumbs.length - 1;
               return (
@@ -284,7 +285,7 @@ export function FolderPicker({
                     {seg.label}
                   </button>
                   {isLast && currentIsVirtualInbox && (
-                    <span className="folder-picker-virtual-hint">(skapas vid behov)</span>
+                    <span className="folder-picker-virtual-hint">{translate('folderPicker.createdAsNeeded')}</span>
                   )}
                 </span>
               );
@@ -296,9 +297,9 @@ export function FolderPicker({
       <div className="folder-picker-list-wrap">
         {isSearching ? (
           searchHits.length === 0 ? (
-            <div className="folder-picker-empty">Inga mappar matchar ”{query.trim()}”.</div>
+            <div className="folder-picker-empty">{translate('folderPicker.noFoldersMatch')}{query.trim()}”.</div>
           ) : (
-            <ul className="folder-picker-list" role="listbox" aria-label="Sökträffar bland mappar">
+            <ul className="folder-picker-list" role="listbox" aria-label={translate('folderPicker.matchingFolders')}>
               {searchHits.map((hit, idx) => {
                 const isSelected = idx === selectedIndex;
                 return (
@@ -323,7 +324,7 @@ export function FolderPicker({
                         <span className="folder-picker-row-name">
                           {hit.name}
                           {hit.isVirtual && (
-                            <span className="folder-picker-virtual-hint"> (skapas vid behov)</span>
+                            <span className="folder-picker-virtual-hint"> {translate('folderPicker.createdAsNeeded')}</span>
                           )}
                         </span>
                         {!hit.isRoot && (
@@ -345,9 +346,9 @@ export function FolderPicker({
             </ul>
           )
         ) : childDirs.length === 0 ? (
-          <div className="folder-picker-empty">Inga undermappar</div>
+          <div className="folder-picker-empty">{translate('folderPicker.noSubfolders')}</div>
         ) : (
-          <ul className="folder-picker-list" role="listbox" aria-label="Undermappar">
+          <ul className="folder-picker-list" role="listbox" aria-label={translate('folderPicker.subfolders')}>
             {childDirs.map((child, idx) => {
               const isSelected = idx === selectedIndex;
               return (
@@ -392,7 +393,7 @@ export function FolderPicker({
                   ref={inlineInputRef}
                   type="text"
                   className="text-input folder-picker-inline-input"
-                  placeholder="Ny undermapp…"
+                  placeholder={translate('folderPicker.newSubfolder')}
                   value={inlineName}
                   onChange={(e) => {
                     setInlineName(e.target.value);
@@ -400,7 +401,7 @@ export function FolderPicker({
                   }}
                   onKeyDown={handleInlineKeyDown}
                   disabled={inlineBusy || busy}
-                  aria-label="Namn på ny undermapp"
+                  aria-label={translate('folderPicker.newSubfolderName')}
                 />
                 <button
                   type="button"
@@ -408,7 +409,7 @@ export function FolderPicker({
                   disabled={inlineBusy || busy || !inlineName.trim()}
                   onClick={() => void handleInlineCreate()}
                 >
-                  {inlineBusy ? 'Skapar…' : 'Skapa'}
+                  {inlineBusy ? translate('createItemModal.creating') : translate('folderPicker.create')}
                 </button>
                 <button
                   type="button"
@@ -416,7 +417,7 @@ export function FolderPicker({
                   disabled={inlineBusy}
                   onClick={handleCloseInline}
                 >
-                  Avbryt
+                  {translate('workspace.cancel')}
                 </button>
               </div>
               {inlineError && (
@@ -437,7 +438,7 @@ export function FolderPicker({
               }}
             >
               <FolderPlus size={14} weight="regular" />
-              <span>+ Ny mapp här</span>
+              <span>{translate('folderPicker.newFolderHere')}</span>
             </button>
           )}
         </div>

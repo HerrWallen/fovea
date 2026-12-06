@@ -1,3 +1,4 @@
+import { getActiveLanguage, translate } from '../i18n/translations';
 import '../lib/excalidraw-asset-path';
 import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import type { RefObject } from 'react';
@@ -190,7 +191,7 @@ export default function ExcalidrawEditorPanel({
         }).length;
         if (decompressedSize > MAX_EXCALIDRAW_DECOMPRESSED_JSON_BYTES) {
           onSceneParseErrorRef.current(
-            'Skissen är för stor efter uppackning och öppnas i skrivskyddat bildläge.',
+            translate('excalidrawEditorPanel.theUnpackedSketchIsTooLarge'),
           );
           return;
         }
@@ -225,7 +226,7 @@ export default function ExcalidrawEditorPanel({
       } catch {
         if (!cancelled) {
           onSceneParseErrorRef.current(
-            'Kunde inte tolka Excalidraw-scendatan i filen. Filen visas i skrivskyddat bildläge.',
+            translate('excalidrawEditorPanel.theExcalidrawSceneCouldNotBe'),
           );
         }
       }
@@ -259,7 +260,7 @@ export default function ExcalidrawEditorPanel({
     const svgBytes = new TextEncoder().encode(svgString).byteLength;
     if (svgBytes > MAX_EXCALIDRAW_FILE_BYTES) {
       throw new Error(
-        'Skissfilen överskrider gränsen på 8 MiB och kunde inte sparas. Senaste giltiga fil på disk lämnades orörd.',
+        translate('excalidrawEditorPanel.theSketchExceeds8MibAnd'),
       );
     }
     const inspected = inspectExcalidrawSvg(svgString);
@@ -276,7 +277,7 @@ export default function ExcalidrawEditorPanel({
     const actualIds = new Set((roundTrip.elements ?? []).filter((e) => !e.isDeleted).map((e) => e.id));
     if (expectedIds.length !== actualIds.size || expectedIds.some((id) => !actualIds.has(id))) {
       throw new Error(
-        'Round-trip-verifiering av skissens inbäddade scendata misslyckades. Diskfilen rördes inte.',
+        translate('excalidrawEditorPanel.theEmbeddedSketchDataDidNot'),
       );
     }
     return svgString;
@@ -314,7 +315,7 @@ export default function ExcalidrawEditorPanel({
             }
           } catch (err) {
             const msg =
-              err instanceof Error ? err.message : 'Kunde inte exportera skissen till SVG.';
+              err instanceof Error ? err.message : translate('excalidrawEditorPanel.couldNotExportTheSketchTo');
             if (mountedRef.current) {
               setLocalExportError(msg);
             }
@@ -473,13 +474,13 @@ export default function ExcalidrawEditorPanel({
             {fileName}
           </span>
           {saving ? (
-            <span className="excalidraw-panel-status">Sparar…</span>
+            <span className="excalidraw-panel-status">{translate('comparison.saving')}</span>
           ) : localExportError || saveError ? (
             <span className="excalidraw-panel-status is-error" title={localExportError ?? saveError ?? ''}>
               {localExportError ?? saveError}
             </span>
           ) : conflictActive ? (
-            <span className="excalidraw-panel-status is-error">Konflikt på disk</span>
+            <span className="excalidraw-panel-status is-error">{translate('excalidrawEditorPanel.conflictOnDisk')}</span>
           ) : null}
         </div>
         <div className="excalidraw-panel-actions">
@@ -489,24 +490,24 @@ export default function ExcalidrawEditorPanel({
               className="excalidraw-header-btn"
               title={
                 openMode === 'modal'
-                  ? 'Växla standardläge till ny flik'
-                  : 'Växla standardläge till modal'
+                  ? translate('excalidrawEditorPanel.openInANewTabBy')
+                  : translate('excalidrawEditorPanel.openInADialogByDefault')
               }
               onClick={() => onToggleOpenMode(openMode === 'modal' ? 'tab' : 'modal')}
             >
               <Columns size={14} weight="regular" />
-              <span>{openMode === 'modal' ? 'Öppna framöver i flik' : 'Öppna framöver i modal'}</span>
+              <span>{openMode === 'modal' ? translate('excalidrawEditorPanel.openFutureSketchesInATab') : translate('excalidrawEditorPanel.openFutureSketchesInADialog')}</span>
             </button>
           )}
           {!isTabView && onPopoutTab && filePath && (
             <button
               type="button"
               className="excalidraw-header-btn"
-              title={isDesktopApp ? 'Öppna i ny flik' : 'Öppna i ny webbläsarflik'}
+              title={isDesktopApp ? translate('bigSearchModal.openInNewTab') : translate('excalidrawEditorPanel.openInANewBrowserTab')}
               onClick={onPopoutTab}
             >
               <ArrowsOutSimple size={14} weight="regular" />
-              <span>Flik</span>
+              <span>{translate('excalidrawEditorPanel.tab')}</span>
             </button>
           )}
           {onRequestClose && (
@@ -514,8 +515,8 @@ export default function ExcalidrawEditorPanel({
               type="button"
               className="sm-icon-btn"
               disabled={conflictActive}
-              title="Stäng skiss (Esc)"
-              aria-label="Stäng skiss"
+              title={translate('excalidrawEditorPanel.closeSketchEsc')}
+              aria-label={translate('excalidrawEditorPanel.closeSketch')}
               onClick={() => {
                 if (conflictActive) return;
                 void flushSave().then((ok) => {
@@ -539,7 +540,7 @@ export default function ExcalidrawEditorPanel({
               setExcalidrawReady(true);
             }}
             initialData={loadedData as never}
-            langCode="sv-SE"
+            langCode={getActiveLanguage() === 'sv' ? 'sv-SE' : 'en'}
             theme={theme}
             viewModeEnabled={readOnly}
             handleKeyboardGlobally={false}

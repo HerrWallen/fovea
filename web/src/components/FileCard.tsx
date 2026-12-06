@@ -1,3 +1,4 @@
+import { getActiveLanguage } from '../i18n/translations';
 import { ArrowSquareOut, DownloadSimple, WarningCircle } from '@phosphor-icons/react';
 import { formatFileSize } from '../lib/file-types';
 import { FileTypeIcon } from './FileTypeIcon';
@@ -31,7 +32,7 @@ export function FileCard({
   secondaryHref,
   onSecondaryAction,
 }: FileCardProps) {
-  const sizeLabel = formatFileSize(size);
+  const sizeLabel = formatFileSize(size, getActiveLanguage());
   const PrimaryIcon = primaryKind === 'download' ? DownloadSimple : ArrowSquareOut;
 
   return (

@@ -1,7 +1,7 @@
 {
-  "name": "simp-md",
-  "short_name": "simp-md",
-  "description": "Enkel och snabb Markdown-editor",
+  "name": "Fovea",
+  "short_name": "Fovea",
+  "description": "A Markdown editor",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

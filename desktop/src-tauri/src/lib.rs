@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, RwLock};
-use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
+use tauri::menu::{Menu, MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
 use tauri::window::{Effect, EffectState, EffectsBuilder};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
@@ -26,9 +26,10 @@ use crate::ai::{
 use crate::api::{
     build_router, dispatch_ipc_request, dispatch_uri_scheme_request, ApiProxyResponse, AppState,
 };
+use crate::fs_service::ApiError;
 use crate::settings::{
-    apply_settings_update, load_stored_settings_with_status, resolve_settings,
-    save_stored_settings, DesktopSettingsResponse, ResolvedFolderState, UpdateSettingsInput,
+    apply_settings_update, load_stored_settings_with_status, migrate_legacy_settings, resolve_settings,
+    save_stored_settings, DesktopSettingsResponse, Language, ResolvedFolderState, UpdateSettingsInput,
 };
 
 pub const API_SCHEME: &str = "simpapi";
@@ -136,27 +137,35 @@ fn get_backend_config(runtime: State<'_, DesktopRuntime>) -> BackendConfig {
 }
 
 #[tauri::command]
-fn get_desktop_settings(runtime: State<'_, DesktopRuntime>) -> Result<DesktopSettingsResponse, String> {
+fn get_desktop_settings(runtime: State<'_, DesktopRuntime>) -> Result<DesktopSettingsResponse, ApiError> {
     let guard = runtime
         .settings
         .read()
-        .map_err(|_| "Kunde inte läsa inställningar.".to_string())?;
+        .map_err(|_| ApiError::internal("Kunde inte läsa inställningar."))?;
     Ok(guard.to_response())
 }
 
 #[tauri::command]
 fn update_desktop_settings(
+    app: AppHandle,
     runtime: State<'_, DesktopRuntime>,
     input: UpdateSettingsInput,
-) -> Result<DesktopSettingsResponse, String> {
+) -> Result<DesktopSettingsResponse, ApiError> {
     let mut guard = runtime
         .settings
         .write()
-        .map_err(|_| "Kunde inte låsa inställningar.".to_string())?;
-    let updated = apply_settings_update(&guard.stored, input).map_err(|e| e.message)?;
-    save_stored_settings(&runtime.config_dir, &updated.stored).map_err(|e| e.message)?;
+        .map_err(|_| ApiError::internal("Kunde inte låsa inställningar."))?;
+    let updated = apply_settings_update(&guard.stored, input)?;
+    let language = updated.stored.language;
+    let language_changed = language != guard.stored.language;
+    save_stored_settings(&runtime.config_dir, &updated.stored)?;
     let response = updated.to_response();
     *guard = updated;
+    if language_changed {
+        if let Err(error) = build_app_menu(&app, language).and_then(|menu| app.set_menu(menu)) {
+            eprintln!("[Fovea] Could not update the application menu: {error}");
+        }
+    }
     Ok(response)
 }
 
@@ -184,11 +193,11 @@ async fn api_request(
 async fn api_upload_asset(
     request: tauri::ipc::Request<'_>,
     runtime: State<'_, DesktopRuntime>,
-) -> Result<ApiProxyResponse, String> {
+) -> Result<ApiProxyResponse, ApiError> {
     let raw_bytes = match request.body() {
         tauri::ipc::InvokeBody::Raw(bytes) => bytes.clone(),
         tauri::ipc::InvokeBody::Json(_) => {
-            return Err("Ogiltig binär bilddata.".to_string());
+            return Err(ApiError::new(400, "invalid_body", "Ogiltig binär bilddata."));
         }
     };
 
@@ -212,12 +221,12 @@ async fn api_upload_asset(
 }
 
 #[tauri::command]
-fn get_ai_config(runtime: State<'_, DesktopRuntime>) -> Result<AiConfigResponse, String> {
+fn get_ai_config(runtime: State<'_, DesktopRuntime>) -> Result<AiConfigResponse, ApiError> {
     let guard = runtime
         .ai_state
         .settings
         .read()
-        .map_err(|_| "Kunde inte läsa AI-inställningar.".to_string())?;
+        .map_err(|_| ApiError::internal("Kunde inte läsa AI-inställningar."))?;
     Ok(build_ai_config_response(&guard))
 }
 
@@ -225,14 +234,14 @@ fn get_ai_config(runtime: State<'_, DesktopRuntime>) -> Result<AiConfigResponse,
 fn update_ai_settings(
     runtime: State<'_, DesktopRuntime>,
     input: UpdateAiSettingsInput,
-) -> Result<AiConfigResponse, String> {
+) -> Result<AiConfigResponse, ApiError> {
     let mut guard = runtime
         .ai_state
         .settings
         .write()
-        .map_err(|_| "Kunde inte låsa AI-inställningar.".to_string())?;
-    let updated = apply_ai_settings_update(&guard, input).map_err(|e| e.message)?;
-    save_stored_ai_settings(&runtime.ai_state.config_dir, &updated).map_err(|e| e.message)?;
+        .map_err(|_| ApiError::internal("Kunde inte låsa AI-inställningar."))?;
+    let updated = apply_ai_settings_update(&guard, input)?;
+    save_stored_ai_settings(&runtime.ai_state.config_dir, &updated)?;
     let resp = build_ai_config_response(&updated);
     *guard = updated;
     runtime.ai_state.invalidate_models_cache();
@@ -252,7 +261,7 @@ fn start_ai_chat(
     runtime: State<'_, DesktopRuntime>,
     input: StartAiChatInput,
     on_event: tauri::ipc::Channel<AiStreamEvent>,
-) -> Result<(), String> {
+) -> Result<(), ApiError> {
     spawn_ai_chat(runtime.ai_state.clone(), input, on_event)
 }
 
@@ -396,11 +405,21 @@ fn set_window_theme(window: tauri::WebviewWindow, theme: String) -> Result<(), S
 }
 
 #[tauri::command]
-async fn pick_main_folder(app: AppHandle) -> Result<Option<String>, String> {
+async fn pick_main_folder(
+    app: AppHandle,
+    runtime: State<'_, DesktopRuntime>,
+) -> Result<Option<String>, String> {
+    let language = runtime
+        .settings
+        .read()
+        .map_err(|e| e.to_string())?
+        .stored
+        .language;
+    let translations = bundled_translations(language);
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.dialog()
         .file()
-        .set_title("Välj huvudmapp för simp-md")
+        .set_title(&translations["workspace.nativeFolderPickerTitle"])
         .pick_folder(move |folder| {
             let path = folder.and_then(|fp| fp.into_path().ok()).map(|p| {
                 p.to_string_lossy().to_string()
@@ -408,6 +427,83 @@ async fn pick_main_folder(app: AppHandle) -> Result<Option<String>, String> {
             let _ = tx.send(path);
         });
     rx.await.map_err(|_| "Mappväljaren avbröts.".to_string())
+}
+
+fn bundled_translations(language: Language) -> HashMap<String, String> {
+    let source = match language {
+        Language::En => include_str!("../../../web/src/i18n/locales/en.json"),
+        Language::Sv => include_str!("../../../web/src/i18n/locales/sv.json"),
+    };
+    serde_json::from_str(source).expect("invalid bundled translations")
+}
+
+fn build_app_menu(app: &AppHandle, language: Language) -> tauri::Result<Menu<tauri::Wry>> {
+    let english = bundled_translations(Language::En);
+    let translations = bundled_translations(language);
+    let label = |key| translations.get(key).unwrap_or_else(|| &english[key]).as_str();
+
+    // Anpassad macOS-menyrad: Cmd+W stänger aktiv flik (inte fönstret),
+    // medan standardkommandon för redigering och Cmd+Q bevaras.
+    let create_item_item = MenuItemBuilder::with_id("file:create", label("menu.create"))
+        .accelerator("CmdOrCtrl+N")
+        .build(app)?;
+    let new_tab_item = MenuItemBuilder::with_id("tab:new", label("menu.newTab"))
+        .accelerator("CmdOrCtrl+T")
+        .build(app)?;
+    let close_tab_item = MenuItemBuilder::with_id("tab:close", label("menu.closeTab"))
+        .accelerator("CmdOrCtrl+W")
+        .build(app)?;
+    let reopen_tab_item = MenuItemBuilder::with_id("tab:reopen", label("menu.reopenTab"))
+        .accelerator("CmdOrCtrl+Shift+T")
+        .build(app)?;
+    let big_search_item = MenuItemBuilder::with_id("search:big", label("menu.search"))
+        .accelerator("CmdOrCtrl+Shift+F")
+        .build(app)?;
+
+    let app_submenu = SubmenuBuilder::new(app, label("menu.app"))
+        .item(&PredefinedMenuItem::about(app, Some(label("menu.about")), None)?)
+        .separator()
+        .item(&PredefinedMenuItem::services(app, Some(label("menu.services")))?)
+        .separator()
+        .item(&PredefinedMenuItem::hide(app, Some(label("menu.hide")))?)
+        .item(&PredefinedMenuItem::hide_others(app, Some(label("menu.hideOthers")))?)
+        .item(&PredefinedMenuItem::show_all(app, Some(label("menu.showAll")))?)
+        .separator()
+        .item(&PredefinedMenuItem::quit(app, Some(label("menu.quit")))?)
+        .build()?;
+
+    let file_submenu = SubmenuBuilder::new(app, label("menu.file"))
+        .item(&create_item_item)
+        .item(&new_tab_item)
+        .item(&close_tab_item)
+        .item(&reopen_tab_item)
+        .build()?;
+
+    let edit_submenu = SubmenuBuilder::new(app, label("menu.edit"))
+        .item(&PredefinedMenuItem::undo(app, Some(label("menu.undo")))?)
+        .item(&PredefinedMenuItem::redo(app, Some(label("menu.redo")))?)
+        .separator()
+        .item(&PredefinedMenuItem::cut(app, Some(label("menu.cut")))?)
+        .item(&PredefinedMenuItem::copy(app, Some(label("menu.copy")))?)
+        .item(&PredefinedMenuItem::paste(app, Some(label("menu.paste")))?)
+        .item(&PredefinedMenuItem::select_all(app, Some(label("menu.selectAll")))?)
+        .separator()
+        .item(&big_search_item)
+        .build()?;
+
+    let window_submenu = SubmenuBuilder::new(app, label("menu.window"))
+        .item(&PredefinedMenuItem::minimize(app, Some(label("menu.minimize")))?)
+        .item(&PredefinedMenuItem::maximize(app, Some(label("menu.zoom")))?)
+        .separator()
+        .item(&PredefinedMenuItem::fullscreen(app, Some(label("menu.fullscreen")))?)
+        .build()?;
+
+    MenuBuilder::new(app)
+        .item(&app_submenu)
+        .item(&file_submenu)
+        .item(&edit_submenu)
+        .item(&window_submenu)
+        .build()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -444,7 +540,7 @@ pub fn run() {
                 tauri::WindowEvent::CloseRequested { api, .. } => {
                     if !allow_close_window.load(Ordering::SeqCst) {
                         api.prevent_close();
-                        let _ = window.emit("simp-md:close-requested", ());
+                        let _ = window.emit("fovea:close-requested", ());
                     }
                 }
                 #[cfg(target_os = "macos")]
@@ -464,10 +560,14 @@ pub fn run() {
                 .app_config_dir()
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
 
+            if let Err(error) = migrate_legacy_settings(&config_dir) {
+                eprintln!("[Fovea] Settings migration failed: {error}");
+            }
             let loaded = load_stored_settings_with_status(&config_dir);
             let mut resolved = resolve_settings(loaded.stored);
             resolved.theme_mode_present = loaded.theme_mode_present;
             resolved.corrupt_reset = loaded.corrupt_reset;
+            let startup_language = resolved.stored.language;
             let startup_theme_mode = resolved.stored.theme_mode.clone();
             if let Ok(mut guard) = shared_settings.write() {
                 *guard = resolved;
@@ -486,71 +586,7 @@ pub fn run() {
                 allow_close: allow_close_setup.clone(),
             });
 
-            // Anpassad macOS-menyrad: Cmd+W stänger aktiv flik (inte fönstret),
-            // medan standardkommandon för redigering och Cmd+Q bevaras.
-            let create_item_item = MenuItemBuilder::with_id("file:create", "Skapa ny…")
-                .accelerator("CmdOrCtrl+N")
-                .build(app)?;
-            let new_tab_item = MenuItemBuilder::with_id("tab:new", "Ny anteckning")
-                .accelerator("CmdOrCtrl+T")
-                .build(app)?;
-            let close_tab_item = MenuItemBuilder::with_id("tab:close", "Stäng flik")
-                .accelerator("CmdOrCtrl+W")
-                .build(app)?;
-            let reopen_tab_item =
-                MenuItemBuilder::with_id("tab:reopen", "Öppna senast stängda flik")
-                    .accelerator("CmdOrCtrl+Shift+T")
-                    .build(app)?;
-            let big_search_item = MenuItemBuilder::with_id("search:big", "Storsök…")
-                .accelerator("CmdOrCtrl+Shift+F")
-                .build(app)?;
-
-            let app_submenu = SubmenuBuilder::new(app, "simp-md")
-                .item(&PredefinedMenuItem::about(app, Some("Om simp-md"), None)?)
-                .separator()
-                .item(&PredefinedMenuItem::services(app, Some("Tjänster"))?)
-                .separator()
-                .item(&PredefinedMenuItem::hide(app, Some("Göm simp-md"))?)
-                .item(&PredefinedMenuItem::hide_others(app, Some("Göm övriga"))?)
-                .item(&PredefinedMenuItem::show_all(app, Some("Visa alla"))?)
-                .separator()
-                .item(&PredefinedMenuItem::quit(app, Some("Avsluta simp-md"))?)
-                .build()?;
-
-            let file_submenu = SubmenuBuilder::new(app, "Arkiv")
-                .item(&create_item_item)
-                .item(&new_tab_item)
-                .item(&close_tab_item)
-                .item(&reopen_tab_item)
-                .build()?;
-
-            let edit_submenu = SubmenuBuilder::new(app, "Redigera")
-                .item(&PredefinedMenuItem::undo(app, Some("Ångra"))?)
-                .item(&PredefinedMenuItem::redo(app, Some("Gör om"))?)
-                .separator()
-                .item(&PredefinedMenuItem::cut(app, Some("Klipp ut"))?)
-                .item(&PredefinedMenuItem::copy(app, Some("Kopiera"))?)
-                .item(&PredefinedMenuItem::paste(app, Some("Klistra in"))?)
-                .item(&PredefinedMenuItem::select_all(app, Some("Markera allt"))?)
-                .separator()
-                .item(&big_search_item)
-                .build()?;
-
-            let window_submenu = SubmenuBuilder::new(app, "Fönster")
-                .item(&PredefinedMenuItem::minimize(app, Some("Minimera"))?)
-                .item(&PredefinedMenuItem::maximize(app, Some("Zooma"))?)
-                .separator()
-                .item(&PredefinedMenuItem::fullscreen(app, Some("Fullskärm"))?)
-                .build()?;
-
-            let menu = MenuBuilder::new(app)
-                .item(&app_submenu)
-                .item(&file_submenu)
-                .item(&edit_submenu)
-                .item(&window_submenu)
-                .build()?;
-
-            app.set_menu(menu)?;
+            app.set_menu(build_app_menu(app.handle(), startup_language)?)?;
 
             if let Some(window) = app.get_webview_window("main") {
                 let target_theme = match startup_theme_mode.as_deref() {
@@ -577,7 +613,7 @@ pub fn run() {
             };
             if let Some(action) = action {
                 if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.emit("simp-md:menu-action", action);
+                    let _ = window.emit("fovea:menu-action", action);
                 }
             }
         })
@@ -602,14 +638,14 @@ pub fn run() {
             disconnect_chatgpt_oauth
         ])
         .build(tauri::generate_context!())
-        .expect("error while building simp-md desktop application");
+        .expect("error while building Fovea desktop application");
 
     app.run(move |app_handle, event| {
         if let tauri::RunEvent::ExitRequested { api, .. } = event {
             if !allow_close_run.load(Ordering::SeqCst) {
                 api.prevent_exit();
                 if let Some(window) = app_handle.get_webview_window("main") {
-                    let _ = window.emit("simp-md:close-requested", ());
+                    let _ = window.emit("fovea:close-requested", ());
                 }
             }
         }
@@ -619,6 +655,43 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn application_menu_labels_are_available_in_english_and_swedish() {
+        let english = bundled_translations(Language::En);
+        let swedish = bundled_translations(Language::Sv);
+        let expected = [
+            ("menu.app", "Fovea", "Fovea"),
+            ("menu.create", "Create new…", "Skapa ny…"),
+            ("menu.newTab", "New note", "Ny anteckning"),
+            ("menu.closeTab", "Close tab", "Stäng flik"),
+            ("menu.reopenTab", "Reopen closed tab", "Öppna senast stängda flik"),
+            ("menu.search", "Search all notes…", "Storsök…"),
+            ("menu.about", "About Fovea", "Om Fovea"),
+            ("menu.services", "Services", "Tjänster"),
+            ("menu.hide", "Hide Fovea", "Göm Fovea"),
+            ("menu.hideOthers", "Hide Others", "Göm övriga"),
+            ("menu.showAll", "Show All", "Visa alla"),
+            ("menu.quit", "Quit Fovea", "Avsluta Fovea"),
+            ("menu.file", "File", "Arkiv"),
+            ("menu.edit", "Edit", "Redigera"),
+            ("menu.undo", "Undo", "Ångra"),
+            ("menu.redo", "Redo", "Gör om"),
+            ("menu.cut", "Cut", "Klipp ut"),
+            ("menu.copy", "Copy", "Kopiera"),
+            ("menu.paste", "Paste", "Klistra in"),
+            ("menu.selectAll", "Select All", "Markera allt"),
+            ("menu.window", "Window", "Fönster"),
+            ("menu.minimize", "Minimize", "Minimera"),
+            ("menu.zoom", "Zoom", "Zooma"),
+            ("menu.fullscreen", "Toggle Full Screen", "Fullskärm"),
+        ];
+
+        for (key, en, sv) in expected {
+            assert_eq!(english.get(key).map(String::as_str), Some(en), "{key} (en)");
+            assert_eq!(swedish.get(key).map(String::as_str), Some(sv), "{key} (sv)");
+        }
+    }
 
     #[test]
     fn window_effects_match_fullscreen_state() {

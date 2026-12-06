@@ -1,3 +1,4 @@
+import { translate } from '../i18n/translations';
 import { FormEvent, useEffect, useRef, useState } from 'react';
 import { PencilSimple, X } from '@phosphor-icons/react';
 import { getFileCategory, getFileExtension } from '../lib/file-types';
@@ -36,13 +37,13 @@ export function RenameModal({
     e.preventDefault();
     const trimmed = stem.trim();
     if (!trimmed) {
-      setLocalError('Ange ett filnamn.');
+      setLocalError(translate('workspace.enterAFilename'));
       return;
     }
     if (lockedExt) {
       const typedExt = getFileExtension(trimmed).toLowerCase();
       if (typedExt && typedExt !== lockedExt.toLowerCase() && getFileCategory(trimmed) !== null) {
-        setLocalError(`Filändelsen (${lockedExt}) är låst och kan inte ändras.`);
+        setLocalError(translate('renameModal.theFileExtensionIsLockedAnd', { value1: lockedExt }));
         return;
       }
     }
@@ -57,7 +58,7 @@ export function RenameModal({
       className="modal-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="Döp om fil"
+      aria-label={translate('renameModal.renameFile')}
       onClick={(e) => {
         if (e.target === e.currentTarget && !busy) onCancel();
       }}
@@ -66,9 +67,9 @@ export function RenameModal({
         <div className="modal-header">
           <h2 className="modal-title">
             <PencilSimple size={16} weight="regular" />
-            <span>Döp om fil</span>
+            <span>{translate('renameModal.renameFile')}</span>
           </h2>
-          <button type="button" className="icon-btn" onClick={onCancel} aria-label="Stäng">
+          <button type="button" className="icon-btn" onClick={onCancel} aria-label={translate('workspace.close')}>
             <X size={15} weight="regular" />
           </button>
         </div>
@@ -89,10 +90,10 @@ export function RenameModal({
                   if (e.key === 'Escape' && !busy) onCancel();
                 }}
                 disabled={busy}
-                placeholder="Nytt filnamn"
+                placeholder={translate('renameModal.newFilename')}
               />
               {lockedExt && (
-                <span className="rename-ext-suffix" title="Filändelsen är låst">
+                <span className="rename-ext-suffix" title={translate('renameModal.fileExtensionIsLocked')}>
                   {lockedExt}
                 </span>
               )}
@@ -107,10 +108,10 @@ export function RenameModal({
 
           <div className="modal-footer">
             <button type="button" className="btn" onClick={onCancel} disabled={busy}>
-              Avbryt
+              {translate('workspace.cancel')}
             </button>
             <button type="submit" className="btn btn-primary" disabled={busy}>
-              {busy ? 'Sparar…' : 'Döp om'}
+              {busy ? translate('comparison.saving') : translate('renameModal.rename')}
             </button>
           </div>
         </form>

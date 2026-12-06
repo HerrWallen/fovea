@@ -204,7 +204,7 @@ describe('simp-md backend API & filsystemssäkerhet', () => {
     expect(await fs.readFile(path.join(dataDir, 'Notis.md'), 'utf8')).toBe(updatedContent);
 
     const diskEntries = await fs.readdir(dataDir);
-    expect(diskEntries.filter((n) => n.startsWith('.simp-md-tmp'))).toEqual([]);
+    expect(diskEntries.filter((n) => n.startsWith('.fovea-tmp'))).toEqual([]);
 
     await fs.writeFile(path.join(dataDir, 'Notis.md'), 'Ändrad i Obsidian\n', 'utf8');
     const metaRes = await app.inject({
@@ -222,6 +222,10 @@ describe('simp-md backend API & filsystemssäkerhet', () => {
       payload: { path: 'Notis.md', content: 'Min lokala text', etag: saved.etag },
     });
     expect(conflictRes.statusCode).toBe(409);
+    expect(conflictRes.json()).toMatchObject({
+      errorCode: 'conflict',
+      currentEtag: metaRes.json().etag,
+    });
     expect(await fs.readFile(path.join(dataDir, 'Notis.md'), 'utf8')).toBe('Ändrad i Obsidian\n');
 
     const forceRes = await app.inject({

@@ -1,4 +1,5 @@
-import { DocumentStats, formatSwedishTimestamp } from '../lib/editor-stats';
+import { getActiveLanguage, translate } from '../i18n/translations';
+import { DocumentStats, formatTimestamp } from '../lib/editor-stats';
 import { FileCategory, formatFileSize } from '../lib/file-types';
 
 interface StatusBarProps {
@@ -20,20 +21,20 @@ export function StatusBar({
   readOnly = false,
   imageDimensions,
 }: StatusBarProps) {
-  const modifiedLabel = formatSwedishTimestamp(mtime);
-  const createdLabel = formatSwedishTimestamp(birthtime);
-  const sizeLabel = formatFileSize(size);
+  const modifiedLabel = formatTimestamp(mtime, getActiveLanguage());
+  const createdLabel = formatTimestamp(birthtime, getActiveLanguage());
+  const sizeLabel = formatFileSize(size, getActiveLanguage());
 
   if (fileCategory === 'image') {
     return (
-      <footer className="status-bar sm-chrome" aria-label="Bildstatus">
+      <footer className="status-bar sm-chrome" aria-label={translate('statusBar.imageStatus')}>
         <div className="status-bar-group">
           {imageDimensions && imageDimensions.width > 0 && imageDimensions.height > 0 ? (
             <span>
               {imageDimensions.width} × {imageDimensions.height} px
             </span>
           ) : (
-            <span>Bild</span>
+            <span>{translate('statusBar.image')}</span>
           )}
           {sizeLabel && (
             <>
@@ -43,9 +44,9 @@ export function StatusBar({
           )}
         </div>
         <div className="status-bar-group">
-          <span className="status-bar-readonly">Läsläge</span>
+          <span className="status-bar-readonly">{translate('statusBar.readingMode')}</span>
           {modifiedLabel && <span className="status-bar-sep">·</span>}
-          {modifiedLabel && <span>Ändrad {modifiedLabel}</span>}
+          {modifiedLabel && <span>{translate('statusBar.modified')} {modifiedLabel}</span>}
         </div>
       </footer>
     );
@@ -53,9 +54,9 @@ export function StatusBar({
 
   if (fileCategory === 'pdf') {
     return (
-      <footer className="status-bar sm-chrome" aria-label="PDF-status">
+      <footer className="status-bar sm-chrome" aria-label={translate('statusBar.pdfStatus')}>
         <div className="status-bar-group">
-          <span>PDF-dokument</span>
+          <span>{translate('statusBar.pdfDocument')}</span>
           {sizeLabel && (
             <>
               <span className="status-bar-sep">·</span>
@@ -64,9 +65,9 @@ export function StatusBar({
           )}
         </div>
         <div className="status-bar-group">
-          <span className="status-bar-readonly">Läsläge</span>
+          <span className="status-bar-readonly">{translate('statusBar.readingMode')}</span>
           {modifiedLabel && <span className="status-bar-sep">·</span>}
-          {modifiedLabel && <span>Ändrad {modifiedLabel}</span>}
+          {modifiedLabel && <span>{translate('statusBar.modified')} {modifiedLabel}</span>}
         </div>
       </footer>
     );
@@ -74,9 +75,9 @@ export function StatusBar({
 
   if (fileCategory === 'excalidraw') {
     return (
-      <footer className="status-bar sm-chrome" aria-label="Skiss-status">
+      <footer className="status-bar sm-chrome" aria-label={translate('statusBar.sketchStatus')}>
         <div className="status-bar-group">
-          <span>Excalidraw-skiss (.excalidraw.svg)</span>
+          <span>{translate('statusBar.excalidrawSketchExcalidrawSvg')}</span>
           {sizeLabel && (
             <>
               <span className="status-bar-sep">·</span>
@@ -87,40 +88,38 @@ export function StatusBar({
         <div className="status-bar-group">
           {readOnly && (
             <>
-              <span className="status-bar-readonly">Läsläge</span>
+              <span className="status-bar-readonly">{translate('statusBar.readingMode')}</span>
               {modifiedLabel && <span className="status-bar-sep">·</span>}
             </>
           )}
-          {modifiedLabel && <span>Ändrad {modifiedLabel}</span>}
-          {!modifiedLabel && createdLabel && <span>Skapad {createdLabel}</span>}
+          {modifiedLabel && <span>{translate('statusBar.modified')} {modifiedLabel}</span>}
+          {!modifiedLabel && createdLabel && <span>{translate('statusBar.created')} {createdLabel}</span>}
         </div>
       </footer>
     );
   }
 
   return (
-    <footer className="status-bar sm-chrome" aria-label="Dokumentstatus">
+    <footer className="status-bar sm-chrome" aria-label={translate('statusBar.documentStatus')}>
       <div className="status-bar-group">
         <span>
-          Rad {stats.line}, tecken {stats.column}
+          {translate('statusBar.line')} {stats.line}{translate('statusBar.character')} {stats.column}
         </span>
         {stats.selectedChars > 0 && (
           <span className="status-bar-accent">
-            · {stats.selectedChars} markerade
-          </span>
+            · {stats.selectedChars} {translate('statusBar.selected')}</span>
         )}
         {readOnly && (
           <>
             <span className="status-bar-sep">·</span>
-            <span className="status-bar-readonly">Läsläge</span>
+            <span className="status-bar-readonly">{translate('statusBar.readingMode')}</span>
           </>
         )}
       </div>
 
       <div className="status-bar-group">
         <span>
-          {stats.words} ord · {stats.chars} tecken
-        </span>
+          {stats.words} {translate('statusBar.words')} {stats.chars} {translate('statusBar.characters')}</span>
         {sizeLabel && fileCategory !== 'markdown' && (
           <>
             <span className="status-bar-sep">·</span>
@@ -128,11 +127,11 @@ export function StatusBar({
           </>
         )}
         {modifiedLabel && <span className="status-bar-sep">·</span>}
-        {modifiedLabel && <span>Ändrad {modifiedLabel}</span>}
+        {modifiedLabel && <span>{translate('statusBar.modified')} {modifiedLabel}</span>}
         {createdLabel && (
           <>
             <span className="status-bar-sep">·</span>
-            <span>Skapad {createdLabel}</span>
+            <span>{translate('statusBar.created')} {createdLabel}</span>
           </>
         )}
       </div>

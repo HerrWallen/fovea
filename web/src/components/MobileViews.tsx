@@ -1,10 +1,13 @@
-import { useEffect, useMemo, useState } from 'react';
+import { translate } from '../i18n/translations';
+import { FoveaLogo } from './FoveaLogo';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { CloudSlash, Folder, Plus } from '@phosphor-icons/react';
 import { isMarkdownFileName } from '../lib/file-types';
 import { getBaseName, getParentDir, matchesSearch } from '../lib/storage';
 import { FileTypeIcon } from './FileTypeIcon';
 
 interface MobileStartScreenProps {
+  appearanceMenu: ReactNode;
   recentFiles: string[];
   pendingQueueCount: number;
   onQuickCreate: () => void;
@@ -14,6 +17,7 @@ interface MobileStartScreenProps {
 }
 
 export function MobileStartScreen({
+  appearanceMenu,
   recentFiles,
   pendingQueueCount,
   onQuickCreate,
@@ -25,15 +29,16 @@ export function MobileStartScreen({
     <div className="mobile-start">
       <div className="mobile-start-inner">
         <header className="mobile-start-header">
-          <h1 className="mobile-brand">simp-md</h1>
+          <FoveaLogo />
+          {appearanceMenu}
         </header>
 
         <div className="mobile-start-actions">
           <button type="button" className="btn btn-primary mobile-cta" onClick={onQuickCreate}>
-            + Skapa ny
+            {translate('workspace.createNew')}
           </button>
           <button type="button" className="btn mobile-cta-secondary" onClick={onOpenBrowser}>
-            Öppna fil
+            {translate('mobile.openFile')}
           </button>
         </div>
 
@@ -42,16 +47,16 @@ export function MobileStartScreen({
             <CloudSlash size={15} weight="regular" />
             <span>
               {pendingQueueCount === 1
-                ? '1 ändring väntar på anslutning'
-                : `${pendingQueueCount} ändringar väntar på anslutning`}
+                ? translate('mobile.1ChangeWaitingToSync')
+                : translate('mobile.changesWaitingToSync', { value1: pendingQueueCount })}
             </span>
           </div>
         )}
 
-        <section className="mobile-recent" aria-label="Senast öppnade">
-          <h2 className="section-label">Senast öppnade</h2>
+        <section className="mobile-recent" aria-label={translate('mobile.recentlyOpened')}>
+          <h2 className="section-label">{translate('mobile.recentlyOpened')}</h2>
           {recentFiles.length === 0 ? (
-            <p className="muted-note">Inga öppnade filer ännu.</p>
+            <p className="muted-note">{translate('mobile.noFilesOpenedYet')}</p>
           ) : (
             <ul className="mobile-list">
               {recentFiles.map((filePath) => {
@@ -75,7 +80,7 @@ export function MobileStartScreen({
 
         <footer className="mobile-start-footer">
           <button type="button" className="logout-btn" onClick={onLogout}>
-            Logga ut
+            {translate('toolbar.signOut')}
           </button>
         </footer>
       </div>
@@ -84,6 +89,7 @@ export function MobileStartScreen({
 }
 
 interface MobileFileBrowserProps {
+  appearanceMenu: ReactNode;
   dirs: string[];
   files: string[];
   initialDir?: string;
@@ -95,6 +101,7 @@ interface MobileFileBrowserProps {
 }
 
 export function MobileFileBrowser({
+  appearanceMenu,
   dirs,
   files,
   initialDir = '',
@@ -150,18 +157,19 @@ export function MobileFileBrowser({
     <div className="mobile-browser">
       <header className="mobile-browser-header">
         <button type="button" className="btn" onClick={onBackToStart}>
-          ← Start
+          {translate('mobile.home')}
         </button>
+        {appearanceMenu}
         <div className="mobile-browser-actions">
           <button
             type="button"
             className="btn"
-            aria-label="Skapa ny fil eller mapp här"
-            title="Skapa ny fil eller mapp"
+            aria-label={translate('mobile.createAFileOrFolderHere')}
+            title={translate('desktopSidebar.createAFileOrFolder')}
             onClick={() => onOpenCreate(currentDir)}
           >
             <Plus size={16} weight="regular" />
-            <span>Skapa</span>
+            <span>{translate('folderPicker.create')}</span>
           </button>
         </div>
       </header>
@@ -170,20 +178,20 @@ export function MobileFileBrowser({
         <input
           type="search"
           className="text-input"
-          placeholder="Sök i alla mappar och filer…"
+          placeholder={translate('mobile.searchAllFoldersAndFiles')}
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
         />
       </div>
 
       {!searchQuery.trim() && (
-        <nav className="breadcrumbs" aria-label="Brödsmulor">
+        <nav className="breadcrumbs" aria-label={translate('mobile.breadcrumbs')}>
           <button
             type="button"
             className={`crumb-btn ${breadcrumbs.length === 0 ? 'current' : ''}`}
             onClick={() => setCurrentDir('')}
           >
-            Huvudmapp
+            {translate('workspace.mainFolder')}
           </button>
           {breadcrumbs.map((segment, index) => {
             const targetPath = breadcrumbs.slice(0, index + 1).join('/');
@@ -211,10 +219,10 @@ export function MobileFileBrowser({
 
       <div className="mobile-browser-scroll">
         {loading && files.length === 0 && dirs.length === 0 ? (
-          <div className="empty-state">Laddar…</div>
+          <div className="empty-state">{translate('workspace.loading')}</div>
         ) : searchQuery.trim() ? (
           searchResults.length === 0 ? (
-            <div className="empty-state">Inga träffar för ”{searchQuery.trim()}”.</div>
+            <div className="empty-state">{translate('desktopSidebar.noMatchesFor')}{searchQuery.trim()}”.</div>
           ) : (
             <ul className="mobile-list">
               {searchResults.map((item) => (
@@ -246,7 +254,7 @@ export function MobileFileBrowser({
             </ul>
           )
         ) : currentEntries.length === 0 ? (
-          <div className="empty-state">Tom mapp.</div>
+          <div className="empty-state">{translate('desktopSidebar.emptyFolder')}</div>
         ) : (
           <ul className="mobile-list">
             {currentEntries.map((entry) => (

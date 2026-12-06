@@ -27,6 +27,16 @@ describe('Smart mappväljare – frontend-hjälplogik (folder-picker.ts)', () =>
     'UtanInkorg/sub/inbox',
   ];
 
+  it.each([
+    [null, 'inbox'],
+    ['Projekt', 'Projekt/inbox'],
+    ['UtanInkorg', 'UtanInkorg'],
+  ])('använder filens mappstandard för Ny skiss med Mappzoom %j', (zoomedDir, expected) => {
+    expect(
+      resolveCreateDefaultDir({ mode: 'sketch', contextDir: null, zoomedDir, inboxDir: 'inbox', dirs }),
+    ).toBe(expected);
+  });
+
   it('väljer huvudmappens Inkorg för Ny fil och Huvudmapp för Ny mapp utan Mappzoom', () => {
     expect(
       resolveCreateDefaultDir({

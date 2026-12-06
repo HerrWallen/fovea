@@ -4,7 +4,6 @@ import {
   canTriggerAtQuickCommand,
   extractAtFilter,
   filterQuickCommands,
-  QUICK_COMMANDS,
   remapQuickSessionRange,
 } from '../../web/src/lib/quick-commands.js';
 import {
@@ -43,18 +42,18 @@ describe('Snabbkommandon: @-trigger och filtrering', () => {
   });
 
   it('listar alla 11 kommandon i fast ordning och filtrerar rätt', () => {
-    expect(QUICK_COMMANDS.map((c) => [c.shortcutDigit, c.label])).toEqual([
+    expect(filterQuickCommands('').map((c) => [c.shortcutDigit, c.label])).toEqual([
       ['1', 'Checkbox'],
-      ['2', 'Länk till dokument'],
-      ['3', 'Kodblock'],
-      ['4', 'Inline-kod'],
-      ['5', 'Citat'],
-      ['6', 'Avskiljare'],
-      ['7', 'Rubrik 1'],
-      ['8', 'Rubrik 2'],
-      ['9', 'Rubrik 3'],
-      ['0', 'Punktlista'],
-      [null, 'Numrerad lista'],
+      ['2', 'Link to document'],
+      ['3', 'Code block'],
+      ['4', 'Inline code'],
+      ['5', 'Quote'],
+      ['6', 'Divider'],
+      ['7', 'Heading 1'],
+      ['8', 'Heading 2'],
+      ['9', 'Heading 3'],
+      ['0', 'Bulleted list'],
+      [null, 'Numbered list'],
     ]);
 
     expect(filterQuickCommands('').length).toBe(11);

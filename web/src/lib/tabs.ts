@@ -1,8 +1,9 @@
+import { translate } from '../i18n/translations';
 import type { FileCategory, TextFormatMeta } from './file-types';
 
 export const MAX_RECENTLY_CLOSED_TABS = 15;
 
-const TABS_STORAGE_PREFIX = 'simp-md:desktop-tabs:';
+const TABS_STORAGE_PREFIX = 'fovea:desktop-tabs:';
 
 export interface TabDocState {
   id: string;
@@ -94,13 +95,13 @@ export function createEmptyTabsState(): TabsState {
 
 export function getTabTitle(tab: Pick<TabDocState, 'name' | 'isDraft' | 'kind'>): string {
   if (tab.kind === 'board') {
-    return tab.name || 'Kanbanbräda';
+    return tab.name || translate('desktopTabBar.kanbanBoard');
   }
   if (tab.isDraft) {
-    return tab.name || 'Ny anteckning';
+    return translate('workspace.newNote');
   }
   const stripped = tab.name.replace(/\.md$/i, '').trim();
-  return stripped || tab.name || 'Namnlös';
+  return stripped || tab.name || translate('tabs.untitled');
 }
 
 export function isTabDirty(tab: TabDocState): boolean {
@@ -333,7 +334,7 @@ export function openDraftTab(
   const draft: TabDocState = {
     id: nextId,
     path: '',
-    name: 'Ny anteckning',
+    name: '',
     etag: '',
     savedContent: '',
     content: '',

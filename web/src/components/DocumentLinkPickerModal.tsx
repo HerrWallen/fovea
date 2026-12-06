@@ -1,3 +1,4 @@
+import { translate } from '../i18n/translations';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { FileText, Folder, LinkSimple, MagnifyingGlass, X } from '@phosphor-icons/react';
 import { isMarkdownFileName } from '../lib/file-types';
@@ -155,7 +156,7 @@ export function DocumentLinkPickerModal({
       className="modal-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="Länk till dokument"
+      aria-label={translate('documentLinkPickerModal.linkToDocument')}
       onClick={(e) => {
         if (e.target === e.currentTarget) {
           onCancel();
@@ -167,20 +168,21 @@ export function DocumentLinkPickerModal({
           <div className="modal-header-top">
             <h2 className="modal-title">
               <LinkSimple size={16} weight="regular" />
-              <span>Länk till dokument</span>
+              <span>{translate('documentLinkPickerModal.linkToDocument')}</span>
             </h2>
             <button
               type="button"
               className="icon-btn"
               onClick={onCancel}
-              aria-label="Stäng"
+              aria-label={translate('workspace.close')}
             >
               <X size={15} weight="regular" />
             </button>
           </div>
           {cleanedSelection && (
             <div className="modal-header-sub">
-              Länktext: <span>”{cleanedSelection}”</span>
+              {translate('documentLinkPickerModal.linkText')} <span>”{cleanedSelection}”
+            </span>
             </div>
           )}
         </div>
@@ -195,8 +197,8 @@ export function DocumentLinkPickerModal({
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={handleListNavigationKeyDown}
-              placeholder="Filtrera dokument…"
-              aria-label="Filtrera dokument att länka till"
+              placeholder={translate('documentLinkPickerModal.filterDocuments')}
+              aria-label={translate('documentLinkPickerModal.filterDocumentsToLinkTo')}
               autoComplete="off"
               spellCheck={false}
             />
@@ -209,28 +211,28 @@ export function DocumentLinkPickerModal({
                   inputRef.current?.focus();
                 }}
               >
-                Rensa
+                {translate('aiPromptBar.clear')}
               </button>
             )}
           </div>
 
           {zoomedDir && (
             <div className="doc-link-picker-scope">
-              <div className="big-search-scope-toggle" role="group" aria-label="Sökomfång">
+              <div className="big-search-scope-toggle" role="group" aria-label={translate('bigSearchModal.searchScope')}>
                 <button
                   type="button"
                   className={`big-search-scope-btn${scope === 'zoom' ? ' is-active' : ''}`}
                   onClick={() => setScope('zoom')}
                 >
                   <Folder size={13} weight="regular" />
-                  <span>I {zoomLabel}</span>
+                  <span>{translate('documentLinkPickerModal.in')} {zoomLabel}</span>
                 </button>
                 <button
                   type="button"
                   className={`big-search-scope-btn${scope === 'all' ? ' is-active' : ''}`}
                   onClick={() => setScope('all')}
                 >
-                  <span>Hela {rootLabel}</span>
+                  <span>{translate('documentLinkPickerModal.entire')} {rootLabel}</span>
                 </button>
               </div>
             </div>
@@ -240,16 +242,16 @@ export function DocumentLinkPickerModal({
             ref={listRef}
             className="doc-link-picker-list"
             role="listbox"
-            aria-label="Markdown-dokument"
+            aria-label={translate('documentLinkPickerModal.documents')}
             onKeyDown={handleListNavigationKeyDown}
           >
             {allMdFiles.length === 0 ? (
               <div className="doc-link-picker-empty">
-                Inga Markdown-filer finns i indexet ännu.
+                {translate('documentLinkPickerModal.noMarkdownFilesHaveBeenIndexed')}
               </div>
             ) : filteredFiles.length === 0 ? (
               <div className="doc-link-picker-empty">
-                Inga dokument matchar ”{query.trim() || zoomLabel}”.
+                {translate('documentLinkPickerModal.noDocumentsMatch')}{query.trim() || zoomLabel}”.
               </div>
             ) : (
               filteredFiles.map((filePath, idx) => {
@@ -277,7 +279,7 @@ export function DocumentLinkPickerModal({
                       <span className="doc-link-picker-row-name">
                         {displayName}
                         {isCurrentDoc && (
-                          <span className="doc-link-picker-current-tag"> (aktuell)</span>
+                          <span className="doc-link-picker-current-tag"> {translate('documentLinkPickerModal.current')}</span>
                         )}
                       </span>
                       <span className="doc-link-picker-row-parent" title={filePath}>
@@ -297,7 +299,7 @@ export function DocumentLinkPickerModal({
           </span>
           <div className="modal-actions">
             <button type="button" className="btn" onClick={onCancel}>
-              Avbryt
+              {translate('workspace.cancel')}
             </button>
           </div>
         </div>

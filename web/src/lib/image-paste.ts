@@ -1,6 +1,13 @@
+import { createTranslator } from '../i18n/translations';
 import { getParentDir } from './storage';
 
-export const IMAGE_UPLOAD_PLACEHOLDER = '![Laddar upp bild…]()';
+export const IMAGE_UPLOAD_PLACEHOLDER = imageUploadPlaceholder(createTranslator('sv').t('imagePaste.uploading'));
+
+export function imageUploadPlaceholder(label: string): string {
+  return `![${label}]()`;
+}
+
+const englishUploadPlaceholder = imageUploadPlaceholder(createTranslator('en').t('imagePaste.uploading'));
 
 export interface RelativeAssetOptions {
   isDraft?: boolean;
@@ -101,6 +108,6 @@ export function extractClipboardImages(
 }
 
 export function isDraftOnlyPlaceholders(content: string): boolean {
-  const withoutPlaceholders = content.split(IMAGE_UPLOAD_PLACEHOLDER).join('');
+  const withoutPlaceholders = content.replaceAll(IMAGE_UPLOAD_PLACEHOLDER, '').replaceAll(englishUploadPlaceholder, '');
   return withoutPlaceholders.trim().length === 0;
 }

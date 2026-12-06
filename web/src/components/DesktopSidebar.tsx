@@ -1,3 +1,4 @@
+import { translate, translateError } from '../i18n/translations';
 import {
   KeyboardEvent,
   RefObject,
@@ -39,7 +40,7 @@ import {
   matchesSearch,
 } from '../lib/storage';
 import { FileTypeIcon } from './FileTypeIcon';
-import { SimpLogo } from './SimpLogo';
+import { FoveaLogo } from './FoveaLogo';
 
 interface DesktopSidebarProps {
   tree: TreeNode[];
@@ -216,7 +217,7 @@ export function DesktopSidebar({
           setContentTruncated(false);
           setContentLoading(false);
           setContentError(
-            err instanceof ApiError ? err.message : 'Kunde inte söka i innehåll.',
+            translateError(err, translate('bigSearchModal.couldNotSearchFileContents')),
           );
         });
     }, 250);
@@ -365,8 +366,8 @@ export function DesktopSidebar({
                       onToggleDir(node.path);
                     }}
                     aria-expanded={isExpanded}
-                    aria-label={isExpanded ? `Fäll ihop ${node.name}` : `Fäll ut ${node.name}`}
-                    title={isExpanded ? 'Fäll ihop' : 'Fäll ut'}
+                    aria-label={isExpanded ? translate('desktopSidebar.collapse', { value1: node.name }) : translate('desktopSidebar.expand', { value1: node.name })}
+                    title={isExpanded ? translate('aiPromptBar.collapse') : translate('desktopSidebar.expand2')}
                   >
                     {isExpanded ? (
                       <CaretDown size={11} weight="bold" />
@@ -378,7 +379,7 @@ export function DesktopSidebar({
                     type="button"
                     className="tree-row-main"
                     onClick={() => onOpenKanbanBoard(node.path)}
-                    title={`Öppna kanbanbrädan ${node.path}`}
+                    title={translate('desktopSidebar.openKanbanBoard', { value1: node.path })}
                   >
                     <Kanban
                       size={14}
@@ -491,8 +492,8 @@ export function DesktopSidebar({
                 <button
                   type="button"
                   className="row-icon-btn"
-                  title="Öppna i ny flik"
-                  aria-label={`Öppna ${node.name} i ny flik`}
+                  title={translate('bigSearchModal.openInNewTab')}
+                  aria-label={translate('bigSearchModal.openInANewTab', { value1: node.name })}
                   onClick={() => onOpenFileInNewTab(node.path)}
                 >
                   <ArrowSquareOut size={13} weight="regular" />
@@ -503,8 +504,8 @@ export function DesktopSidebar({
                   target="_blank"
                   rel="noopener noreferrer"
                   className="row-icon-btn"
-                  title="Öppna i ny flik"
-                  aria-label={`Öppna ${node.name} i ny flik`}
+                  title={translate('bigSearchModal.openInNewTab')}
+                  aria-label={translate('bigSearchModal.openInANewTab', { value1: node.name })}
                 >
                   <ArrowSquareOut size={13} weight="regular" />
                 </a>
@@ -520,10 +521,10 @@ export function DesktopSidebar({
   const shortcutLabel = IS_MAC_PLATFORM ? '⌘K' : 'Ctrl K';
 
   return (
-    <aside className="sidebar" aria-label="Filer och mappar">
+    <aside className="sidebar" aria-label={translate('bigSearchModal.filesAndFolders')}>
       <div className="sidebar-header">
         <div className="sidebar-brand-group">
-          <SimpLogo size={22} />
+          <FoveaLogo size="icon" />
           {isDesktopApp && mainFolderName && (
             <span className="sidebar-folder-label" title={mainFolderName}>
               {mainFolderName}
@@ -538,27 +539,15 @@ export function DesktopSidebar({
               disabled={disabled}
               title={
                 disabled
-                  ? 'Välj en huvudmapp först'
+                  ? translate('desktopSidebar.selectAMainFolderFirst')
                   : IS_MAC_PLATFORM
-                    ? 'Storsök (⌘⇧F)'
-                    : 'Storsök (Ctrl+Shift+F)'
+                    ? translate('desktopSidebar.bigSearchF')
+                    : translate('desktopSidebar.bigSearchCtrlShiftF')
               }
-              aria-label="Storsök"
+              aria-label={translate('bigSearchModal.bigSearch')}
               onClick={() => onOpenBigSearch()}
             >
               <MagnifyingGlass size={15} weight="regular" />
-            </button>
-          )}
-          {onCreateSketch && (
-            <button
-              type="button"
-              className="sm-icon-btn is-boxed"
-              disabled={disabled}
-              title={disabled ? 'Välj en huvudmapp först' : 'Ny skiss (.excalidraw.svg)'}
-              aria-label="Ny skiss"
-              onClick={() => onCreateSketch(zoomedDir ?? null)}
-            >
-              <ScribbleLoop size={15} weight="regular" />
             </button>
           )}
           <button
@@ -567,12 +556,12 @@ export function DesktopSidebar({
             disabled={disabled}
             title={
               disabled
-                ? 'Välj en huvudmapp först'
+                ? translate('desktopSidebar.selectAMainFolderFirst')
                 : isDesktopApp
-                  ? 'Skapa ny… (⌘N)'
-                  : 'Skapa ny…'
+                  ? translate('desktopSidebar.createNewN')
+                  : translate('desktopSidebar.createNew')
             }
-            aria-label="Skapa ny fil eller mapp"
+            aria-label={translate('desktopSidebar.createAFileOrFolder')}
             onClick={() => onOpenCreate({ mode: 'file', contextDir: null })}
           >
             <Plus size={15} weight="regular" />
@@ -590,15 +579,15 @@ export function DesktopSidebar({
             disabled={disabled}
             placeholder={
               disabled
-                ? 'Välj huvudmapp för att söka…'
+                ? translate('desktopSidebar.selectAMainFolderToSearch')
                 : zoomedDir
-                  ? `Sök i ${zoomedName}…`
-                  : 'Sök filer och mappar…'
+                  ? translate('desktopSidebar.searchIn', { value1: zoomedName })
+                  : translate('desktopSidebar.searchFilesAndFolders')
             }
             value={disabled ? '' : searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             onKeyDown={handleSearchKeyDown}
-            aria-label={zoomedDir ? `Sök i ${zoomedName}` : 'Sök filer och mappar'}
+            aria-label={zoomedDir ? translate('desktopSidebar.searchIn2', { value1: zoomedName }) : translate('desktopSidebar.searchFilesAndFolders2')}
           />
           {!disabled && !searchQuery && (
             <kbd className="sidebar-search-kbd" aria-hidden="true">
@@ -620,13 +609,13 @@ export function DesktopSidebar({
             }}
           >
             <ArrowsOutSimple size={13} weight="regular" aria-hidden="true" />
-            <span>Visa i stor vy</span>
+            <span>{translate('desktopSidebar.openInBigSearch')}</span>
           </button>
         </div>
       )}
 
       {zoomedDir && (
-        <div className="sidebar-zoom-bar">
+        <div className="sidebar-zoom-bar" role="group" aria-label={translate('toolbar.folderZoom')}>
           <span className="sidebar-zoom-name" title={zoomedDir}>
             <FolderOpen size={13} weight="duotone" aria-hidden="true" />
             <span className="sidebar-zoom-name-text">{zoomedName}</span>
@@ -636,7 +625,7 @@ export function DesktopSidebar({
             className="sidebar-zoom-reset"
             onClick={() => onZoomDir(null)}
           >
-            Visa alla
+            {translate('desktopSidebar.showAll')}
           </button>
         </div>
       )}
@@ -645,7 +634,7 @@ export function DesktopSidebar({
 
       <div className="sidebar-scroll">
         {disabled ? null : loading && files.length === 0 && dirs.length === 0 ? (
-          <div className="empty-state">Laddar…</div>
+          <div className="empty-state">{translate('workspace.loading')}</div>
         ) : searchQuery.trim() ? (
           (() => {
             const trimmed = searchQuery.trim();
@@ -655,7 +644,7 @@ export function DesktopSidebar({
               (!showContentSection || (!contentLoading && contentHits.length === 0 && !contentError));
 
             if (noAnyHits) {
-              return <div className="empty-state">Inga träffar för ”{trimmed}”.</div>;
+              return <div className="empty-state">{translate('desktopSidebar.noMatchesFor')}{trimmed}”.</div>;
             }
 
             let snippetNavCursor = searchResults.length;
@@ -757,8 +746,8 @@ export function DesktopSidebar({
                                 <button
                                   type="button"
                                   className="row-icon-btn"
-                                  title="Öppna i ny flik"
-                                  aria-label={`Öppna ${item.name} i ny flik`}
+                                  title={translate('bigSearchModal.openInNewTab')}
+                                  aria-label={translate('bigSearchModal.openInANewTab', { value1: item.name })}
                                   onClick={() => onOpenFileInNewTab(item.path)}
                                 >
                                   <ArrowSquareOut size={13} weight="regular" />
@@ -769,8 +758,8 @@ export function DesktopSidebar({
                                   target="_blank"
                                   rel="noopener noreferrer"
                                   className="row-icon-btn"
-                                  title="Öppna i ny flik"
-                                  aria-label={`Öppna ${item.name} i ny flik`}
+                                  title={translate('bigSearchModal.openInNewTab')}
+                                  aria-label={translate('bigSearchModal.openInANewTab', { value1: item.name })}
                                 >
                                   <ArrowSquareOut size={13} weight="regular" />
                                 </a>
@@ -786,14 +775,14 @@ export function DesktopSidebar({
                 {showContentSection && (
                   <div className="content-search-section">
                     <div className="content-search-heading">
-                      <span>I innehåll</span>
-                      {contentLoading && <span className="content-search-loading">Söker…</span>}
+                      <span>{translate('bigSearchModal.inContents')}</span>
+                      {contentLoading && <span className="content-search-loading">{translate('bigSearchModal.searching')}</span>}
                     </div>
 
                     {contentError && <div className="error-inline">{contentError}</div>}
 
                     {!contentLoading && !contentError && contentHits.length === 0 && (
-                      <div className="content-search-empty">Inga träffar i filinnehåll.</div>
+                      <div className="content-search-empty">{translate('desktopSidebar.noMatchesInFileContents')}</div>
                     )}
 
                     {contentHits.length > 0 && (
@@ -857,8 +846,8 @@ export function DesktopSidebar({
                                     <button
                                       type="button"
                                       className="row-icon-btn"
-                                      title="Öppna i ny flik"
-                                      aria-label={`Öppna ${hit.name} i ny flik`}
+                                      title={translate('bigSearchModal.openInNewTab')}
+                                      aria-label={translate('bigSearchModal.openInANewTab', { value1: hit.name })}
                                       onClick={() =>
                                         onOpenFileInNewTab(hit.path, { line: firstLine, query: trimmed })
                                       }
@@ -871,8 +860,8 @@ export function DesktopSidebar({
                                       target="_blank"
                                       rel="noopener noreferrer"
                                       className="row-icon-btn"
-                                      title="Öppna i ny flik"
-                                      aria-label={`Öppna ${hit.name} i ny flik`}
+                                      title={translate('bigSearchModal.openInNewTab')}
+                                      aria-label={translate('bigSearchModal.openInANewTab', { value1: hit.name })}
                                     >
                                       <ArrowSquareOut size={13} weight="regular" />
                                     </a>
@@ -917,8 +906,7 @@ export function DesktopSidebar({
                                 })}
                                 {extraMatches > 0 && (
                                   <div className="content-hit-more">
-                                    + {extraMatches} fler träffar
-                                  </div>
+                                    + {extraMatches} {translate('bigSearchModal.moreMatches')}</div>
                                 )}
                               </div>
                             </li>
@@ -929,7 +917,7 @@ export function DesktopSidebar({
 
                     {contentTruncated && (
                       <div className="content-search-truncated">
-                        Visar första 50 filerna — skriv mer för att smalna av
+                        {translate('bigSearchModal.showingTheFirst50FilesKeep')}
                       </div>
                     )}
                   </div>
@@ -939,7 +927,7 @@ export function DesktopSidebar({
           })()
         ) : visibleTree.length === 0 ? (
           <div className="empty-state">
-            {zoomedDir ? 'Tom mapp.' : 'Tom mapp. Skapa en ny fil för att börja skriva.'}
+            {zoomedDir ? translate('desktopSidebar.emptyFolder') : translate('desktopSidebar.emptyFolderCreateAFileTo')}
           </div>
         ) : (
           <ul className="tree-list">{renderTreeNodes(visibleTree, 0)}</ul>
@@ -951,7 +939,7 @@ export function DesktopSidebar({
           ref={contextMenuRef}
           className="sidebar-context-menu"
           role="menu"
-          aria-label={`Val för ${getBaseName(contextMenu.path)}`}
+          aria-label={translate('desktopSidebar.optionsFor', { value1: getBaseName(contextMenu.path) })}
           style={{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }}
         >
           <div className="sidebar-context-header" title={contextMenu.path}>
@@ -971,7 +959,7 @@ export function DesktopSidebar({
               >
                 <span className="dropdown-item-left">
                   <MagnifyingGlassPlus size={15} weight="regular" />
-                  <span>Zooma in</span>
+                  <span>{translate('desktopSidebar.zoomIntoFolder')}</span>
                 </span>
               </button>
               <button
@@ -986,7 +974,7 @@ export function DesktopSidebar({
               >
                 <span className="dropdown-item-left">
                   <FilePlus size={15} weight="regular" />
-                  <span>Ny fil</span>
+                  <span>{translate('createItemModal.newFile')}</span>
                 </span>
               </button>
               <button
@@ -1001,7 +989,7 @@ export function DesktopSidebar({
               >
                 <span className="dropdown-item-left">
                   <FolderPlus size={15} weight="regular" />
-                  <span>Ny mapp</span>
+                  <span>{translate('createItemModal.newFolder')}</span>
                 </span>
               </button>
               {onCreateSketch && (
@@ -1017,7 +1005,7 @@ export function DesktopSidebar({
                 >
                   <span className="dropdown-item-left">
                     <ScribbleLoop size={15} weight="regular" />
-                    <span>Ny skiss</span>
+                    <span>{translate('createItemModal.newSketch')}</span>
                   </span>
                 </button>
               )}
@@ -1046,7 +1034,7 @@ export function DesktopSidebar({
                         >
                           <span className="dropdown-item-left">
                             <Kanban size={15} weight="regular" />
-                            <span>Öppna kanbanbräda</span>
+                            <span>{translate('desktopSidebar.openKanbanBoard2')}</span>
                           </span>
                         </button>
                       )}
@@ -1063,7 +1051,7 @@ export function DesktopSidebar({
                         >
                           <span className="dropdown-item-left">
                             <Kanban size={15} weight="regular" />
-                            <span>Avaktivera kanbanbräda</span>
+                            <span>{translate('workspace.disableKanbanBoard')}</span>
                           </span>
                         </button>
                       )}
@@ -1087,7 +1075,7 @@ export function DesktopSidebar({
                       >
                         <span className="dropdown-item-left">
                           <Kanban size={15} weight="regular" />
-                          <span>Gör till kanbanbräda</span>
+                          <span>{translate('desktopSidebar.convertToKanbanBoard')}</span>
                         </span>
                       </button>
                     </>
@@ -1110,7 +1098,7 @@ export function DesktopSidebar({
                   >
                     <span className="dropdown-item-left">
                       <Trash size={15} weight="regular" />
-                      <span>Ta bort tom mapp</span>
+                      <span>{translate('desktopSidebar.deleteEmptyFolder')}</span>
                     </span>
                   </button>
                 </>
@@ -1134,7 +1122,7 @@ export function DesktopSidebar({
               >
                 <span className="dropdown-item-left">
                   <ArrowSquareOut size={15} weight="regular" />
-                  <span>Öppna i ny flik</span>
+                  <span>{translate('bigSearchModal.openInNewTab')}</span>
                 </span>
               </button>
               {onRenameFile && (
@@ -1150,7 +1138,7 @@ export function DesktopSidebar({
                 >
                   <span className="dropdown-item-left">
                     <PencilSimple size={15} weight="regular" />
-                    <span>Döp om…</span>
+                    <span>{translate('desktopSidebar.rename')}</span>
                   </span>
                 </button>
               )}
@@ -1167,7 +1155,7 @@ export function DesktopSidebar({
                 >
                   <span className="dropdown-item-left">
                     <Folders size={15} weight="regular" />
-                    <span>Flytta till mapp…</span>
+                    <span>{translate('desktopSidebar.moveToFolder')}</span>
                   </span>
                 </button>
               )}
@@ -1184,7 +1172,7 @@ export function DesktopSidebar({
                 >
                   <span className="dropdown-item-left">
                     <ArrowSquareOut size={15} weight="regular" />
-                    <span>Öppna i standardapp</span>
+                    <span>{translate('workspace.openInDefaultApp')}</span>
                   </span>
                 </button>
               )}
@@ -1201,7 +1189,7 @@ export function DesktopSidebar({
                 >
                   <span className="dropdown-item-left">
                     <FolderOpen size={15} weight="regular" />
-                    <span>Visa i Finder</span>
+                    <span>{translate('desktopSidebar.revealInFinder')}</span>
                   </span>
                 </button>
               )}
@@ -1220,7 +1208,7 @@ export function DesktopSidebar({
                   >
                     <span className="dropdown-item-left">
                       <Trash size={15} weight="regular" />
-                      <span>Flytta till papperskorg</span>
+                      <span>{translate('desktopSidebar.moveToTrash')}</span>
                     </span>
                   </button>
                 </>

@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 
-export const SESSION_COOKIE_NAME = 'simp_md_session';
+export const SESSION_COOKIE_NAME = 'fovea_session';
 export const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 dagar
 export const LOGIN_MAX_FAILED_ATTEMPTS = 5;
 export const LOGIN_RATE_WINDOW_MS = 15 * 60 * 1000; // 15 minuter

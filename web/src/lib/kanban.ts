@@ -1,19 +1,21 @@
+import { type TranslationKey } from '../i18n/translations';
 export const KANBAN_POLL_INTERVAL_MS = 4000;
 export const UNKNOWN_STATUS_COLUMN_ID = '__unknown_status__';
 
 export type KanbanPriority = 'låg' | 'normal' | 'hög' | 'brådskande';
 
-export const KANBAN_PRIORITY_OPTIONS: Array<{ value: KanbanPriority | ''; label: string }> = [
-  { value: '', label: 'Ingen prioritet' },
-  { value: 'låg', label: 'Låg' },
-  { value: 'normal', label: 'Normal' },
-  { value: 'hög', label: 'Hög' },
-  { value: 'brådskande', label: 'Brådskande' },
+export const KANBAN_PRIORITY_OPTIONS: Array<{ value: KanbanPriority | ''; label: TranslationKey }> = [
+  { value: '', label: 'kanban.noPriority' },
+  { value: 'låg', label: 'kanban.low' },
+  { value: 'normal', label: 'kanban.normal' },
+  { value: 'hög', label: 'kanban.high' },
+  { value: 'brådskande', label: 'kanban.urgent' },
 ];
 
 export interface KanbanColumn {
   name: string;
   done: boolean;
+  description?: string;
 }
 
 export interface KanbanCardMetadata {
@@ -55,6 +57,7 @@ export interface KanbanBoardResponse {
   folderPath: string;
   etag: string;
   version: number;
+  description?: string;
   columns: KanbanColumn[];
   order: Record<string, string[]>;
   boardError: string | null;
@@ -63,6 +66,7 @@ export interface KanbanBoardResponse {
 
 export interface KanbanConfigUpdateResponse {
   etag: string;
+  description?: string;
   columns: KanbanColumn[];
   order: Record<string, string[]>;
   updatedCards: string[];

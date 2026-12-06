@@ -1,3 +1,7 @@
+import { WebAppearanceMenu } from './components/WebAppearanceMenu';
+import { translate, translateError } from './i18n/translations';
+import { useI18n } from './i18n';
+import { FoveaLogo } from './components/FoveaLogo';
 import { FormEvent, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CornersIn, FolderOpen, WarningCircle } from '@phosphor-icons/react';
 import {
@@ -61,6 +65,7 @@ import { RenameModal } from './components/RenameModal';
 import { SketchLinkPickerModal } from './components/SketchLinkPickerModal';
 import { StatusBar } from './components/StatusBar';
 import { TrashModal } from './components/TrashModal';
+import type { AiSelection } from './lib/ai-prompt';
 import { AutosaveController } from './lib/autosave';
 import { triggerBackgroundSave } from './lib/background-save';
 import {
@@ -294,7 +299,7 @@ async function loadDocumentForTab(filePath: string): Promise<NewTabDocInput> {
         fileCategory: category,
         readOnly: true,
         tooLargeError: null,
-        readError: err instanceof Error ? err.message : 'Filen kunde inte läsas.',
+        readError: translateError(err, translate('workspace.theFileCouldNotBeRead')),
         savedContent: '',
         content: '',
       };
@@ -350,7 +355,7 @@ async function loadDocumentForTab(filePath: string): Promise<NewTabDocInput> {
       fileCategory: category,
       readOnly: true,
       tooLargeError: null,
-      readError: err instanceof Error ? err.message : 'Filen kunde inte läsas.',
+      readError: translateError(err, translate('workspace.theFileCouldNotBeRead')),
       savedContent: '',
       content: '',
     };
@@ -365,10 +370,11 @@ interface CompareSession {
   diskBirthtime?: string;
   diskChangedAgain: boolean;
   busy: boolean;
-  error: string | null;
+  error: (() => string) | null;
 }
 
 export function App() {
+  const { applyLanguage, language } = useI18n();
   // Auth state (skipped in Tauri desktop app, which bootstraps local backend config instead)
   const [authState, setAuthState] = useState<'checking' | 'authenticated' | 'unauthenticated'>(() =>
     IS_DESKTOP_APP
@@ -388,6 +394,8 @@ export function App() {
   const [aiConfig, setAiConfig] = useState<AiConfigResponse>({ enabled: false, providers: [] });
   const aiConfigGeneration = useRef(0);
   const [aiOpenSignal, setAiOpenSignal] = useState(0);
+  const [aiPromptOpen, setAiPromptOpen] = useState(false);
+  const [aiSelection, setAiSelection] = useState<AiSelection>({ from: 0, to: 0, hasSelection: false });
   const [docMutationVersion, setDocMutationVersion] = useState(0);
   const hasMainFolder = !IS_DESKTOP_APP || desktopSettings?.mainFolderStatus === 'ok';
   const [tabsState, setTabsState] = useState<TabsState>(createEmptyTabsState);
@@ -620,8 +628,8 @@ export function App() {
 
   // Subtle notice (with optional action button such as Undo)
   const [toast, setToast] = useState<{
-    message: string;
-    actionLabel?: string;
+    message: string | (() => string);
+    actionLabel?: () => string;
     onAction?: () => void | Promise<void>;
   } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -646,7 +654,7 @@ export function App() {
   const retryTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
-    if (!doc || !desktopHelpers || (compareSession && viewport === 'desktop')) {
+    if (!doc || !desktopHelpers || (compareSession)) {
       dragDepthRef.current = 0;
       setEditorDragActive(false);
     }
@@ -717,7 +725,7 @@ export function App() {
   const tabsHydratedRef = useRef<boolean>(false);
   const openRequestIdRef = useRef<number>(0);
   const lastPersistedTabsJsonRef = useRef<string>('');
-  const openCompareForActiveRef = useRef<(() => Promise<void>) | null>(null);
+  const openCompareForActiveRef = useRef<((currentEtag?: string) => Promise<void>) | null>(null);
   const refreshIndexRef = useRef<(() => Promise<unknown>) | null>(null);
   const modalSubmitLockRef = useRef<boolean>(false);
   const hasBlockingModalRef = useRef<boolean>(false);
@@ -923,13 +931,13 @@ export function App() {
       !doc ||
       (viewport === 'mobile' && mobileScreen !== 'editor')
     ) {
-      document.title = 'simp-md';
+      document.title = translate('app.name');
       return;
     }
-    const displayName = doc.name.replace(/\.md$/i, '') || 'simp-md';
+    const displayName = doc.isDraft ? translate('workspace.newNote') : doc.name.replace(/\.md$/i, '') || translate('app.name');
     const hasUnsaved = isDirty || (Boolean(doc.isDraft) && doc.content.length > 0);
     document.title = hasUnsaved ? `• ${displayName}` : displayName;
-  }, [authState, doc?.name, doc?.isDraft, doc?.content, isDirty, viewport, mobileScreen]);
+  }, [authState, doc?.name, doc?.isDraft, doc?.content, isDirty, viewport, mobileScreen, language]);
 
   const handleChangeLineWidth = useCallback((mode: LineWidthMode) => {
     setLineWidth(mode);
@@ -1013,10 +1021,10 @@ export function App() {
 
   const showToast = useCallback(
     (
-      message: string,
+      message: string | (() => string),
       options?: {
         durationMs?: number;
-        actionLabel?: string;
+        actionLabel?: () => string;
         onAction?: () => void | Promise<void>;
       },
     ) => {
@@ -1069,8 +1077,7 @@ export function App() {
           setCommittedAppearance(rollback);
           saveThemeMode(rollback.mode);
           savePaletteId(rollback.paletteId);
-          showToast(
-            err instanceof Error ? err.message : 'Kunde inte spara ljushetsläge.',
+          showToast(() => translateError(err, translate('workspace.couldNotSaveLightDarkMode')),
             { durationMs: 5000 },
           );
         });
@@ -1086,6 +1093,26 @@ export function App() {
     () => editorHandleRef.current?.getAiContext() ?? null,
     [],
   );
+  const getAiEditorSelection = useCallback(
+    () => editorHandleRef.current?.getAiSelection() ?? null,
+    [],
+  );
+  const shouldIgnoreAiGlobalEscape = useCallback(() => {
+    if (
+      hasBlockingModalRef.current ||
+      lightboxImageRef.current ||
+      docSearchOpenRef.current ||
+      bigSearchOpenRef.current ||
+      quickOverlayOpenRef.current ||
+      excalidrawModalRef.current
+    ) {
+      return true;
+    }
+    return Boolean(document.activeElement?.closest(
+      '.editor-cm-wrapper .cm-table-cell, ' +
+      '.editor-cm-wrapper .cm-editor :is(input, textarea, select, [contenteditable="true"]:not(.cm-content))',
+    ));
+  }, []);
   const handleAiInsertAnswer = useCallback(
     (text: string) => editorHandleRef.current?.applyAiInsert(text) ?? false,
     [],
@@ -1102,7 +1129,15 @@ export function App() {
   );
   const handleAiOpenChange = useCallback((open: boolean) => {
     aiPromptOpenRef.current = open;
+    setAiPromptOpen(open);
   }, []);
+  const handleAiSelectionChange = useCallback((selection: AiSelection) => {
+    setAiSelection((previous) =>
+      previous.from === selection.from && previous.to === selection.to &&
+      previous.hasSelection === selection.hasSelection ? previous : selection,
+    );
+  }, []);
+  const handleAiFocusEditor = useCallback(() => editorHandleRef.current?.focus(), []);
   const handleAiShowToast = useCallback(
     (msg: string) => showToast(msg),
     [showToast],
@@ -1119,7 +1154,7 @@ export function App() {
 
   const handleUnauthorized = useCallback(() => {
     try {
-      localStorage.removeItem('simp-md:has-session');
+      localStorage.removeItem('fovea:has-session');
     } catch {
       // Ignore
     }
@@ -1206,7 +1241,7 @@ export function App() {
         }
         return null;
       }
-      setIndexError(err instanceof Error ? err.message : 'Kunde inte läsa filindex.');
+      setIndexError(translateError(err, translate('workspace.couldNotLoadTheFileIndex')));
       return null;
     } finally {
       setIndexLoading(false);
@@ -1349,7 +1384,7 @@ export function App() {
             setEditorError(null);
             return true;
           }
-          setEditorError(err instanceof Error ? err.message : 'Kunde inte spara i inbox.');
+          setEditorError(translateError(err, translate('workspace.couldNotSaveToTheInbox')));
           return false;
         } finally {
           creatingDraftRef.current = false;
@@ -1424,7 +1459,7 @@ export function App() {
         setSessionExpired(false);
         autosaveRef.current?.resume();
         if (force) {
-          showToast('Sparad (skrev över ändringar på disk)');
+          showToast(() => translate('workspace.savedAndOverwroteChangesOnDisk'));
         }
         return true;
       } catch (err) {
@@ -1434,6 +1469,7 @@ export function App() {
         } else if (err instanceof ApiError && err.status === 409) {
           setConflictActive(true);
           autosaveRef.current?.pause();
+          void openCompareForActiveRef.current?.(err.currentEtag);
           if (IS_DESKTOP_APP) {
             const matchingTab = findTabByPath(tabsStateRef.current, current.path);
             if (matchingTab) {
@@ -1481,7 +1517,7 @@ export function App() {
           setEditorError(null);
           return !force;
         } else {
-          const msg = err instanceof Error ? err.message : 'Kunde inte spara filen.';
+          const msg = translateError(err, translate('workspace.couldNotSaveTheFile'));
           setEditorError(msg);
           if (IS_DESKTOP_APP) {
             const matchingTab = findTabByPath(tabsStateRef.current, current.path);
@@ -1688,7 +1724,7 @@ export function App() {
           void refreshIndex();
           return 'ok';
         } catch (err) {
-          const msg = err instanceof Error ? err.message : 'Kunde inte spara i inbox.';
+          const msg = translateError(err, translate('workspace.couldNotSaveToTheInbox'));
           commitTabsState((prev) =>
             updateTab(prev, tabId, (t) => ({ ...t, saveError: msg })),
           );
@@ -1773,6 +1809,7 @@ export function App() {
           if (tabsStateRef.current.activeTabId === tabId) {
             setConflictActive(true);
             autosaveRef.current?.pause();
+            void openCompareForActiveRef.current?.(err.currentEtag);
           }
           return 'conflict';
         }
@@ -1791,7 +1828,7 @@ export function App() {
           }
           return 'missing';
         }
-        const msg = err instanceof Error ? err.message : 'Kunde inte spara filen.';
+        const msg = translateError(err, translate('workspace.couldNotSaveTheFile'));
         commitTabsState((prev) =>
           updateTab(prev, tabId, (t) => ({ ...t, saveError: msg })),
         );
@@ -1921,7 +1958,7 @@ export function App() {
                   }
                 : prev,
             );
-            showToast('Uppdaterad från disk');
+            showToast(() => translate('workspace.updatedFromDisk'));
           } else {
             commitTabsState((prev) =>
               updateTab(prev, targetTabId, (t) => ({ ...t, hasConflict: true })),
@@ -2010,7 +2047,7 @@ export function App() {
 
       if (IS_DESKTOP_APP) {
         if (!hasMainFolderRef.current) {
-          return { ok: false, error: 'Ingen huvudmapp är vald.' };
+          return { ok: false, error: translate('workspace.noMainFolderSelected') };
         }
 
         // Deduplicate: if file is already open in any tab, switch to it instead
@@ -2064,11 +2101,11 @@ export function App() {
               clearLastOpenFile();
             }
             void refreshIndex();
-            const message = 'Filen hittades inte längre på disk.';
+            const message = translate('workspace.theFileIsNoLongerOn');
             showToast(message);
             return { ok: false, error: message };
           }
-          const message = err instanceof Error ? err.message : 'Kunde inte öppna filen.';
+          const message = translateError(err, translate('workspace.couldNotOpenTheFile'));
           setEditorError(message);
           return { ok: false, error: message };
         }
@@ -2090,7 +2127,7 @@ export function App() {
         if (!savedOk) {
           return {
             ok: false,
-            error: 'Spara eller lös sparningskonflikten i aktiv fil innan du byter fil.',
+            error: translate('workspace.saveTheCurrentFileOrResolve'),
           };
         }
       }
@@ -2245,7 +2282,7 @@ export function App() {
           }
           if (err instanceof ApiError && err.status === 401) {
             handleUnauthorized();
-            return { ok: false, error: 'Sessionen har löpt ut. Logga in igen.' };
+            return { ok: false, error: translate('workspace.yourSessionHasExpiredSignIn') };
           }
           if (err instanceof ApiError && err.status === 404) {
             applyQueueWrite(markQueuedFileBlocked(filePath, 'missing'));
@@ -2256,7 +2293,7 @@ export function App() {
             finishOpen(queuedOfflineDoc, queuedItem.blocked);
             return { ok: true };
           }
-          const message = err instanceof Error ? err.message : 'Kunde inte öppna filen.';
+          const message = translateError(err, translate('workspace.couldNotOpenTheFile'));
           setEditorError(message);
           return { ok: false, error: message };
         }
@@ -2278,7 +2315,7 @@ export function App() {
         }
         if (err instanceof ApiError && err.status === 401) {
           handleUnauthorized();
-          return { ok: false, error: 'Sessionen har löpt ut. Logga in igen.' };
+          return { ok: false, error: translate('workspace.yourSessionHasExpiredSignIn') };
         }
         if (err instanceof ApiError && err.status === 404) {
           removeScopedRecentFile(filePath);
@@ -2286,11 +2323,11 @@ export function App() {
             clearLastOpenFile();
           }
           void refreshIndex();
-          const message = 'Filen hittades inte längre på disk.';
+          const message = translate('workspace.theFileIsNoLongerOn');
           showToast(message);
           return { ok: false, error: message };
         }
-        const message = err instanceof Error ? err.message : 'Kunde inte öppna filen.';
+        const message = translateError(err, translate('workspace.couldNotOpenTheFile'));
         setEditorError(message);
         return { ok: false, error: message };
       }
@@ -2384,7 +2421,7 @@ export function App() {
     setMenuOpen(false);
     setDoc((prev) => ({
       path: '',
-      name: 'Ny anteckning',
+      name: '',
       etag: '',
       savedContent: '',
       content: '',
@@ -2477,10 +2514,10 @@ export function App() {
       } catch (err) {
         if (err instanceof ApiError && err.status === 404) {
           commitTabsState((prev) => removeRecentlyClosed(prev, targetPath));
-          showToast('Filen finns inte längre på disk och togs bort från listan.');
+          showToast(() => translate('workspace.theFileIsNoLongerOn2'));
           return;
         }
-        showToast(err instanceof Error ? err.message : 'Kunde inte återöppna fliken.');
+        showToast(() => translateError(err, translate('workspace.couldNotReopenTheTab')));
       }
     },
     [
@@ -2538,6 +2575,7 @@ export function App() {
           ]);
           if (cancelled) return;
           configureApiClient(cfg.baseUrl, cfg.token);
+          if (settings.language === 'en' || settings.language === 'sv') applyLanguage(settings.language);
           setDesktopSettings(settings);
           if (!userChangedAppearanceRef.current) {
             const filePalette = normalizePaletteId(settings.paletteId);
@@ -2587,7 +2625,7 @@ export function App() {
         } catch (err) {
           if (cancelled) return;
           setIndexError(
-            err instanceof Error ? err.message : 'Kunde inte starta den lokala bakgrundstjänsten.',
+            translateError(err, translate('workspace.couldNotStartTheLocalBackground')),
           );
           setIndexLoading(false);
           setAuthState('authenticated');
@@ -2602,7 +2640,7 @@ export function App() {
       .then(() => {
         if (cancelled) return;
         try {
-          localStorage.setItem('simp-md:has-session', 'true');
+          localStorage.setItem('fovea:has-session', 'true');
         } catch {
           // Ignore
         }
@@ -2612,7 +2650,7 @@ export function App() {
         if (cancelled) return;
         let hasSessionHint = false;
         try {
-          hasSessionHint = localStorage.getItem('simp-md:has-session') === 'true';
+          hasSessionHint = localStorage.getItem('fovea:has-session') === 'true';
         } catch {
           // Ignore
         }
@@ -2623,7 +2661,7 @@ export function App() {
           return;
         }
         try {
-          localStorage.removeItem('simp-md:has-session');
+          localStorage.removeItem('fovea:has-session');
         } catch {
           // Ignore
         }
@@ -2768,7 +2806,7 @@ export function App() {
         } else if (kanbanDirsRef.current.includes(urlBoard)) {
           setActiveBoardPath(urlBoard);
         } else {
-          showToast('Kanbanbrädan hittades inte eller är avaktiverad.');
+          showToast(() => translate('workspace.theKanbanBoardWasNotFound'));
           updateBoardUrl(null, true);
         }
         return;
@@ -3055,7 +3093,7 @@ export function App() {
             }
           }
         } else {
-          setEditorError(err instanceof Error ? err.message : 'Kunde inte ladda om filen.');
+          setEditorError(translateError(err, translate('workspace.couldNotReloadTheFile')));
         }
       }
     },
@@ -3087,14 +3125,14 @@ export function App() {
       if (meta.etag !== current.etag) {
         if (current.fileCategory === 'excalidraw') {
           if (!tabExcalidrawDirtyRef.current || current.readOnly || current.tooLargeError) {
-            await reloadFromDisk('Uppdaterad från disk', { preserveView: true });
+            await reloadFromDisk(translate('workspace.updatedFromDisk'), { preserveView: true });
           } else {
             void excalidrawTabPanelRef.current?.saveNow();
           }
           return;
         }
         if (!isDirtyRef.current || current.readOnly || current.tooLargeError) {
-          await reloadFromDisk('Uppdaterad från disk', { preserveView: true });
+          await reloadFromDisk(translate('workspace.updatedFromDisk'), { preserveView: true });
         } else {
           setConflictActive(true);
           if (IS_DESKTOP_APP) {
@@ -3132,7 +3170,7 @@ export function App() {
     }
   }, [reloadFromDisk, handleUnauthorized, sessionExpired, commitTabsState]);
 
-  const handleOpenCompare = useCallback(async () => {
+  const handleOpenCompare = useCallback(async (currentEtag?: string) => {
     const current = docRef.current;
     if (!current || current.isDraft || current.readOnly || compareLoading) return;
     setCompareLoading(true);
@@ -3183,14 +3221,15 @@ export function App() {
         setMissingOnDisk(false);
         setCompareSession(null);
         autosaveRef.current?.resume();
-        showToast('Innehållet är identiskt med filen på disk — konflikten löst');
+        showToast(() => translate('workspace.theTextMatchesTheFileOn'));
         return;
       }
       setFocusMode(false);
       setCompareSession({
         filePath: file.path,
         diskContent: diskMeta.normalized,
-        diskEtag: file.etag,
+        // The read can be newer than the conflicting write response.
+        diskEtag: file.etag || currentEtag || current.etag,
         diskMtime: file.mtime,
         diskBirthtime: file.birthtime,
         diskChangedAgain: false,
@@ -3218,7 +3257,7 @@ export function App() {
           }
         }
       } else {
-        setEditorError(err instanceof Error ? err.message : 'Kunde inte hämta diskversionen.');
+        setEditorError(translateError(err, translate('workspace.couldNotLoadTheVersionOn')));
       }
     } finally {
       setCompareLoading(false);
@@ -3277,7 +3316,7 @@ export function App() {
         setMissingOnDisk(false);
         setCompareSession(null);
         autosaveRef.current?.resume();
-        showToast('Innehållet är identiskt med filen på disk — konflikten löst');
+        showToast(() => translate('workspace.theTextMatchesTheFileOn'));
         return;
       }
       setCompareSession({
@@ -3317,7 +3356,7 @@ export function App() {
             ? {
                 ...prev,
                 busy: false,
-                error: err instanceof Error ? err.message : 'Kunde inte uppdatera jämförelsen.',
+                error: () => translateError(err, translate('workspace.couldNotRefreshTheComparison')),
               }
             : prev,
         );
@@ -3390,7 +3429,7 @@ export function App() {
           );
         }
         autosaveRef.current?.resume();
-        showToast('Konflikt löst och sparad');
+        showToast(() => translate('workspace.conflictResolvedAndSaved'));
       } catch (err) {
         if (!IS_DESKTOP_APP && err instanceof ApiError && err.status === 401) {
           setSessionExpired(true);
@@ -3433,7 +3472,7 @@ export function App() {
               setCompareSession(null);
               setConflictActive(false);
               autosaveRef.current?.resume();
-              showToast('Innehållet är identiskt med filen på disk — konflikten löst');
+              showToast(() => translate('workspace.theTextMatchesTheFileOn'));
               return;
             }
             setCompareSession({
@@ -3444,7 +3483,7 @@ export function App() {
               diskBirthtime: latest.birthtime,
               diskChangedAgain: false,
               busy: false,
-              error: 'Filen hann ändras igen på disk under sparningen — jämförelsen uppdaterades.',
+              error: () => translate('workspace.theFileChangedOnDiskAgain'),
             });
           } catch (reloadErr) {
             if (reloadErr instanceof ApiError && reloadErr.status === 404) {
@@ -3469,7 +3508,7 @@ export function App() {
                   ? {
                       ...prev,
                       busy: false,
-                      error: 'Filen ändrades på disk igen. Klicka Uppdatera jämförelse.',
+                      error: () => translate('workspace.theFileChangedOnDiskAgain2'),
                     }
                   : prev,
               );
@@ -3497,7 +3536,7 @@ export function App() {
               ? {
                   ...prev,
                   busy: false,
-                  error: err instanceof Error ? err.message : 'Kunde inte spara konfliktlösningen.',
+                  error: () => translateError(err, translate('workspace.couldNotSaveTheConflictResolution')),
                 }
               : prev,
           );
@@ -3595,9 +3634,9 @@ export function App() {
 
         if (summary.syncedCount > 0) {
           retryStepRef.current = 0;
-          showToast('Köade ändringar sparade');
+          showToast(() => translate('workspace.queuedChangesSaved'));
         } else if (options.showEmptyNotice && summary.stoppedByNetwork) {
-          showToast('Ingen anslutning ännu — ändringen ligger kvar i kön');
+          showToast(() => translate('workspace.stillOfflineTheChangeRemainsQueued'));
         }
       } finally {
         flushingQueueRef.current = false;
@@ -3825,7 +3864,7 @@ export function App() {
       } else if (mod && !e.altKey && !e.shiftKey && e.key === '.' && viewport === 'desktop') {
         if (isAiBarEligibleRef.current && !hasBlockingModalRef.current) {
           e.preventDefault();
-          setAiOpenSignal((n) => n + 1);
+          if (!e.repeat) setAiOpenSignal((n) => n + 1);
         }
       } else if (
         viewport === 'desktop' &&
@@ -4023,7 +4062,7 @@ export function App() {
           void openFile(match);
         }
       } else {
-        showToast(`Hittade ingen fil som matchar "[[${target}]]"`);
+        showToast(() => translate('workspace.noFileMatches', { value1: target }));
       }
     },
     [openFile, showToast],
@@ -4047,7 +4086,7 @@ export function App() {
         void updateDesktopSettings({ excalidrawOpenMode: nextMode })
           .then((updated) => setDesktopSettings(updated))
           .catch((err) =>
-            showToast(err instanceof Error ? err.message : 'Kunde inte spara öppningsläge.'),
+            showToast(() => translateError(err, translate('workspace.couldNotSaveTheOpeningMode'))),
           );
       } else {
         setWebExcalidrawOpenMode(nextMode);
@@ -4082,7 +4121,7 @@ export function App() {
         if (IS_DESKTOP_APP) {
           await openFile(filePath, { mode: 'new-tab' });
         } else {
-          window.open(buildFileUrl(filePath), `simp-md-sketch:${filePath}`, 'noopener');
+          window.open(buildFileUrl(filePath), `fovea-sketch:${filePath}`, 'noopener');
         }
         return;
       }
@@ -4130,7 +4169,7 @@ export function App() {
           handleUnauthorized();
           return;
         }
-        showToast(err instanceof Error ? err.message : 'Kunde inte öppna skissen.');
+        showToast(() => translateError(err, translate('workspace.couldNotOpenTheSketch')));
       }
     },
     [
@@ -4143,6 +4182,39 @@ export function App() {
     ],
   );
 
+  const createStandaloneSketch = useCallback(
+    async (targetDir: string, name?: string) => {
+      const created = await createExcalidraw(targetDir, { name });
+      bumpExcalidrawVersion(created.path, created.etag);
+      void refreshIndex();
+      if (effectiveExcalidrawOpenMode === 'tab') {
+        if (IS_DESKTOP_APP) {
+          await openFile(created.path, { mode: 'new-tab' });
+        } else {
+          await openFile(created.path);
+        }
+        return;
+      }
+
+      const savedCursorState = editorHandleRef.current?.getViewState() ?? null;
+      setExcalidrawModal({
+        filePath: created.path,
+        fileName: created.name,
+        targetDir: getParentDir(created.path),
+        insertContext: null,
+        svg: created.content,
+        etag: created.etag,
+        externalVersion: 0,
+        saving: false,
+        dirty: false,
+        saveError: null,
+        conflict: null,
+        savedCursorState,
+      });
+    },
+    [effectiveExcalidrawOpenMode, openFile, refreshIndex, bumpExcalidrawVersion],
+  );
+
   const handleCreateStandaloneSketch = useCallback(
     async (contextDir: string | null) => {
       if (viewportRef.current !== 'desktop') return;
@@ -4152,49 +4224,16 @@ export function App() {
         zoomedDirRef.current ??
         (docRef.current && !docRef.current.isDraft ? getParentDir(docRef.current.path) : inboxDir);
       try {
-        const created = await createExcalidraw(targetDir ?? '');
-        bumpExcalidrawVersion(created.path, created.etag);
-        void refreshIndex();
-        if (effectiveExcalidrawOpenMode === 'tab') {
-          if (IS_DESKTOP_APP) {
-            await openFile(created.path, { mode: 'new-tab' });
-          } else {
-            await openFile(created.path);
-          }
-        } else {
-          const savedCursorState = editorHandleRef.current?.getViewState() ?? null;
-          setExcalidrawModal({
-            filePath: created.path,
-            fileName: created.name,
-            targetDir: getParentDir(created.path),
-            insertContext: null,
-            svg: created.content,
-            etag: created.etag,
-            externalVersion: 0,
-            saving: false,
-            dirty: false,
-            saveError: null,
-            conflict: null,
-            savedCursorState,
-          });
-        }
+        await createStandaloneSketch(targetDir);
       } catch (err) {
         if (!IS_DESKTOP_APP && err instanceof ApiError && err.status === 401) {
           handleUnauthorized();
           return;
         }
-        showToast(err instanceof Error ? err.message : 'Kunde inte skapa skiss.');
+        showToast(() => translateError(err, translate('workspace.couldNotCreateTheSketch')));
       }
     },
-    [
-      inboxDir,
-      effectiveExcalidrawOpenMode,
-      openFile,
-      refreshIndex,
-      bumpExcalidrawVersion,
-      showToast,
-      handleUnauthorized,
-    ],
+    [inboxDir, createStandaloneSketch, showToast, handleUnauthorized],
   );
 
   const handleRequestNewSketchInsert = useCallback(
@@ -4260,7 +4299,7 @@ export function App() {
       setExcalidrawModal((prev) => (prev ? { ...prev, saving: true, saveError: null } : prev));
       try {
         if (!modal.filePath) {
-          const created = await createExcalidraw(modal.targetDir, '', svgContent);
+          const created = await createExcalidraw(modal.targetDir, { content: svgContent });
           bumpExcalidrawVersion(created.path, created.etag);
           void refreshIndex();
           const nextModal = {
@@ -4321,7 +4360,7 @@ export function App() {
         if (!IS_DESKTOP_APP && err instanceof ApiError && err.status === 401) {
           handleUnauthorized();
         }
-        const msg = err instanceof Error ? err.message : 'Kunde inte spara skissen.';
+        const msg = translateError(err, translate('workspace.couldNotSaveTheSketch'));
         setExcalidrawModal((prev) =>
           prev ? { ...prev, saving: false, saveError: msg } : prev,
         );
@@ -4399,7 +4438,7 @@ export function App() {
         if (!IS_DESKTOP_APP && err instanceof ApiError && err.status === 401) {
           handleUnauthorized();
         }
-        const msg = err instanceof Error ? err.message : 'Kunde inte spara skissen.';
+        const msg = translateError(err, translate('workspace.couldNotSaveTheSketch'));
         if (IS_DESKTOP_APP) {
           const matchingTab = findTabByPath(tabsStateRef.current, current.path);
           if (matchingTab) {
@@ -4453,7 +4492,7 @@ export function App() {
             void openExcalidrawSketch(exactSketch);
           })
           .catch(() => {
-            showToast(`Hittade ingen skiss för länken "${href}"`);
+            showToast(() => translate('workspace.noSketchFoundForTheLink', { value1: href }));
           });
         return;
       }
@@ -4466,7 +4505,7 @@ export function App() {
           void openFile(match);
         }
       } else {
-        showToast(`Hittade ingen fil för länken "${href}"`);
+        showToast(() => translate('workspace.noFileFoundForTheLink', { value1: href }));
       }
     },
     [inboxDir, openFile, openExcalidrawSketch, refreshIndex, showToast],
@@ -4611,7 +4650,7 @@ export function App() {
                 retryStepRef.current = 0;
                 setEditorError(null);
               } else {
-                const msg = err instanceof Error ? err.message : 'Kunde inte skapa snabbfil.';
+                const msg = translateError(err, translate('workspace.couldNotCreateTheQuickNote'));
                 setEditorError(msg);
                 if (IS_DESKTOP_APP && draftTabId) {
                   commitTabsState((prev) =>
@@ -4683,7 +4722,7 @@ export function App() {
 
       const savedOk = await ensureCurrentSaved();
       if (!savedOk) {
-        throw new Error('Lös sparningskonflikten i nuvarande fil först.');
+        throw new Error(translate('workspace.resolveTheSaveConflictInThe'));
       }
       const created = await createFile(dir, name, '');
       await refreshIndex();
@@ -4755,6 +4794,8 @@ export function App() {
           await handleCreateFile(targetDir, name);
         } else if (mode === 'kanban') {
           await handleCreateKanbanBoard(targetDir, name);
+        } else if (mode === 'sketch') {
+          await createStandaloneSketch(targetDir, name);
         } else {
           await handleCreateFolder(targetDir, name);
         }
@@ -4765,13 +4806,13 @@ export function App() {
           setSessionExpired(true);
           return;
         }
-        setModalError(err instanceof Error ? err.message : 'Kunde inte skapa.');
+        setModalError(translateError(err, translate('workspace.couldNotCreateTheItem')));
       } finally {
         modalSubmitLockRef.current = false;
         setModalBusy(false);
       }
     },
-    [handleCreateFile, handleCreateKanbanBoard, handleCreateFolder],
+    [handleCreateFile, handleCreateKanbanBoard, createStandaloneSketch, handleCreateFolder],
   );
 
   const handleCreateSubfolder = useCallback(
@@ -4781,7 +4822,7 @@ export function App() {
       } catch (err) {
         if (!IS_DESKTOP_APP && err instanceof ApiError && err.status === 401) {
           setSessionExpired(true);
-          throw new Error('Din session har gått ut — logga in igen.');
+          throw new Error(translate('workspace.yourSessionHasExpiredSignIn2'));
         }
         throw err;
       }
@@ -4807,7 +4848,7 @@ export function App() {
             if (tabsStateRef.current.activeTabId !== openTab.id) {
               await switchToDesktopTab(openTab.id);
             }
-            showToast('Lös sparningskonflikten i filen innan du döper om den.');
+            showToast(() => translate('workspace.resolveTheFileSSaveConflict'));
             return;
           }
         }
@@ -4841,10 +4882,10 @@ export function App() {
       }
       setShowRenameModal(false);
       setRenameTargetPath(null);
-      showToast(`Omdöpt till ${res.name}`);
-      if (res.kanbanRefUpdates && res.kanbanRefUpdates.failedCards.length > 0) {
-        showToast(
-          `Obs: ${res.kanbanRefUpdates.failedCards.length} refererande kanbankort kunde inte uppdateras automatiskt.`,
+      showToast(() => translate('workspace.renamedTo', { value1: res.name }));
+      const failedCardCount = res.kanbanRefUpdates?.failedCards.length ?? 0;
+      if (failedCardCount > 0) {
+        showToast(() => translate('workspace.kanbanCardsThatReferenceThisFile', { value1: failedCardCount }),
           { durationMs: 6000 },
         );
       }
@@ -4857,7 +4898,7 @@ export function App() {
         setSessionExpired(true);
         return;
       }
-      setModalError(err instanceof Error ? err.message : 'Kunde inte döpa om filen.');
+      setModalError(translateError(err, translate('workspace.couldNotRenameTheFile')));
     } finally {
       setModalBusy(false);
     }
@@ -4879,14 +4920,14 @@ export function App() {
             if (tabsStateRef.current.activeTabId !== openTab.id) {
               await switchToDesktopTab(openTab.id);
             }
-            showToast('Lös sparningskonflikten i filen innan du flyttar den.');
+            showToast(() => translate('workspace.resolveTheFileSSaveConflict2'));
             return;
           }
         }
       } else if (docRef.current && docRef.current.path === targetPath) {
         const savedOk = await ensureCurrentSaved();
         if (!savedOk) {
-          setModalError('Lös sparningskonflikten i nuvarande fil först.');
+          setModalError(translate('workspace.resolveTheSaveConflictInThe'));
           return;
         }
       }
@@ -4913,11 +4954,10 @@ export function App() {
       }
       setShowMoveModal(false);
       setMoveTargetPath(null);
-      const rootToastLabel =
-        IS_DESKTOP_APP && mainFolderRef.current
-          ? getBaseName(mainFolderRef.current.replace(/[/\\]+$/, ''))
-          : 'Huvudmapp';
-      showToast(targetDir ? `Flyttad till ${targetDir}` : `Flyttad till ${rootToastLabel}`);
+      const destination = targetDir || (IS_DESKTOP_APP && mainFolderRef.current
+        ? getBaseName(mainFolderRef.current.replace(/[/\\]+$/, ''))
+        : null);
+      showToast(() => translate('workspace.movedTo', { value1: destination ?? translate('workspace.mainFolder') }));
       setBoardRefreshNonce((n) => n + 1);
       void refreshIndex();
     } catch (err) {
@@ -4927,7 +4967,7 @@ export function App() {
         setSessionExpired(true);
         return;
       }
-      setModalError(err instanceof Error ? err.message : 'Kunde inte flytta filen.');
+      setModalError(translateError(err, translate('workspace.couldNotMoveTheFile')));
     } finally {
       modalSubmitLockRef.current = false;
       setModalBusy(false);
@@ -4974,7 +5014,7 @@ export function App() {
     e.preventDefault();
     if (!doc) return;
     if (!saveAsName.trim()) {
-      setSaveAsError('Ange ett filnamn.');
+      setSaveAsError(translate('workspace.enterAFilename'));
       return;
     }
 
@@ -5023,14 +5063,14 @@ export function App() {
       setMissingOnDisk(false);
       setConflictActive(false);
       setShowSaveAs(false);
-      showToast(`Sparad som ${created.path}`);
+      showToast(() => translate('workspace.savedAs', { value1: created.path }));
       await refreshIndex();
     } catch (err) {
       if (!IS_DESKTOP_APP && err instanceof ApiError && err.status === 401) {
         setSessionExpired(true);
         return;
       }
-      setSaveAsError(err instanceof Error ? err.message : 'Kunde inte spara som ny fil.');
+      setSaveAsError(translateError(err, translate('workspace.couldNotSaveAsANew')));
     } finally {
       setSaving(false);
     }
@@ -5080,14 +5120,14 @@ export function App() {
     if (hasQueued) {
       if (
         !window.confirm(
-          'Du har ändringar som väntar i sparningskön. Om du loggar ut rensas kön. Vill du verkligen logga ut?',
+          translate('workspace.youHaveChangesWaitingToSync'),
         )
       ) {
         return;
       }
     } else if (
       isDirtyRef.current &&
-      !window.confirm('Du har osparade ändringar. Vill du verkligen logga ut?')
+      !window.confirm(translate('workspace.youHaveUnsavedChangesSignOut'))
     ) {
       return;
     }
@@ -5097,7 +5137,7 @@ export function App() {
       // Ignore network error on logout
     }
     try {
-      localStorage.removeItem('simp-md:has-session');
+      localStorage.removeItem('fovea:has-session');
     } catch {
       // Ignore
     }
@@ -5135,8 +5175,7 @@ export function App() {
         commitTabsState((prev) => switchTab(prev, blockedTab.id));
         hydrateEditorFromTab(blockedTab);
       }
-      showToast(
-        'Kunde inte byta huvudmapp — lös sparningskonflikten i öppna flikar först.',
+      showToast(() => translate('workspace.resolveTheSaveConflictsInOpen'),
         { durationMs: 5000 },
       );
       return;
@@ -5146,7 +5185,7 @@ export function App() {
     try {
       picked = await pickMainFolder();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Kunde inte öppna mappväljaren.');
+      showToast(() => translateError(err, translate('workspace.couldNotOpenTheFolderPicker')));
       return;
     }
     if (!picked) return;
@@ -5207,9 +5246,7 @@ export function App() {
       const msg =
         typeof err === 'string'
           ? err
-          : err instanceof Error
-            ? err.message
-            : 'Kunde inte byta huvudmapp.';
+          : translateError(err, translate('workspace.couldNotChangeTheMainFolder'));
       setDesktopSettingsError(msg);
       showToast(msg, { durationMs: 5000 });
     } finally {
@@ -5308,14 +5345,12 @@ export function App() {
             if (returnEl.isConnected) returnEl.focus();
           });
         }
-        showToast('Inställningar sparade');
+        showToast(() => translate('workspace.settingsSaved'));
       } catch (err) {
         const msg =
           typeof err === 'string'
             ? err
-            : err instanceof Error
-              ? err.message
-              : 'Kunde inte spara inställningar.';
+            : translateError(err, translate('workspace.couldNotSaveSettings'));
         setDesktopSettingsError(msg);
       } finally {
         setDesktopSettingsBusy(false);
@@ -5354,13 +5389,13 @@ export function App() {
           if (tabsStateRef.current.activeTabId !== openDesktopTab.id) {
             await switchToDesktopTab(openDesktopTab.id);
           }
-          showToast('Lös sparningskonflikten i filen innan du flyttar den till papperskorgen.');
+          showToast(() => translate('workspace.resolveTheFileSSaveConflict3'));
           return;
         }
       } else if (isActive && current && !current.readOnly && !current.tooLargeError) {
         if (current.content !== current.savedContent) {
           if (!IS_DESKTOP_APP && typeof navigator !== 'undefined' && navigator.onLine === false) {
-            setEditorError('Anslutning krävs för att spara och flytta filen till papperskorgen.');
+            setEditorError(translate('workspace.reconnectToSaveTheFileAnd'));
             return;
           }
           setSaving(true);
@@ -5389,12 +5424,13 @@ export function App() {
             } else if (err instanceof ApiError && err.status === 409) {
               setConflictActive(true);
               autosaveRef.current?.pause();
+              void openCompareForActiveRef.current?.(err.currentEtag);
             } else if (err instanceof ApiError && err.status === 404) {
               setMissingOnDisk(true);
               setConflictActive(false);
               autosaveRef.current?.pause();
             } else {
-              setEditorError(err instanceof Error ? err.message : 'Kunde inte spara filen.');
+              setEditorError(translateError(err, translate('workspace.couldNotSaveTheFile')));
             }
             return;
           } finally {
@@ -5431,9 +5467,9 @@ export function App() {
         removeScopedRecentFile(filePath);
         await refreshIndex();
 
-        showToast(`Flyttad till papperskorgen: ${getBaseName(filePath)}`, {
+        showToast(() => translate('workspace.movedToTrash', { value1: getBaseName(filePath) }), {
           durationMs: 8000,
-          actionLabel: 'Ångra',
+          actionLabel: () => translate('workspace.undo'),
           onAction: async () => {
             try {
               const restored = await restoreTrashFile(res.trashedPath);
@@ -5444,19 +5480,16 @@ export function App() {
                 });
               }
               if (restored.renamed) {
-                showToast(`Återställd som ${restored.name}`);
+                showToast(() => translate('workspace.restoredAs', { value1: restored.name }));
               } else {
-                showToast(`Återställde ${restored.name}`);
+                showToast(() => translate('workspace.restored', { value1: restored.name }));
               }
             } catch (restoreErr) {
               if (!IS_DESKTOP_APP && restoreErr instanceof ApiError && restoreErr.status === 401) {
                 handleUnauthorized();
                 return;
               }
-              showToast(
-                restoreErr instanceof Error
-                  ? restoreErr.message
-                  : 'Kunde inte ångra borttagningen.',
+              showToast(() => translateError(restoreErr, translate('workspace.couldNotUndoTheDeletion')),
               );
             }
           },
@@ -5466,7 +5499,7 @@ export function App() {
           handleUnauthorized();
           return;
         }
-        showToast(err instanceof Error ? err.message : 'Kunde inte flytta filen till papperskorgen.');
+        showToast(() => translateError(err, translate('workspace.couldNotMoveTheFileTo')));
       }
     },
     [
@@ -5493,9 +5526,7 @@ export function App() {
         showToast(
           typeof err === 'string'
             ? err
-            : err instanceof Error
-              ? err.message
-              : 'Kunde inte öppna filen i standardapp.',
+            : translateError(err, translate('workspace.couldNotOpenTheFileIn')),
         );
       }
     },
@@ -5511,9 +5542,7 @@ export function App() {
         showToast(
           typeof err === 'string'
             ? err
-            : err instanceof Error
-              ? err.message
-              : 'Kunde inte visa filen i Finder.',
+            : translateError(err, translate('workspace.couldNotRevealTheFileIn')),
         );
       }
     },
@@ -5526,23 +5555,20 @@ export function App() {
       try {
         await deleteEmptyFolder(dirPath);
         await refreshIndex();
-        showToast(`Tog bort tom mapp: ${getBaseName(dirPath)}`, {
+        showToast(() => translate('workspace.removedEmptyFolder', { value1: getBaseName(dirPath) }), {
           durationMs: 8000,
-          actionLabel: 'Ångra',
+          actionLabel: () => translate('workspace.undo'),
           onAction: async () => {
             try {
               await createFolder(getParentDir(dirPath), getBaseName(dirPath));
               await refreshIndex();
-              showToast(`Återställde mappen ${getBaseName(dirPath)}`);
+              showToast(() => translate('workspace.restoredTheFolder', { value1: getBaseName(dirPath) }));
             } catch (restoreErr) {
               if (restoreErr instanceof ApiError && restoreErr.status === 401) {
                 handleUnauthorized();
                 return;
               }
-              showToast(
-                restoreErr instanceof Error
-                  ? restoreErr.message
-                  : 'Kunde inte återskapa mappen.',
+              showToast(() => translateError(restoreErr, translate('workspace.couldNotRecreateTheFolder')),
               );
             }
           },
@@ -5552,7 +5578,7 @@ export function App() {
           handleUnauthorized();
           return;
         }
-        showToast(err instanceof Error ? err.message : 'Kunde inte ta bort mappen.');
+        showToast(() => translateError(err, translate('workspace.couldNotDeleteTheFolder')));
       }
     },
     [viewport, refreshIndex, showToast, handleUnauthorized],
@@ -5565,14 +5591,13 @@ export function App() {
         await createOrConvertKanbanBoard(dirPath, false);
         await refreshIndex();
         await openKanbanBoard(dirPath);
-        showToast(`Kanbanbräda aktiverad: ${getBaseName(dirPath)}`);
+        showToast(() => translate('workspace.kanbanBoardEnabled', { value1: getBaseName(dirPath) }));
       } catch (err) {
         if (!IS_DESKTOP_APP && err instanceof ApiError && err.status === 401) {
           handleUnauthorized();
           return;
         }
-        showToast(
-          err instanceof Error ? err.message : 'Kunde inte göra mappen till kanbanbräda.',
+        showToast(() => translateError(err, translate('workspace.couldNotConvertTheFolderTo')),
         );
       }
     },
@@ -5598,14 +5623,13 @@ export function App() {
         updateBoardUrl(null, true);
       }
       await refreshIndex();
-      showToast(`Kanbanbräda avaktiverad: ${getBaseName(dirPath)}`);
+      showToast(() => translate('workspace.kanbanBoardDisabled', { value1: getBaseName(dirPath) }));
     } catch (err) {
       if (!IS_DESKTOP_APP && err instanceof ApiError && err.status === 401) {
         handleUnauthorized();
         return;
       }
-      showToast(
-        err instanceof Error ? err.message : 'Kunde inte avaktivera kanbanbrädan.',
+      showToast(() => translateError(err, translate('workspace.couldNotDisableTheKanbanBoard')),
       );
     }
   }, [
@@ -5621,7 +5645,7 @@ export function App() {
   if (authState === 'checking') {
     return (
       <div className="login-page">
-        <div className="empty-state">Laddar…</div>
+        <div className="empty-state">{translate('workspace.loading')}</div>
       </div>
     );
   }
@@ -5629,10 +5653,11 @@ export function App() {
   if (authState === 'unauthenticated') {
     return (
       <div className="login-page">
+        <WebAppearanceMenu themeMode={activeAppearance.mode} onChangeTheme={handleChangeTheme} />
         <LoginForm
           onSuccess={() => {
             try {
-              localStorage.setItem('simp-md:has-session', 'true');
+              localStorage.setItem('fovea:has-session', 'true');
             } catch {
               // Ignore
             }
@@ -5733,7 +5758,7 @@ export function App() {
 
   const toastElement = toast && (
     <div className="toast" role="status" aria-live="polite">
-      <span>{toast.message}</span>
+      <span>{typeof toast.message === 'function' ? toast.message() : toast.message}</span>
       {toast.actionLabel && toast.onAction && (
         <button
           type="button"
@@ -5748,7 +5773,7 @@ export function App() {
             void action();
           }}
         >
-          {toast.actionLabel}
+          {toast.actionLabel?.()}
         </button>
       )}
     </div>
@@ -5758,8 +5783,8 @@ export function App() {
   const blockedMobileNotice = visibleBlockedItems.map((item) => (
     <div key={item.path} className="banner banner-conflict" role="alert">
       <span>
-        Kunde inte spara <strong>{getBaseName(item.path)}</strong> (
-        {item.blocked === 'conflict' ? 'ändrad på disk' : 'filen saknas på disk'})
+        {translate('workspace.couldNotSave')} <strong>{getBaseName(item.path)}</strong> (
+        {item.blocked === 'conflict' ? translate('workspace.changedOnDisk') : translate('workspace.fileMissingFromDisk')})
       </span>
       <div className="banner-actions">
         <button
@@ -5767,13 +5792,13 @@ export function App() {
           className="btn btn-primary"
           onClick={() => void openFile(item.path)}
         >
-          Öppna
+          {translate('workspace.open')}
         </button>
       </div>
     </div>
   ));
 
-  const rootFolderLabel = mainFolderName || 'Huvudmapp';
+  const rootFolderLabel = mainFolderName || translate('workspace.mainFolder');
 
   const createModalElement = createModalState && (
     <CreateItemModal
@@ -5785,18 +5810,11 @@ export function App() {
       rootLabel={rootFolderLabel}
       autoFocusName={finePointer}
       enableKanban={viewport === 'desktop' && (!IS_DESKTOP_APP || hasMainFolder)}
+      enableSketch={viewport === 'desktop' && (!IS_DESKTOP_APP || hasMainFolder)}
       busy={modalBusy}
       error={modalError}
       onSubmit={(mode, targetDir, name) => void handleCreateItemSubmit(mode, targetDir, name)}
       onCreateSubfolder={handleCreateSubfolder}
-      onCreateSketch={
-        viewport === 'desktop'
-          ? (dir) => {
-              setCreateModalState(null);
-              void handleCreateStandaloneSketch(dir);
-            }
-          : undefined
-      }
       onCancel={() => {
         setCreateModalState(null);
         setModalError(null);
@@ -5809,6 +5827,7 @@ export function App() {
       <>
         {blockedMobileNotice}
         <MobileStartScreen
+          appearanceMenu={<WebAppearanceMenu themeMode={activeAppearance.mode} onChangeTheme={handleChangeTheme} />}
           recentFiles={recentFiles}
           pendingQueueCount={pendingQueueItems.length}
           onQuickCreate={() => void startQuickInbox()}
@@ -5829,6 +5848,7 @@ export function App() {
       <>
         {blockedMobileNotice}
         <MobileFileBrowser
+          appearanceMenu={<WebAppearanceMenu themeMode={activeAppearance.mode} onChangeTheme={handleChangeTheme} />}
           dirs={dirs}
           files={files}
           initialDir={mobileBrowserInitialDir}
@@ -5890,16 +5910,14 @@ export function App() {
         {sessionExpired && doc && (
           <div className="banner banner-auth" role="alert">
             <span>
-              <strong>Din session har gått ut.</strong> Dina ändringar finns kvar i editorn — logga
-              in igen för att spara.
-            </span>
+              <strong>{translate('workspace.yourSessionHasExpired')}</strong> {translate('workspace.yourChangesAreStillInThe')}</span>
             <div className="banner-actions">
               <button
                 type="button"
                 className="btn btn-primary"
                 onClick={() => setShowReloginModal(true)}
               >
-                Logga in igen
+                {translate('workspace.signInAgain')}
               </button>
             </div>
           </div>
@@ -5916,8 +5934,8 @@ export function App() {
         {visibleBlockedItems.map((item) => (
           <div key={item.path} className="banner banner-conflict" role="alert">
             <span>
-              Kunde inte spara <strong>{getBaseName(item.path)}</strong> (
-              {item.blocked === 'conflict' ? 'ändrad på disk' : 'filen saknas på disk'})
+              {translate('workspace.couldNotSave')} <strong>{getBaseName(item.path)}</strong> (
+              {item.blocked === 'conflict' ? translate('workspace.changedOnDisk') : translate('workspace.fileMissingFromDisk')})
             </span>
             <div className="banner-actions">
               <button
@@ -5925,7 +5943,7 @@ export function App() {
                 className="btn btn-primary"
                 onClick={() => void openFile(item.path)}
               >
-                Öppna
+                {translate('workspace.open')}
               </button>
             </div>
           </div>
@@ -5935,15 +5953,13 @@ export function App() {
         {missingOnDisk && doc && (
           <div className="banner banner-missing" role="alert">
             <span>
-              <strong>Filen finns inte längre på disk</strong> (flyttad eller borttagen utifrån).
-              Välj hur du vill göra med texten i editorn:
-            </span>
+              <strong>{translate('workspace.theFileIsNoLongerOn3')}</strong> {translate('workspace.movedOrDeletedOutsideFoveaChoose')}</span>
             <div className="banner-actions">
               <button type="button" className="btn btn-primary" onClick={openSaveAs}>
-                Spara som…
+                {translate('workspace.saveAs')}
               </button>
               <button type="button" className="btn" onClick={handleCloseMissingDoc}>
-                Stäng
+                {translate('workspace.close')}
               </button>
             </div>
           </div>
@@ -5952,22 +5968,20 @@ export function App() {
         {missingOnDisk && showSaveAs && doc && (
           <form className="save-as-box" onSubmit={(e) => void handleSaveAsSubmit(e)}>
             <label>
-              Mapp:
-              <input
+              {translate('workspace.folder')}<input
                 type="text"
                 className="text-input"
-                placeholder="(Huvudmapp)"
+                placeholder={translate('workspace.mainFolderPlaceholder')}
                 value={saveAsDir}
                 onChange={(e) => setSaveAsDir(e.target.value)}
                 style={{ marginLeft: 6 }}
               />
             </label>
             <label>
-              Filnamn:
-              <input
+              {translate('workspace.filename')}<input
                 type="text"
                 className="text-input"
-                placeholder="ny-fil.md"
+                placeholder={translate('workspace.filenameExample')}
                 value={saveAsName}
                 onChange={(e) => setSaveAsName(e.target.value)}
                 style={{ marginLeft: 6 }}
@@ -5975,7 +5989,7 @@ export function App() {
               />
             </label>
             <button type="submit" className="btn btn-primary" disabled={saving}>
-              Spara ny fil
+              {translate('workspace.saveNewFile')}
             </button>
             <button
               type="button"
@@ -5983,7 +5997,7 @@ export function App() {
               onClick={() => setShowSaveAs(false)}
               disabled={saving}
             >
-              Avbryt
+              {translate('workspace.cancel')}
             </button>
             {saveAsError && <div className="error-inline">{saveAsError}</div>}
           </form>
@@ -5996,7 +6010,7 @@ export function App() {
             tabletDrawerOpen={tabletDrawerOpen}
             hasDoc={Boolean(doc)}
             docPath={doc?.path ?? ''}
-            docName={doc?.name ?? ''}
+            docName={doc?.isDraft ? translate('workspace.newNote') : doc?.name ?? ''}
             isDraft={Boolean(doc?.isDraft)}
             fileCategory={doc?.fileCategory ?? 'markdown'}
             isReadOnly={Boolean(doc?.readOnly)}
@@ -6131,7 +6145,7 @@ export function App() {
               (doc.fileCategory ?? 'markdown') === 'markdown' &&
               !doc.readOnly &&
               desktopHelpers &&
-              !(compareSession && viewport === 'desktop')
+              !(compareSession)
                 ? 'paper-card is-drop-active'
                 : 'paper-card'
             }
@@ -6141,8 +6155,8 @@ export function App() {
               <button
                 type="button"
                 className="focus-exit-btn"
-                title="Avsluta fokusläge (Esc)"
-                aria-label="Avsluta fokusläge"
+                title={translate('workspace.exitFocusModeEsc')}
+                aria-label={translate('workspace.exitFocusMode')}
                 onClick={() => setFocusMode(false)}
               >
                 <CornersIn size={16} weight="regular" />
@@ -6158,7 +6172,7 @@ export function App() {
                   (doc.fileCategory ?? 'markdown') !== 'markdown' ||
                   doc.readOnly ||
                   !desktopHelpers ||
-                  (compareSession && viewport === 'desktop')
+                  (compareSession)
                 )
                   return;
                 if (!Array.from(e.dataTransfer?.types ?? []).includes('Files')) return;
@@ -6171,7 +6185,7 @@ export function App() {
                   (doc.fileCategory ?? 'markdown') !== 'markdown' ||
                   doc.readOnly ||
                   !desktopHelpers ||
-                  (compareSession && viewport === 'desktop')
+                  (compareSession)
                 )
                   return;
                 if (!Array.from(e.dataTransfer?.types ?? []).includes('Files')) return;
@@ -6193,7 +6207,7 @@ export function App() {
                   (doc.fileCategory ?? 'markdown') !== 'markdown' ||
                   doc.readOnly ||
                   !desktopHelpers ||
-                  (compareSession && viewport === 'desktop')
+                  (compareSession)
                 )
                   return;
                 if (e.defaultPrevented) return;
@@ -6208,36 +6222,32 @@ export function App() {
             >
               {doc ? (
                 <>
-                  {conflictActive && !missingOnDisk && !(compareSession && viewport === 'desktop') && (
+                  {conflictActive && !missingOnDisk && !(compareSession) && (
                     <div className="banner banner-conflict" role="alert">
                       <span>
-                        <strong>Filen har ändrats på disk.</strong> Dina lokala ändringar har inte
-                        skrivits över.
-                      </span>
+                        <strong>{translate('errors.conflict')}</strong> {translate('workspace.yourLocalChangesAreStillIntact')}</span>
                       <div className="banner-actions">
-                        {viewport === 'desktop' && (
-                          <button
-                            type="button"
-                            className="btn btn-primary"
-                            onClick={() => void handleOpenCompare()}
-                            disabled={compareLoading}
-                          >
-                            {compareLoading ? 'Hämtar…' : 'Jämför ändringar'}
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          onClick={() => void handleOpenCompare()}
+                          disabled={compareLoading}
+                        >
+                          {compareLoading ? translate('workspace.loading2') : translate('workspace.compareChanges')}
+                        </button>
                         <button
                           type="button"
                           className="btn"
-                          onClick={() => void reloadFromDisk('Omladdad från disk')}
+                          onClick={() => void reloadFromDisk(translate('workspace.reloadedFromDisk'))}
                         >
-                          Ladda om från disk
+                          {translate('workspace.reloadFromDisk')}
                         </button>
                         <button
                           type="button"
                           className="btn btn-danger"
                           onClick={() => void handleSave(true)}
                         >
-                          Skriv över ändå
+                          {translate('workspace.overwriteAnyway')}
                         </button>
                       </div>
                     </div>
@@ -6253,8 +6263,8 @@ export function App() {
                         <WarningCircle size={15} weight="regular" aria-hidden="true" />
                         <span>
                           {doc.encodingWarning
-                            ? 'Filen kunde inte avkodas som UTF-8 och visas i läsläge så att teckenkodningen inte skrivs sönder.'
-                            : 'Loggfil (.log) visas i läsläge.'}
+                            ? translate('workspace.theFileCouldNotBeDecoded')
+                            : translate('workspace.logFilesLogOpenInReading')}
                         </span>
                       </div>
                     )}
@@ -6268,7 +6278,7 @@ export function App() {
                       doc.fileCategory === 'markdown' ||
                       doc.fileCategory === 'text' ||
                       doc.fileCategory === 'log') &&
-                    !(compareSession && viewport === 'desktop') && (
+                    !(compareSession) && (
                       <DocumentSearchBar
                         query={docSearchQuery}
                         replacement={docSearchReplacement}
@@ -6320,7 +6330,7 @@ export function App() {
                           setDocSearchTotalMatches(0);
                           setDocSearchActiveIndex(-1);
                           if (count > 0) {
-                            showToast(`Ersatte ${count} ${count === 1 ? 'träff' : 'träffar'}`);
+                            showToast(() => translate(count === 1 ? 'workspace.replacedOne' : 'workspace.replacedMany', { count }));
                           }
                         }}
                         onClose={() => {
@@ -6331,14 +6341,14 @@ export function App() {
                       />
                     )}
 
-                  {compareSession && viewport === 'desktop' && compareSession.filePath === doc.path && (
+                  {compareSession?.filePath === doc.path && (
                     <ConflictCompareView
                       fileName={doc.name}
                       mineContent={doc.content}
                       diskContent={compareSession.diskContent}
                       diskChangedAgain={compareSession.diskChangedAgain}
                       busy={compareSession.busy}
-                      error={compareSession.error}
+                      error={compareSession.error?.() ?? null}
                       onRefreshDisk={() => void handleRefreshCompare()}
                       onApply={(merged) => void handleApplyCompare(merged)}
                       onCancel={() => setCompareSession(null)}
@@ -6352,11 +6362,11 @@ export function App() {
                       size={doc.tooLargeError?.size ?? doc.size}
                       reason={
                         doc.tooLargeError
-                          ? `Filen överskrider maxgränsen (${formatFileSize(doc.tooLargeError.maxBytes) ?? ''}) för förhandsvisning i appen.`
-                          : doc.readError ?? 'Filen kunde inte öppnas i appen.'
+                          ? translate('workspace.theFileExceedsTheInApp', { value1: formatFileSize(doc.tooLargeError.maxBytes, language) ?? '' })
+                          : doc.readError ?? translate('workspace.couldNotOpenTheFileIn2')
                       }
                       isError
-                      primaryLabel={IS_DESKTOP_APP ? 'Öppna i standardapp' : 'Ladda ned'}
+                      primaryLabel={IS_DESKTOP_APP ? translate('workspace.openInDefaultApp') : translate('workspace.download')}
                       primaryKind={IS_DESKTOP_APP ? 'open' : 'download'}
                       primaryHref={
                         IS_DESKTOP_APP
@@ -6397,7 +6407,7 @@ export function App() {
                     </>
                   ) : doc.fileCategory === 'excalidraw' ? (
                     <div className="excalidraw-tab-view">
-                      <Suspense fallback={<div className="empty-state">Laddar skisseditor…</div>}>
+                      <Suspense fallback={<div className="empty-state">{translate('workspace.loadingSketchEditor')}</div>}>
                         <LazyExcalidrawEditorPanel
                           key={`${doc.path}:${doc.docVersion}`}
                           panelRef={excalidrawTabPanelRef}
@@ -6448,7 +6458,7 @@ export function App() {
                   ) : (
                     <div
                       className={
-                        compareSession && viewport === 'desktop'
+                        compareSession
                           ? 'editor-cm-hidden'
                           : 'editor-cm-wrapper'
                       }
@@ -6475,6 +6485,8 @@ export function App() {
                         lineWidth={lineWidth}
                         focusMode={focusMode}
                         typewriterMode={typewriterMode}
+                        aiPromptOpen={isAiBarEligible && aiPromptOpen}
+                        onAiSelectionChange={viewport === 'desktop' ? handleAiSelectionChange : undefined}
                         desktopHelpers={desktopHelpers}
                         quickCommandsEnabled={viewport === 'desktop'}
                         missingOnDisk={missingOnDisk}
@@ -6532,7 +6544,7 @@ export function App() {
                   dirtyTabPaths={dirtyTabPaths}
                   externalRefreshNonce={boardRefreshNonce}
                   onOpenFileInEditor={(filePath) =>
-                    void openFile(filePath, {
+                    openFile(filePath, {
                       mode: IS_DESKTOP_APP ? 'new-tab' : 'active',
                       updateHistory: true,
                     })
@@ -6603,14 +6615,14 @@ export function App() {
                 <div className="editor-placeholder desktop-empty-folder">
                   <strong>
                     {desktopSettings?.mainFolderStatus === 'missing'
-                      ? 'Huvudmappen hittades inte'
-                      : 'Välj en huvudmapp'}
+                      ? translate('workspace.mainFolderNotFound')
+                      : translate('workspace.selectAMainFolder')}
                   </strong>
                   <span>
                     {desktopSettings?.mainFolderStatus === 'missing' &&
                     desktopSettings.mainFolderError
-                      ? desktopSettings.mainFolderError
-                      : 'Välj den lokala mapp med Markdown-filer som du vill arbeta i.'}
+                      ? translate('errors.invalid_main_folder')
+                      : translate('workspace.chooseTheLocalFolderContainingThe')}
                   </span>
                   <div style={{ marginTop: 10, display: 'flex', gap: 8 }}>
                     <button
@@ -6620,21 +6632,22 @@ export function App() {
                       onClick={() => void handlePickMainFolder()}
                     >
                       <FolderOpen size={15} weight="regular" />
-                      <span>Välj huvudmapp…</span>
+                      <span>{translate('workspace.chooseMainFolder')}</span>
                     </button>
                   </div>
                 </div>
               ) : (
                 <div className="editor-placeholder">
-                  <strong>Ingen fil öppen</strong>
-                  <span>Välj en Markdown-fil i panelen eller skapa en ny anteckning.</span>
+                  <FoveaLogo />
+                  <strong>{translate('workspace.noFileOpen')}</strong>
+                  <span>{translate('workspace.chooseAMarkdownFileInThe')}</span>
                   <div style={{ marginTop: 8, display: 'flex', gap: 8 }}>
                     <button
                       type="button"
                       className="btn btn-primary"
                       onClick={() => void startQuickInbox()}
                     >
-                      + Skapa ny
+                      {translate('workspace.createNew')}
                     </button>
                   </div>
                 </div>
@@ -6652,6 +6665,10 @@ export function App() {
                   readOnly={Boolean(doc.readOnly)}
                   focusMode={focusMode}
                   openSignal={aiOpenSignal}
+                  aiSelection={aiSelection}
+                  getEditorSelection={getAiEditorSelection}
+                  shouldIgnoreGlobalEscape={shouldIgnoreAiGlobalEscape}
+                  onFocusEditor={handleAiFocusEditor}
                   docMutationVersion={docMutationVersion}
                   getDocMutationCount={getAiDocMutationCount}
                   getEditorContext={getAiEditorContext}
@@ -6732,26 +6749,24 @@ export function App() {
           className="modal-backdrop"
           role="dialog"
           aria-modal="true"
-          aria-label="Osparade ändringar eller konflikt"
+          aria-label={translate('workspace.unsavedChangesOrConflict')}
         >
           <div className="modal-card">
             <div className="modal-header">
               <h3 className="modal-title">
                 {pendingCloseGuard.kind === 'app'
-                  ? 'Osparade ändringar innan avslut'
-                  : 'Kunde inte spara fliken'}
+                  ? translate('workspace.unsavedChangesBeforeQuitting')
+                  : translate('workspace.couldNotSaveTab')}
               </h3>
             </div>
             <div className="modal-body">
               <p className="modal-body-text">
                 {pendingCloseGuard.fileNames.length === 1 ? (
                   <>
-                    <strong>{pendingCloseGuard.fileNames[0]}</strong> har en olöst
-                    sparningskonflikt eller ett sparningsfel.
-                  </>
+                    <strong>{pendingCloseGuard.fileNames[0]}</strong> {translate('workspace.hasAnUnresolvedSaveConflictOr')}</>
                 ) : (
                   <>
-                    Följande flikar har olösta sparningskonflikter eller sparningsfel:{' '}
+                    {translate('workspace.theseTabsHaveUnresolvedSaveConflicts')}{' '}
                     <strong>{pendingCloseGuard.fileNames.join(', ')}</strong>.
                   </>
                 )}
@@ -6763,7 +6778,7 @@ export function App() {
                 className="btn"
                 onClick={() => setPendingCloseGuard(null)}
               >
-                Avbryt
+                {translate('workspace.cancel')}
               </button>
               {conflictActive && (
                 <button
@@ -6774,7 +6789,7 @@ export function App() {
                     void handleOpenCompare();
                   }}
                 >
-                  Lös konflikt
+                  {translate('workspace.resolveConflict')}
                 </button>
               )}
               <button
@@ -6791,8 +6806,8 @@ export function App() {
                 }}
               >
                 {pendingCloseGuard.kind === 'app'
-                  ? 'Avsluta utan att spara'
-                  : 'Stäng utan att spara'}
+                  ? translate('workspace.quitWithoutSaving')
+                  : translate('workspace.closeWithoutSaving')}
               </button>
             </div>
           </div>
@@ -6842,7 +6857,7 @@ export function App() {
           onRestored={(res) => {
             void refreshIndex();
             showToast(
-              res.renamed ? `Återställd som ${res.name}` : `Återställde ${res.name}`,
+              res.renamed ? translate('workspace.restoredAs', { value1: res.name }) : translate('workspace.restored', { value1: res.name }),
             );
           }}
           onUnauthorized={handleUnauthorized}
@@ -6905,7 +6920,7 @@ export function App() {
                       if (IS_DESKTOP_APP) {
                         void openFile(targetPath, { mode: 'new-tab' });
                       } else {
-                        window.open(buildFileUrl(targetPath), `simp-md-sketch:${targetPath}`, 'noopener');
+                        window.open(buildFileUrl(targetPath), `fovea-sketch:${targetPath}`, 'noopener');
                       }
                     },
                   );
@@ -6958,7 +6973,7 @@ export function App() {
                       }
                     : prev,
                 );
-                showToast('Laddade om skissen från disk');
+                showToast(() => translate('workspace.reloadedTheSketchFromDisk'));
               })
               .catch((err) => {
                 setExcalidrawModal((prev) =>
@@ -6968,7 +6983,7 @@ export function App() {
                         conflict: {
                           ...prev.conflict,
                           busy: false,
-                          error: err instanceof Error ? err.message : 'Kunde inte ladda om.',
+                          error: translateError(err, translate('workspace.couldNotReload')),
                         },
                       }
                     : prev,
@@ -6996,7 +7011,7 @@ export function App() {
                       }
                     : prev,
                 );
-                showToast('Skrev över skissen med din version');
+                showToast(() => translate('workspace.overwroteTheSketchWithYourVersion'));
               } catch (err) {
                 setExcalidrawModal((prev) =>
                   prev && prev.conflict
@@ -7005,7 +7020,7 @@ export function App() {
                         conflict: {
                           ...prev.conflict,
                           busy: false,
-                          error: err instanceof Error ? err.message : 'Kunde inte skriva över.',
+                          error: translateError(err, translate('workspace.couldNotOverwrite')),
                         },
                       }
                     : prev,
@@ -7026,7 +7041,10 @@ export function App() {
                 const liveSvg =
                   (await excalidrawModalPanelRef.current?.exportLiveSvg()) ??
                   excalidrawModal.conflict!.localSvg;
-                const copied = await createExcalidraw(getParentDir(targetPath), copyBase, liveSvg);
+                const copied = await createExcalidraw(getParentDir(targetPath), {
+                  baseName: copyBase,
+                  content: liveSvg,
+                });
                 bumpExcalidrawVersion(copied.path, copied.etag);
                 void refreshIndex();
                 setExcalidrawModal((prev) =>
@@ -7044,7 +7062,7 @@ export function App() {
                       }
                     : prev,
                 );
-                showToast(`Sparade kopia: ${copied.name}`);
+                showToast(() => translate('workspace.savedACopy', { value1: copied.name }));
               } catch (err) {
                 setExcalidrawModal((prev) =>
                   prev && prev.conflict
@@ -7053,7 +7071,7 @@ export function App() {
                         conflict: {
                           ...prev.conflict,
                           busy: false,
-                          error: err instanceof Error ? err.message : 'Kunde inte spara kopia.',
+                          error: translateError(err, translate('workspace.couldNotSaveACopy')),
                         },
                       }
                     : prev,
@@ -7097,7 +7115,7 @@ export function App() {
                   externalVersion: tabExcalidrawState.externalVersion + 1,
                   conflict: null,
                 });
-                showToast('Laddade om skissen från disk');
+                showToast(() => translate('workspace.reloadedTheSketchFromDisk'));
               })
               .catch((err) => {
                 setTabExcalidrawState((prev) =>
@@ -7107,7 +7125,7 @@ export function App() {
                         conflict: {
                           ...prev.conflict,
                           busy: false,
-                          error: err instanceof Error ? err.message : 'Kunde inte ladda om.',
+                          error: translateError(err, translate('workspace.couldNotReload')),
                         },
                       }
                     : prev,
@@ -7152,7 +7170,7 @@ export function App() {
                   saveError: null,
                   conflict: null,
                 }));
-                showToast('Skrev över skissen med din version');
+                showToast(() => translate('workspace.overwroteTheSketchWithYourVersion'));
               } catch (err) {
                 setTabExcalidrawState((prev) =>
                   prev.conflict
@@ -7161,7 +7179,7 @@ export function App() {
                         conflict: {
                           ...prev.conflict,
                           busy: false,
-                          error: err instanceof Error ? err.message : 'Kunde inte skriva över.',
+                          error: translateError(err, translate('workspace.couldNotOverwrite')),
                         },
                       }
                     : prev,
@@ -7178,7 +7196,10 @@ export function App() {
             void (async () => {
               try {
                 const liveSvg = (await excalidrawTabPanelRef.current?.exportLiveSvg()) ?? c.localSvg;
-                const copied = await createExcalidraw(getParentDir(c.filePath), copyBase, liveSvg);
+                const copied = await createExcalidraw(getParentDir(c.filePath), {
+                  baseName: copyBase,
+                  content: liveSvg,
+                });
                 bumpExcalidrawVersion(copied.path, copied.etag);
                 void refreshIndex();
                 if (IS_DESKTOP_APP) {
@@ -7190,7 +7211,7 @@ export function App() {
                   }
                 }
                 setTabExcalidrawState((prev) => ({ ...prev, saving: false, dirty: false, conflict: null }));
-                showToast(`Sparade kopia: ${copied.name}`);
+                showToast(() => translate('workspace.savedACopy', { value1: copied.name }));
                 void openFile(copied.path, { mode: IS_DESKTOP_APP ? 'new-tab' : 'active' });
               } catch (err) {
                 setTabExcalidrawState((prev) =>
@@ -7200,7 +7221,7 @@ export function App() {
                         conflict: {
                           ...prev.conflict,
                           busy: false,
-                          error: err instanceof Error ? err.message : 'Kunde inte spara kopia.',
+                          error: translateError(err, translate('workspace.couldNotSaveACopy')),
                         },
                       }
                     : prev,
@@ -7216,21 +7237,21 @@ export function App() {
           className="modal-backdrop"
           role="dialog"
           aria-modal="true"
-          aria-label="Avaktivera kanbanbräda"
+          aria-label={translate('workspace.disableKanbanBoard')}
           onClick={(e) => {
             if (e.target === e.currentTarget) setDeactivateBoardTarget(null);
           }}
         >
           <div className="modal-card kanban-confirm-modal">
             <div className="modal-header">
-              <h2 className="modal-title">Avaktivera kanbanbräda?</h2>
+              <h2 className="modal-title">{translate('workspace.disableKanbanBoard2')}</h2>
             </div>
             <div className="modal-body">
               <p>
-                Kolumninställningar och kortordning för <strong>{getBaseName(deactivateBoardTarget)}</strong> tas bort (<code>.kanban.md</code> raderas).
+                {translate('workspace.disableBoardExplanation', { board: getBaseName(deactivateBoardTarget) })}
               </p>
               <p style={{ marginTop: 8 }}>
-                Alla Markdown-filer och deras frontmatter lämnas helt orörda.
+                {translate('workspace.allMarkdownFilesAndTheirFront')}
               </p>
             </div>
             <div className="modal-footer">
@@ -7239,14 +7260,14 @@ export function App() {
                 className="btn"
                 onClick={() => setDeactivateBoardTarget(null)}
               >
-                Avbryt
+                {translate('workspace.cancel')}
               </button>
               <button
                 type="button"
                 className="btn btn-danger"
                 onClick={() => void handleConfirmDeactivateKanban()}
               >
-                Avaktivera
+                {translate('workspace.disable')}
               </button>
             </div>
           </div>
@@ -7258,7 +7279,7 @@ export function App() {
           className="modal-backdrop"
           role="dialog"
           aria-modal="true"
-          aria-label="Bekräfta åtgärd på refererat kort"
+          aria-label={translate('workspace.confirmActionOnReferencedCard')}
           onClick={(e) => {
             if (e.target === e.currentTarget) setDependentsConfirm(null);
           }}
@@ -7267,21 +7288,20 @@ export function App() {
             <div className="modal-header">
               <h2 className="modal-title">
                 {dependentsConfirm.action === 'trash'
-                  ? 'Flytta refererat kort till papperskorg?'
-                  : 'Flytta refererat kort?'}
+                  ? translate('workspace.moveReferencedCardToTrash')
+                  : translate('workspace.moveReferencedCard')}
               </h2>
             </div>
             <div className="modal-body">
               <p>
                 <strong>{dependentsConfirm.dependentPaths.length}</strong>{' '}
                 {dependentsConfirm.dependentPaths.length === 1
-                  ? 'annat kort på kanbanbrädan refererar till'
-                  : 'andra kort på kanbanbrädan refererar till'}{' '}
+                  ? translate('workspace.otherCardOnTheBoardReferences')
+                  : translate('workspace.otherCardsOnTheBoardReference')}{' '}
                 <strong>{getBaseName(dependentsConfirm.filePath)}</strong>.
               </p>
               <p style={{ marginTop: 8 }}>
-                Referenserna lämnas kvar som varningar så att allt återställs automatiskt om
-                kortet återställs.
+                {translate('workspace.theReferencesWillAppearAsWarnings')}
               </p>
             </div>
             <div className="modal-footer">
@@ -7290,7 +7310,7 @@ export function App() {
                 className="btn"
                 onClick={() => setDependentsConfirm(null)}
               >
-                Avbryt
+                {translate('workspace.cancel')}
               </button>
               <button
                 type="button"
@@ -7305,7 +7325,7 @@ export function App() {
                   }
                 }}
               >
-                Fortsätt ändå
+                {translate('workspace.continueAnyway')}
               </button>
             </div>
           </div>
@@ -7313,20 +7333,20 @@ export function App() {
       )}
 
       {showReloginModal && (
-        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Logga in igen">
+        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label={translate('workspace.signInAgain')}>
           <LoginForm
-            title="Logga in igen"
-            subtitle="Dina osparade ändringar ligger kvar i editorn."
+            title={translate('workspace.signInAgain')}
+            subtitle={translate('workspace.yourUnsavedChangesAreStillIn')}
             onSuccess={() => {
               try {
-                localStorage.setItem('simp-md:has-session', 'true');
+                localStorage.setItem('fovea:has-session', 'true');
               } catch {
                 // Ignore
               }
               setSessionExpired(false);
               setShowReloginModal(false);
               autosaveRef.current?.resume();
-              showToast('Inloggad igen — nu kan du spara');
+              showToast(() => translate('workspace.signedInAgainYouCanNow'));
             }}
             onCancel={() => setShowReloginModal(false)}
           />

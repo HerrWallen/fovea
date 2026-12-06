@@ -1,6 +1,6 @@
 {
-  "name": "simp-md",
-  "version": "0.1.0",
+  "name": "fovea",
+  "version": "0.1.39",
   "private": true,
   "workspaces": [
     "server",

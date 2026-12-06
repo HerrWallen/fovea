@@ -28,6 +28,16 @@ import {
   serializeTabsState,
 } from '../../web/src/lib/tabs.js';
 
+it.each([
+  ['låg', 'low'], ['normal', 'normal'], ['hög', 'high'], ['brådskande', 'urgent'],
+])('reads %s and %s and writes English only when priority changes', (legacy, english) => {
+  const original = `---\npriority: ${legacy}\n---\nBody`;
+  expect(parseCardFrontmatter(original).metadata.priority).toBe(legacy);
+  expect(parseCardFrontmatter(original.replace(legacy, english)).metadata.priority).toBe(legacy);
+  expect(patchCardFrontmatter(original, { status: 'New' }).content).toContain(`priority: ${legacy}\n`);
+  expect(patchCardFrontmatter(original, { priority: legacy }).content).toContain(`priority: ${english}\n`);
+});
+
 describe('kanban YAML core & backend integration', () => {
   let rootDir: string;
   let fsService: FsService;
@@ -183,13 +193,12 @@ describe('kanban YAML core & backend integration', () => {
     ).rejects.toThrow(HttpError);
 
     const created = await fsService.createOrConvertKanbanBoard('Projekt', true, 'attachments');
-    expect(created.columns.map((c) => c.name)).toEqual([
-      'Obearbetad',
-      'Ny',
-      'Pågår',
-      'Färdig',
+    expect(created.columns.map(({ name, done }) => [name, done])).toEqual([
+      ['Unprocessed', false],
+      ['New', false],
+      ['In progress', false],
+      ['Done', true],
     ]);
-    expect(created.columns[3].done).toBe(true);
 
     // .kanban.md stays completely hidden from regular endpoints & search/index
     await expect(fsService.readFile('Projekt/.kanban.md')).rejects.toMatchObject({
@@ -207,6 +216,14 @@ describe('kanban YAML core & backend integration', () => {
       code: 'kanban_folder',
     });
 
+    await fsService.deactivateKanbanBoard('Projekt', 'attachments');
+    const reactivated = await fsService.createOrConvertKanbanBoard('Projekt', false, 'attachments', 'sv');
+    expect(reactivated.columns.map(({ name, done }) => [name, done])).toEqual([
+      ['Obearbetad', false],
+      ['Ny', false],
+      ['Pågår', false],
+      ['Färdig', true],
+    ]);
     await fsService.deactivateKanbanBoard('Projekt', 'attachments');
     await fsService.deleteEmptyFolder('Projekt');
   });
@@ -454,11 +471,12 @@ describe('kanban YAML core & backend integration', () => {
       method: 'POST',
       url: '/api/board',
       headers: { cookie },
-      payload: { path: 'Sprint', createFolder: true },
+      payload: { path: 'Sprint', createFolder: true, language: 'sv' },
     });
     expect(createRes.statusCode).toBe(201);
     const createdBody = createRes.json();
     expect(createdBody.folderPath).toBe('Sprint');
+    expect(createdBody.columns.at(-1)).toMatchObject({ name: 'Färdig', done: true });
 
     const hiddenRead = await app.inject({
       method: 'GET',
@@ -622,5 +640,295 @@ describe('kanban YAML core & backend integration', () => {
       { cardName: 'Two.md', toCol: 'Obearbetad', beforeCard: 'One.md', afterCard: null },
     );
     expect(mergedOrder.Obearbetad).toEqual(['Two.md', 'One.md', 'ConcurrentNew.md']);
+  });
+
+  it('parses, saves, trims, omits empty, and preserves comments/unknown fields/body for board and column descriptions', async () => {
+    // Tolerant parsing: null and non-string description values are safely ignored
+    const tolerantRaw = [
+      '---',
+      'version: 1',
+      'description:',
+      '  nested: true',
+      'columns:',
+      '  - name: Funderar',
+      '    done: false',
+      '    description: null',
+      '  - name: Grilla',
+      '    done: false',
+      '    description: 123',
+      '  - name: Färdig',
+      '    done: true',
+      '    description: "  Klar kolumn  "',
+      'order: {}',
+      '---',
+      '',
+    ].join('\n');
+    const tolerantParsed = parseKanbanBoardFile(tolerantRaw);
+    expect(tolerantParsed.boardError).toBeNull();
+    expect(tolerantParsed.description).toBeUndefined();
+    expect(tolerantParsed.columns[0].description).toBeUndefined();
+    expect(tolerantParsed.columns[1].description).toBeUndefined();
+    expect(tolerantParsed.columns[2].description).toBe('Klar kolumn');
+
+    // Update preserves unknown top-level & per-column fields, YAML comments (including in columns/order), and Markdown body
+    const richRaw = [
+      '---',
+      '# Brädkommentar',
+      'version: 1',
+      'wip_limits:',
+      '  Grilla: 2',
+      'columns:',
+      '  # Kommentar i columns',
+      '  - name: Funderar # inline kolumnkommentar',
+      '    done: false',
+      '    wip: 3',
+      '  - name: Grilla',
+      '    done: false',
+      '  - name: Färdig',
+      '    done: true',
+      'order:',
+      '  # Kommentar i order',
+      '  Grilla:',
+      '    - Exempel.md',
+      '---',
+      'Brädanteckning under strecket',
+      '',
+    ].join('\n');
+
+    const withDesc = updateKanbanBoardFile(
+      richRaw,
+      [
+        { name: 'Funderar', done: false, description: '  Denna kolumn innehåller ingen info för AI  ' },
+        { name: 'Grilla', done: false, description: '   ' },
+        { name: 'Färdig', done: true },
+      ],
+      { Grilla: ['Exempel.md'] },
+      { description: '  Idébräda för projektet.\nRad två för AI.  ' },
+    );
+    expect(withDesc).toContain('# Brädkommentar');
+    expect(withDesc).toContain('# Kommentar i columns');
+    expect(withDesc).toContain('# inline kolumnkommentar');
+    expect(withDesc).toContain('wip: 3');
+    expect(withDesc).toContain('# Kommentar i order');
+    expect(withDesc).toContain('wip_limits:');
+    expect(withDesc).toContain('Brädanteckning under strecket');
+    expect(withDesc).toContain('Denna kolumn innehåller ingen info för AI');
+
+    const parsedWithDesc = parseKanbanBoardFile(withDesc);
+    expect(parsedWithDesc.description).toBe('Idébräda för projektet.\nRad två för AI.');
+    expect(parsedWithDesc.columns[0].description).toBe('Denna kolumn innehåller ingen info för AI');
+    expect(parsedWithDesc.columns[1].description).toBeUndefined();
+    expect(parsedWithDesc.columns[2].description).toBeUndefined();
+    // Empty column description must not serialize a description key
+    expect(withDesc.match(/description:/g)?.length).toBe(2);
+
+    // Order-only update (description omitted, updateColumns: false) must preserve all descriptions and wip: 3
+    const orderOnly = updateKanbanBoardFile(
+      withDesc,
+      parsedWithDesc.columns,
+      { Grilla: ['Exempel.md'] },
+      { updateColumns: false },
+    );
+    const parsedAfterOrder = parseKanbanBoardFile(orderOnly);
+    expect(parsedAfterOrder.description).toBe('Idébräda för projektet.\nRad två för AI.');
+    expect(parsedAfterOrder.columns[0].description).toBe('Denna kolumn innehåller ingen info för AI');
+    expect(orderOnly).toContain('wip: 3');
+
+    // Clearing descriptions with whitespace removes the keys completely while preserving wip: 3 & comments
+    const cleared = updateKanbanBoardFile(
+      orderOnly,
+      [
+        { name: 'Funderar', done: false, description: '   ' },
+        { name: 'Grilla', done: false },
+        { name: 'Färdig', done: true },
+      ],
+      { Grilla: ['Exempel.md'] },
+      { description: '   \n  ' },
+    );
+    expect(cleared).not.toContain('description:');
+    expect(cleared).toContain('# Brädkommentar');
+    expect(cleared).toContain('# Kommentar i columns');
+    expect(cleared).toContain('wip: 3');
+    expect(cleared).toContain('# Kommentar i order');
+    expect(cleared).toContain('wip_limits:');
+    expect(cleared).toContain('Brädanteckning under strecket');
+
+    // HTTP PUT /api/board/config integration test:
+    // Start with two already-described columns (plus wip: 3 & comments), rename/reorder, verify reload, test invalid types & 409 conflict
+    await fs.mkdir(path.join(rootDir, 'PropsBoard'), { recursive: true });
+    await fs.writeFile(
+      path.join(rootDir, 'PropsBoard/.kanban.md'),
+      [
+        '---',
+        'version: 1',
+        'custom_meta: keep',
+        'description: Ursprunglig bräda',
+        'columns:',
+        '  - name: Funderar',
+        '    done: false',
+        '    description: Ursprunglig Funderar',
+        '    wip: 3',
+        '  - name: Grilla',
+        '    done: false',
+        '    description: Ursprunglig Grilla',
+        'order:',
+        '  Funderar:',
+        '    - Kort.md',
+        '---',
+        'Fri text',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    await fs.writeFile(path.join(rootDir, 'PropsBoard/Kort.md'), '---\nstatus: Funderar\n---\nText\n', 'utf8');
+
+    const app = await buildApp({
+      rootRealPath: rootDir,
+      inboxDir: '',
+      assetsDir: 'attachments',
+      trustProxy: false,
+      logLevel: 'silent',
+      auth: {
+        username: 'admin',
+        passwordHash: bcrypt.hashSync('secret', 4),
+        sessionSecret: 'test-session-secret-0123456789abcdef',
+        cookieSecure: false,
+      },
+    });
+    const loginRes = await app.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      payload: { username: 'admin', password: 'secret' },
+    });
+    expect(loginRes.statusCode).toBe(200);
+    const loginCookie = loginRes.headers['set-cookie'] as string;
+    try {
+      const getRes = await app.inject({
+        method: 'GET',
+        url: '/api/board?path=PropsBoard',
+        headers: { cookie: loginCookie },
+      });
+      expect(getRes.statusCode).toBe(200);
+      const board0 = getRes.json();
+      expect(board0.description).toBe('Ursprunglig bräda');
+      expect(board0.columns[0].description).toBe('Ursprunglig Funderar');
+      expect(board0.columns[1].description).toBe('Ursprunglig Grilla');
+
+      // Invalid non-string description on board or column must return 400 and leave .kanban.md untouched
+      const badColRes = await app.inject({
+        method: 'PUT',
+        url: '/api/board/config',
+        headers: { cookie: loginCookie },
+        payload: {
+          path: 'PropsBoard',
+          expectedEtag: board0.etag,
+          columns: [
+            { name: 'Funderar', done: false, description: 123 },
+            { name: 'Grilla', done: false, description: 'Ursprunglig Grilla' },
+          ],
+          order: board0.order,
+        },
+      });
+      expect(badColRes.statusCode).toBe(400);
+      const badBoardRes = await app.inject({
+        method: 'PUT',
+        url: '/api/board/config',
+        headers: { cookie: loginCookie },
+        payload: {
+          path: 'PropsBoard',
+          expectedEtag: board0.etag,
+          description: 123,
+          columns: board0.columns,
+          order: board0.order,
+        },
+      });
+      expect(badBoardRes.statusCode).toBe(400);
+
+      // Rename Funderar -> Idéer and move after Grilla while keeping each column's existing description
+      const putRes = await app.inject({
+        method: 'PUT',
+        url: '/api/board/config',
+        headers: { cookie: loginCookie },
+        payload: {
+          path: 'PropsBoard',
+          expectedEtag: board0.etag,
+          description: '  Projektets idébräda  ',
+          columns: [
+            { name: 'Grilla', done: false, description: board0.columns[1].description },
+            { name: 'Idéer', done: false, description: board0.columns[0].description },
+          ],
+          order: { Idéer: ['Kort.md'] },
+          renameColumns: [{ from: 'Funderar', to: 'Idéer' }],
+        },
+      });
+      expect(putRes.statusCode).toBe(200);
+      const updated1 = putRes.json();
+      expect(updated1.description).toBe('Projektets idébräda');
+      expect(updated1.columns).toEqual([
+        { name: 'Grilla', done: false, description: 'Ursprunglig Grilla' },
+        { name: 'Idéer', done: false, description: 'Ursprunglig Funderar' },
+      ]);
+      expect(updated1.updatedCards).toEqual(['PropsBoard/Kort.md']);
+
+      // Reload via GET /api/board and verify descriptions & wip: 3 followed the renamed/reordered columns
+      const reloadRes = await app.inject({
+        method: 'GET',
+        url: '/api/board?path=PropsBoard',
+        headers: { cookie: loginCookie },
+      });
+      expect(reloadRes.statusCode).toBe(200);
+      expect(reloadRes.json().columns).toEqual([
+        { name: 'Grilla', done: false, description: 'Ursprunglig Grilla' },
+        { name: 'Idéer', done: false, description: 'Ursprunglig Funderar' },
+      ]);
+
+      const disk1 = await fs.readFile(path.join(rootDir, 'PropsBoard/.kanban.md'), 'utf8');
+      expect(disk1).toContain('custom_meta: keep');
+      expect(disk1).toContain('wip: 3');
+      expect(disk1).toContain('Fri text');
+      expect(disk1).toContain('description: Projektets idébräda');
+
+      // Stale ETag (e.g. open modal after external disk change) returns 409 without overwriting
+      const staleRes = await app.inject({
+        method: 'PUT',
+        url: '/api/board/config',
+        headers: { cookie: loginCookie },
+        payload: {
+          path: 'PropsBoard',
+          expectedEtag: board0.etag,
+          description: 'Överskrivning',
+          columns: updated1.columns,
+          order: updated1.order,
+        },
+      });
+      expect(staleRes.statusCode).toBe(409);
+
+      // Clear board + one column description
+      const clearRes = await app.inject({
+        method: 'PUT',
+        url: '/api/board/config',
+        headers: { cookie: loginCookie },
+        payload: {
+          path: 'PropsBoard',
+          expectedEtag: updated1.etag,
+          description: '   ',
+          columns: [
+            { name: 'Grilla', done: false, description: '' },
+            { name: 'Idéer', done: false, description: 'Ursprunglig Funderar' },
+          ],
+          order: { Idéer: ['Kort.md'] },
+        },
+      });
+      expect(clearRes.statusCode).toBe(200);
+      const updated2 = clearRes.json();
+      expect(updated2.description).toBeUndefined();
+      expect(updated2.columns[0].description).toBeUndefined();
+      expect(updated2.columns[1].description).toBe('Ursprunglig Funderar');
+
+      const disk2 = await fs.readFile(path.join(rootDir, 'PropsBoard/.kanban.md'), 'utf8');
+      expect(disk2.match(/description:/g)?.length).toBe(1);
+    } finally {
+      await app.close();
+    }
   });
 });

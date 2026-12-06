@@ -1,3 +1,4 @@
+import { getActiveLanguage, translate, translateError } from '../i18n/translations';
 import { useEffect, useState } from 'react';
 import { ArrowCounterClockwise, Trash, X } from '@phosphor-icons/react';
 import { ApiError, listTrash, restoreTrashFile, TrashItem, TrashRestoreResponse } from '../api';
@@ -13,7 +14,7 @@ interface TrashModalProps {
 function formatTrashDate(iso: string): string {
   try {
     const date = new Date(iso);
-    return date.toLocaleString('sv-SE', {
+    return date.toLocaleString(getActiveLanguage(), {
       year: 'numeric',
       month: 'short',
       day: 'numeric',
@@ -48,7 +49,7 @@ export function TrashModal({ onRestored, onUnauthorized, onClose }: TrashModalPr
           onUnauthorized();
           return;
         }
-        setError(err instanceof Error ? err.message : 'Kunde inte läsa papperskorgen.');
+        setError(translateError(err, translate('trashModal.couldNotLoadTheTrash')));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -84,7 +85,7 @@ export function TrashModal({ onRestored, onUnauthorized, onClose }: TrashModalPr
         onUnauthorized();
         return;
       }
-      setError(err instanceof Error ? err.message : 'Kunde inte återställa filen.');
+      setError(translateError(err, translate('trashModal.couldNotRestoreTheFile')));
     } finally {
       setRestoringPath(null);
     }
@@ -95,7 +96,7 @@ export function TrashModal({ onRestored, onUnauthorized, onClose }: TrashModalPr
       className="modal-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="Papperskorg"
+      aria-label={translate('trashModal.trash')}
       onClick={(e) => {
         if (e.target === e.currentTarget && restoringPath === null) {
           onClose();
@@ -106,7 +107,7 @@ export function TrashModal({ onRestored, onUnauthorized, onClose }: TrashModalPr
         <div className="modal-header">
           <h2 className="modal-title trash-modal-title">
             <Trash size={16} weight="regular" />
-            <span>Papperskorg</span>
+            <span>{translate('trashModal.trash')}</span>
             {!loading && items.length > 0 && (
               <span className="modal-count-badge">{items.length}</span>
             )}
@@ -116,7 +117,7 @@ export function TrashModal({ onRestored, onUnauthorized, onClose }: TrashModalPr
             className="icon-btn"
             onClick={onClose}
             disabled={restoringPath !== null}
-            aria-label="Stäng"
+            aria-label={translate('workspace.close')}
           >
             <X size={15} weight="regular" />
           </button>
@@ -125,9 +126,9 @@ export function TrashModal({ onRestored, onUnauthorized, onClose }: TrashModalPr
         {error && <div className="error-inline">{error}</div>}
 
         {loading ? (
-          <div className="empty-state">Läser papperskorg…</div>
+          <div className="empty-state">{translate('trashModal.loadingTrash')}</div>
         ) : items.length === 0 ? (
-          <div className="empty-state">Papperskorgen är tom.</div>
+          <div className="empty-state">{translate('trashModal.theTrashIsEmpty')}</div>
         ) : (
           <ul className="picker-list trash-list">
             {items.map((item) => {
@@ -152,7 +153,7 @@ export function TrashModal({ onRestored, onUnauthorized, onClose }: TrashModalPr
                     onClick={() => void handleRestore(item)}
                   >
                     <ArrowCounterClockwise size={13} weight="regular" />
-                    <span>{busy ? 'Återställer…' : 'Återställ'}</span>
+                    <span>{busy ? translate('trashModal.restoring') : translate('trashModal.restore')}</span>
                   </button>
                 </li>
               );
@@ -161,7 +162,7 @@ export function TrashModal({ onRestored, onUnauthorized, onClose }: TrashModalPr
         )}
 
         <div className="modal-footer-note">
-          Filer i papperskorgen ligger kvar i mappen tills de tas bort manuellt.
+          {translate('trashModal.filesInTheTrashRemainIn')}
         </div>
       </div>
     </div>

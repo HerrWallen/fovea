@@ -1,4 +1,4 @@
-import { isMap, isScalar, isSeq, parseDocument } from 'yaml';
+import { isMap, isScalar, isSeq, parseDocument, type YAMLMap } from 'yaml';
 
 export const KANBAN_FILE_NAME = '.kanban.md';
 
@@ -7,6 +7,7 @@ export type KanbanPriority = 'låg' | 'normal' | 'hög' | 'brådskande';
 export interface KanbanColumn {
   name: string;
   done: boolean;
+  description?: string;
 }
 
 export interface KanbanCardMetadata {
@@ -29,6 +30,7 @@ export interface KanbanCardMetadataPatch {
 
 export interface ParsedKanbanBoardConfig {
   version: number;
+  description?: string;
   columns: KanbanColumn[];
   order: Record<string, string[]>;
   boardError: string | null;
@@ -57,16 +59,24 @@ export const DEFAULT_KANBAN_COLUMNS: KanbanColumn[] = [
   { name: 'Färdig', done: true },
 ];
 
-const MANAGED_PRIORITIES = new Set<KanbanPriority>(['låg', 'normal', 'hög', 'brådskande']);
+const PRIORITY_ON_DISK = { låg: 'low', normal: 'normal', hög: 'high', brådskande: 'urgent' } as const;
+const PRIORITY_FROM_DISK = new Map<string, KanbanPriority>();
+for (const [label, value] of Object.entries(PRIORITY_ON_DISK)) {
+  PRIORITY_FROM_DISK.set(label, label as KanbanPriority);
+  PRIORITY_FROM_DISK.set(value, label as KanbanPriority);
+}
 
-export function defaultKanbanColumns(): KanbanColumn[] {
-  return DEFAULT_KANBAN_COLUMNS.map((c) => ({ ...c }));
+export function defaultKanbanColumns(language = 'en'): KanbanColumn[] {
+  const names = ['Unprocessed', 'New', 'In progress', 'Done'];
+  return DEFAULT_KANBAN_COLUMNS.map((column, index) => ({
+    ...column,
+    name: language === 'sv' ? column.name : names[index],
+  }));
 }
 
 export function normalizeKanbanCardPriority(raw: unknown): KanbanPriority | null {
   if (typeof raw !== 'string') return null;
-  const lowered = raw.trim().toLocaleLowerCase('sv') as KanbanPriority;
-  return MANAGED_PRIORITIES.has(lowered) ? lowered : null;
+  return PRIORITY_FROM_DISK.get(raw.trim().toLocaleLowerCase('sv')) ?? null;
 }
 
 /**
@@ -678,7 +688,7 @@ export function patchCardFrontmatter(
   if (patch.priority !== undefined) {
     const cleanedPriority =
       patch.priority === null ? null : normalizeKanbanCardPriority(String(patch.priority));
-    orderedEntries.push(['priority', cleanedPriority]);
+    orderedEntries.push(['priority', cleanedPriority && PRIORITY_ON_DISK[cleanedPriority]]);
   }
   if (patch.tags !== undefined) {
     const normalizedTags = parseTagsValue(patch.tags);
@@ -751,6 +761,52 @@ export function patchCardFrontmatter(
   return { content: rebuilt, metadata: reparsed.metadata };
 }
 
+function normalizeOptionalDescription(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const normalized = raw.replace(/\r\n?/g, '\n').trim();
+  return normalized.length > 0 ? normalized : undefined;
+}
+
+function formatColumnYamlObject(
+  col: KanbanColumn,
+  prev?: Record<string, unknown>,
+): Record<string, unknown> {
+  const next: Record<string, unknown> = prev ? { ...prev } : {};
+  delete next.description;
+  next.name = col.name;
+  next.done = col.done;
+  if (col.description !== undefined) {
+    next.description = col.description;
+  }
+  return next;
+}
+
+function applyBoardDescriptionToDoc(
+  doc: ReturnType<typeof parseDocument>,
+  rawDescription: string | null | undefined,
+): void {
+  if (rawDescription === undefined) return;
+  const normalized = normalizeOptionalDescription(rawDescription);
+  if (normalized === undefined) {
+    doc.delete('description');
+    return;
+  }
+  if (doc.has('description') || !isMap(doc.contents)) {
+    doc.set('description', normalized);
+    return;
+  }
+  const items = doc.contents.items;
+  const colsIdx = items.findIndex(
+    (pair) => isScalar(pair.key) && String(pair.key.value) === 'columns',
+  );
+  const pair = doc.createPair('description', normalized);
+  if (colsIdx >= 0) {
+    items.splice(colsIdx, 0, pair);
+  } else {
+    items.push(pair);
+  }
+}
+
 export function normalizeKanbanColumns(rawColumns: KanbanColumn[]): {
   columns: KanbanColumn[];
   error: string | null;
@@ -773,7 +829,12 @@ export function normalizeKanbanColumns(rawColumns: KanbanColumn[]): {
       return { columns: [], error: `Kolumnnamnet "${name}" förekommer mer än en gång.` };
     }
     seen.add(key);
-    cleaned.push({ name, done: Boolean(col.done) });
+    const description = normalizeOptionalDescription(col?.description);
+    cleaned.push(
+      description !== undefined
+        ? { name, done: Boolean(col.done), description }
+        : { name, done: Boolean(col.done) },
+    );
   }
   return { columns: cleaned, error: null };
 }
@@ -783,7 +844,7 @@ export function parseKanbanBoardFile(raw: string): ParsedKanbanBoardConfig {
   if (split.splitError) {
     return {
       version: 1,
-      columns: defaultKanbanColumns(),
+      columns: defaultKanbanColumns('sv'),
       order: {},
       boardError: `Ogiltig .kanban.md: ${split.splitError}`,
     };
@@ -794,7 +855,7 @@ export function parseKanbanBoardFile(raw: string): ParsedKanbanBoardConfig {
   if (parsed.error || !parsed.obj) {
     return {
       version: 1,
-      columns: defaultKanbanColumns(),
+      columns: defaultKanbanColumns('sv'),
       order: {},
       boardError: `Ogiltig .kanban.md: ${parsed.error ?? 'Kunde inte läsa YAML.'}`,
     };
@@ -809,7 +870,7 @@ export function parseKanbanBoardFile(raw: string): ParsedKanbanBoardConfig {
   if (!Array.isArray(colsRaw) || colsRaw.length === 0) {
     return {
       version,
-      columns: defaultKanbanColumns(),
+      columns: defaultKanbanColumns('sv'),
       order: {},
       boardError: 'Ogiltig .kanban.md: fältet "columns" saknas eller är tomt.',
     };
@@ -820,7 +881,7 @@ export function parseKanbanBoardFile(raw: string): ParsedKanbanBoardConfig {
     if (!item || typeof item !== 'object' || Array.isArray(item)) {
       return {
         version,
-        columns: defaultKanbanColumns(),
+        columns: defaultKanbanColumns('sv'),
         order: {},
         boardError: 'Ogiltig .kanban.md: varje kolumn måste vara ett objekt med name och done.',
       };
@@ -829,27 +890,30 @@ export function parseKanbanBoardFile(raw: string): ParsedKanbanBoardConfig {
     if (typeof rec.name !== 'string') {
       return {
         version,
-        columns: defaultKanbanColumns(),
+        columns: defaultKanbanColumns('sv'),
         order: {},
         boardError: 'Ogiltig .kanban.md: kolumnens name måste vara en textsträng.',
       };
     }
-    rawCols.push({
-      name: rec.name,
-      done: rec.done === true,
-    });
+    const description = normalizeOptionalDescription(rec.description);
+    rawCols.push(
+      description !== undefined
+        ? { name: rec.name, done: rec.done === true, description }
+        : { name: rec.name, done: rec.done === true },
+    );
   }
 
   const colCheck = normalizeKanbanColumns(rawCols);
   if (colCheck.error) {
     return {
       version,
-      columns: defaultKanbanColumns(),
+      columns: defaultKanbanColumns('sv'),
       order: {},
       boardError: `Ogiltig .kanban.md: ${colCheck.error}`,
     };
   }
 
+  const description = normalizeOptionalDescription(obj.description);
   const order: Record<string, string[]> = {};
   if (obj.order && typeof obj.order === 'object' && !Array.isArray(obj.order)) {
     for (const [colKey, val] of Object.entries(obj.order as Record<string, unknown>)) {
@@ -868,6 +932,7 @@ export function parseKanbanBoardFile(raw: string): ParsedKanbanBoardConfig {
 
   return {
     version,
+    ...(description !== undefined ? { description } : {}),
     columns: colCheck.columns,
     order,
     boardError: null,
@@ -875,7 +940,7 @@ export function parseKanbanBoardFile(raw: string): ParsedKanbanBoardConfig {
 }
 
 export function serializeNewKanbanBoardFile(
-  columns: KanbanColumn[] = DEFAULT_KANBAN_COLUMNS,
+  columns: KanbanColumn[] = defaultKanbanColumns(),
   order: Record<string, string[]> = {},
 ): string {
   return updateKanbanBoardFile('', columns, order);
@@ -885,26 +950,153 @@ export function serializeNewKanbanBoardFile(
  * Updates `.kanban.md` preserving unknown top-level frontmatter fields (and comments/body)
  * while writing `version`, `columns` and `order`.
  */
+function areOrdersEqual(a: Record<string, string[]>, b: Record<string, string[]>): boolean {
+  const keysA = Object.keys(a).sort();
+  const keysB = Object.keys(b).sort();
+  if (keysA.length !== keysB.length) return false;
+  for (let i = 0; i < keysA.length; i += 1) {
+    if (keysA[i] !== keysB[i]) return false;
+    const arrA = a[keysA[i]];
+    const arrB = b[keysB[i]];
+    if (arrA.length !== arrB.length) return false;
+    for (let j = 0; j < arrA.length; j += 1) {
+      if (arrA[j] !== arrB[j]) return false;
+    }
+  }
+  return true;
+}
+
+function applyColumnsToDoc(
+  doc: ReturnType<typeof parseDocument>,
+  columns: KanbanColumn[],
+  renameColumns: Array<{ from: string; to: string }> = [],
+): void {
+  const colsNode = doc.get('columns', true);
+  if (!isSeq(colsNode)) {
+    doc.set(
+      'columns',
+      columns.map((c) => formatColumnYamlObject(c)),
+    );
+    return;
+  }
+
+  const existingByLower = new Map<string, YAMLMap>();
+  for (const item of colsNode.items) {
+    if (!isMap(item)) continue;
+    const nameVal = item.get('name', true);
+    const rawName = isScalar(nameVal) ? nameVal.value : item.get('name');
+    if (typeof rawName === 'string' && rawName.trim()) {
+      existingByLower.set(rawName.trim().toLocaleLowerCase('sv'), item);
+    }
+  }
+
+  const renameToFromLower = new Map<string, string>();
+  for (const r of renameColumns) {
+    const f = r.from.trim().toLocaleLowerCase('sv');
+    const t = r.to.trim().toLocaleLowerCase('sv');
+    if (f && t && f !== t) {
+      renameToFromLower.set(t, f);
+    }
+  }
+
+  const consumed = new Set<YAMLMap>();
+  const nextItems: unknown[] = [];
+  for (const col of columns) {
+    const targetLower = col.name.toLocaleLowerCase('sv');
+    const renamedFromLower = renameToFromLower.get(targetLower);
+    let prevNode: YAMLMap | undefined;
+    if (renamedFromLower) {
+      const candidate = existingByLower.get(renamedFromLower);
+      if (candidate && !consumed.has(candidate)) {
+        prevNode = candidate;
+      }
+    }
+    if (!prevNode) {
+      const candidate = existingByLower.get(targetLower);
+      if (candidate && !consumed.has(candidate)) {
+        prevNode = candidate;
+      }
+    }
+    if (prevNode) {
+      consumed.add(prevNode);
+      prevNode.set('name', col.name);
+      prevNode.set('done', col.done);
+      if (col.description !== undefined) {
+        prevNode.set('description', col.description);
+      } else {
+        prevNode.delete('description');
+      }
+      nextItems.push(prevNode);
+    } else {
+      nextItems.push(doc.createNode(formatColumnYamlObject(col)));
+    }
+  }
+  colsNode.items = nextItems;
+}
+
+function applyOrderToDoc(
+  doc: ReturnType<typeof parseDocument>,
+  cleanedOrder: Record<string, string[]>,
+): void {
+  const orderNode = doc.get('order', true);
+  if (!isMap(orderNode)) {
+    doc.set('order', cleanedOrder);
+    return;
+  }
+  const existingJs = orderNode.toJSON();
+  const existingCleaned =
+    existingJs && typeof existingJs === 'object' && !Array.isArray(existingJs)
+      ? cleanOrderObject(existingJs as Record<string, string[]>)
+      : {};
+  if (areOrdersEqual(existingCleaned, cleanedOrder)) {
+    return;
+  }
+
+  for (const pair of [...orderNode.items]) {
+    const k = isScalar(pair.key) ? String(pair.key.value) : '';
+    if (!Object.prototype.hasOwnProperty.call(cleanedOrder, k)) {
+      orderNode.delete(pair.key);
+    }
+  }
+  for (const [colName, names] of Object.entries(cleanedOrder)) {
+    const prevArr = existingCleaned[colName];
+    if (
+      prevArr &&
+      prevArr.length === names.length &&
+      prevArr.every((val, idx) => val === names[idx])
+    ) {
+      continue;
+    }
+    orderNode.set(colName, names);
+  }
+}
+
 export function updateKanbanBoardFile(
   existingRaw: string,
   columns: KanbanColumn[],
   order: Record<string, string[]>,
-  options: { updateColumns?: boolean } = {},
+  options: {
+    updateColumns?: boolean;
+    description?: string | null;
+    renameColumns?: Array<{ from: string; to: string }>;
+  } = {},
 ): string {
-  const { updateColumns = true } = options;
+  const { updateColumns = true, description, renameColumns = [] } = options;
   const colCheck = normalizeKanbanColumns(columns);
   if (colCheck.error) {
     throw new Error(colCheck.error);
   }
+  const cleanedOrder = cleanOrderObject(order);
 
   if (existingRaw.trim().length === 0) {
     const doc = parseDocument('version: 1\ncolumns: []\norder: {}\n');
     doc.set('version', 1);
+    applyBoardDescriptionToDoc(doc, description);
     doc.set(
       'columns',
-      colCheck.columns.map((c) => ({ name: c.name, done: c.done })),
+      colCheck.columns.map((c) => formatColumnYamlObject(c)),
     );
-    doc.set('order', cleanOrderObject(order));
+    doc.set('order', cleanedOrder);
     return `---\n${doc.toString()}---\n`;
   }
 
@@ -924,28 +1116,11 @@ export function updateKanbanBoardFile(
   if (!doc.has('version')) {
     doc.set('version', 1);
   }
+  applyBoardDescriptionToDoc(doc, description);
   if (updateColumns) {
-    const existingColsJs = doc.get('columns', true);
-    const existingByLower = new Map<string, Record<string, unknown>>();
-    if (Array.isArray(existingColsJs)) {
-      for (const item of existingColsJs) {
-        if (item && typeof item === 'object' && !Array.isArray(item)) {
-          const rec = item as Record<string, unknown>;
-          if (typeof rec.name === 'string') {
-            existingByLower.set(rec.name.trim().toLocaleLowerCase('sv'), rec);
-          }
-        }
-      }
-    }
-    doc.set(
-      'columns',
-      colCheck.columns.map((c) => {
-        const prev = existingByLower.get(c.name.toLocaleLowerCase('sv'));
-        return prev ? { ...prev, name: c.name, done: c.done } : { name: c.name, done: c.done };
-      }),
-    );
+    applyColumnsToDoc(doc, colCheck.columns, renameColumns);
   }
-  doc.set('order', cleanOrderObject(order));
+  applyOrderToDoc(doc, cleanedOrder);
 
   const renderedYaml = doc.toString().replace(/\r?\n/g, split.lineEnding);
   const ensureTrailingEol = renderedYaml.endsWith(split.lineEnding)

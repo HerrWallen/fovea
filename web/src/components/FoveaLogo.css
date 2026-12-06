@@ -1,0 +1,66 @@
+.fovea-logo {
+  display: inline-flex;
+  align-items: center;
+  gap: 24px;
+}
+
+.fovea-logo__icon {
+  display: block;
+  flex: none;
+  width: 92px;
+  height: 92px;
+}
+
+.fovea-logo__text {
+  display: flex;
+  flex-direction: column;
+  white-space: pre;
+}
+
+.fovea-logo__name {
+  font: 400 68px / 0.92 "Libre Baskerville", Georgia, serif;
+  letter-spacing: -0.02em;
+}
+
+.fovea-logo__tagline {
+  margin-top: 12px;
+  color: var(--sm-muted, currentColor);
+  font: 400 13px / 1.2 "Space Mono", monospace;
+}
+
+.fovea-logo--large .fovea-logo__tagline {
+  display: flex;
+  justify-content: space-between;
+  /* Let the wordmark determine the width of both lines. */
+  width: 0;
+  min-width: 100%;
+}
+
+.fovea-logo--compact {
+  gap: 10px;
+}
+
+.fovea-logo--compact .fovea-logo__icon {
+  width: 32px;
+  height: 32px;
+}
+
+.fovea-logo--compact .fovea-logo__name {
+  font-size: 23px;
+}
+
+.fovea-logo--compact .fovea-logo__tagline {
+  margin-top: 3px;
+  font-size: 8px;
+  letter-spacing: 0.12em;
+}
+
+.fovea-logo--icon {
+  gap: 0;
+  opacity: 0.5;
+}
+
+.fovea-logo--icon .fovea-logo__icon {
+  width: 22px;
+  height: 22px;
+}

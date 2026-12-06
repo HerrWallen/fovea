@@ -1,3 +1,4 @@
+import { translate, translateError } from '../i18n/translations';
 import {
   KeyboardEvent,
   useCallback,
@@ -177,7 +178,7 @@ export function BigSearchModal({
 
   const zoomedName = zoomedDir ? getBaseName(zoomedDir) : '';
   const allScopeLabel =
-    isDesktopApp && mainFolderName ? `Hela ${mainFolderName}` : 'Hela huvudmappen';
+    isDesktopApp && mainFolderName ? translate('bigSearchModal.entireFolder', { folder: mainFolderName }) : translate('bigSearchModal.entireMainFolder');
 
   const trimmedQuery = query.trim();
   const currentSearchKey = `${activeDir ?? ''}::${trimmedQuery}`;
@@ -311,7 +312,7 @@ export function BigSearchModal({
           setContentTruncated(false);
           setContentLoading(false);
           setContentError(
-            err instanceof ApiError ? err.message : 'Kunde inte söka i innehåll.',
+            translateError(err, translate('bigSearchModal.couldNotSearchFileContents')),
           );
         });
     };
@@ -364,11 +365,11 @@ export function BigSearchModal({
         if (result.ok) {
           onClose('opened');
         } else {
-          setActionError(result.error || 'Kunde inte öppna filen.');
+          setActionError(result.error || translate('workspace.couldNotOpenTheFile'));
           inputRef.current?.focus();
         }
       } catch (err) {
-        setActionError(err instanceof Error ? err.message : 'Kunde inte öppna filen.');
+        setActionError(translateError(err, translate('workspace.couldNotOpenTheFile')));
         inputRef.current?.focus();
       } finally {
         openLockRef.current = false;
@@ -526,7 +527,7 @@ export function BigSearchModal({
       className="modal-backdrop big-search-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="Storsök"
+      aria-label={translate('bigSearchModal.bigSearch')}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) {
           onClose('dismiss');
@@ -551,11 +552,11 @@ export function BigSearchModal({
               aria-expanded="true"
               aria-controls="big-search-results"
               aria-activedescendant={activeDescendantId}
-              aria-label={activeDir ? `Storsök i ${zoomedName}` : 'Storsök'}
+              aria-label={activeDir ? translate('bigSearchModal.bigSearchIn', { value1: zoomedName }) : translate('bigSearchModal.bigSearch')}
               placeholder={
                 activeDir
-                  ? `Sök filer, mappar och innehåll i ${zoomedName}…`
-                  : 'Sök filer, mappar och innehåll…'
+                  ? translate('bigSearchModal.searchFilesFoldersAndContentsIn', { value1: zoomedName })
+                  : translate('bigSearchModal.searchFilesFoldersAndContents')
               }
               value={query}
               onChange={(e) => {
@@ -569,23 +570,23 @@ export function BigSearchModal({
               <button
                 type="button"
                 className="big-search-clear-btn"
-                title="Rensa sökfält"
-                aria-label="Rensa sökfält"
+                title={translate('bigSearchModal.clearSearch')}
+                aria-label={translate('bigSearchModal.clearSearch')}
                 onClick={() => {
                   setQuery('');
                   setActionError(null);
                   inputRef.current?.focus();
                 }}
               >
-                Rensa
+                {translate('aiPromptBar.clear')}
               </button>
             )}
             <span className="big-search-header-divider" aria-hidden="true" />
             <button
               type="button"
               className="big-search-close-btn"
-              title="Stäng (Esc)"
-              aria-label="Stäng Storsök"
+              title={translate('aiPromptBar.closeEsc')}
+              aria-label={translate('bigSearchModal.closeBigSearch')}
               onClick={() => onClose('dismiss')}
             >
               <X size={16} weight="regular" />
@@ -594,17 +595,17 @@ export function BigSearchModal({
 
           {zoomAvailable && zoomedDir && (
             <div className="big-search-scope-bar">
-              <span className="big-search-scope-label">Sökomfång</span>
+              <span className="big-search-scope-label">{translate('bigSearchModal.searchScope')}</span>
               <div
                 className="big-search-scope-toggle"
                 role="group"
-                aria-label="Välj sökomfång"
+                aria-label={translate('bigSearchModal.chooseSearchScope')}
               >
                 <button
                   type="button"
                   className={`big-search-scope-btn ${scopeMode === 'zoom' ? 'is-active' : ''}`}
                   aria-pressed={scopeMode === 'zoom'}
-                  title={`Sök i ${zoomedDir} (${scopeToggleShortcutHint})`}
+                  title={translate('bigSearchModal.searchIn', { value1: zoomedDir, value2: scopeToggleShortcutHint })}
                   onClick={() => handleScopeSelect('zoom')}
                 >
                   <FolderOpen size={13} weight="duotone" aria-hidden="true" />
@@ -614,7 +615,7 @@ export function BigSearchModal({
                   type="button"
                   className={`big-search-scope-btn ${scopeMode === 'all' ? 'is-active' : ''}`}
                   aria-pressed={scopeMode === 'all'}
-                  title={`Växla sökomfång (${scopeToggleShortcutHint})`}
+                  title={translate('bigSearchModal.switchSearchScope', { value1: scopeToggleShortcutHint })}
                   onClick={() => handleScopeSelect('all')}
                 >
                   <span>{allScopeLabel}</span>
@@ -639,16 +640,16 @@ export function BigSearchModal({
             className={`big-search-col big-search-col-left ${
               selection.column === 'left' ? 'is-active-col' : ''
             }`}
-            aria-label={trimmedQuery ? 'Filer och mappar' : 'Senast öppnade filer'}
+            aria-label={trimmedQuery ? translate('bigSearchModal.filesAndFolders') : translate('bigSearchModal.recentlyOpenedFiles')}
           >
             <div className="big-search-col-header">
               <span className="big-search-col-title">
                 {trimmedQuery ? (
-                  'Filer & mappar'
+                  translate('bigSearchModal.filesAndFolders')
                 ) : (
                   <>
                     <ClockCounterClockwise size={13} weight="regular" aria-hidden="true" />
-                    <span>Senast öppnade filer</span>
+                    <span>{translate('bigSearchModal.recentlyOpenedFiles')}</span>
                   </>
                 )}
               </span>
@@ -657,14 +658,14 @@ export function BigSearchModal({
               )}
             </div>
 
-            <div className="big-search-col-scroll" role="listbox" aria-label="Filer och mappar">
+            <div className="big-search-col-scroll" role="listbox" aria-label={translate('bigSearchModal.filesAndFolders')}>
               {leftItems.length === 0 ? (
                 <div className="big-search-empty">
                   {trimmedQuery
-                    ? `Inga matchande filer eller mappar för ”${trimmedQuery}”.`
+                    ? translate('bigSearchModal.noFilesOrFoldersMatch', { value1: trimmedQuery })
                     : activeDir
-                      ? `Inga nyligen öppnade filer i ${zoomedName}.`
-                      : 'Inga nyligen öppnade filer ännu.'}
+                      ? translate('bigSearchModal.noRecentlyOpenedFilesIn', { value1: zoomedName })
+                      : translate('bigSearchModal.noRecentlyOpenedFilesYet')}
                 </div>
               ) : (
                 <ul className="big-search-list">
@@ -741,8 +742,8 @@ export function BigSearchModal({
                                   type="button"
                                   className="row-icon-btn"
                                   tabIndex={-1}
-                                  title="Öppna i ny flik"
-                                  aria-label={`Öppna ${item.name} i ny flik`}
+                                  title={translate('bigSearchModal.openInNewTab')}
+                                  aria-label={translate('bigSearchModal.openInANewTab', { value1: item.name })}
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     void executeOpenFile(item.path, undefined, true);
@@ -757,8 +758,8 @@ export function BigSearchModal({
                                   rel="noopener noreferrer"
                                   className="row-icon-btn"
                                   tabIndex={-1}
-                                  title="Öppna i ny flik"
-                                  aria-label={`Öppna ${item.name} i ny flik`}
+                                  title={translate('bigSearchModal.openInNewTab')}
+                                  aria-label={translate('bigSearchModal.openInANewTab', { value1: item.name })}
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     onClose('opened');
@@ -783,14 +784,14 @@ export function BigSearchModal({
             className={`big-search-col big-search-col-right ${
               selection.column === 'right' ? 'is-active-col' : ''
             }`}
-            aria-label="I innehåll"
+            aria-label={translate('bigSearchModal.inContents')}
           >
             <div className="big-search-col-header">
-              <span className="big-search-col-title">I innehåll</span>
+              <span className="big-search-col-title">{translate('bigSearchModal.inContents')}</span>
               {trimmedQuery.length >= 2 && (
                 <span className="big-search-col-count">
                   {contentLoading || !isContentFresh
-                    ? 'Söker…'
+                    ? translate('bigSearchModal.searching')
                     : visibleContentHits.length > 0
                       ? `${visibleContentHits.length} ${visibleContentHits.length === 1 ? 'fil' : 'filer'}`
                       : ''}
@@ -798,20 +799,20 @@ export function BigSearchModal({
               )}
             </div>
 
-            <div className="big-search-col-scroll" role="listbox" aria-label="Innehållsträffar">
+            <div className="big-search-col-scroll" role="listbox" aria-label={translate('bigSearchModal.contentMatches')}>
               {trimmedQuery.length < 2 ? (
                 <div className="big-search-empty">
-                  Skriv minst 2 tecken för att söka i innehåll
+                  {translate('bigSearchModal.enterAtLeast2CharactersTo')}
                 </div>
               ) : contentError && isContentFresh ? (
                 <div className="big-search-error" role="alert">
                   {contentError}
                 </div>
               ) : (contentLoading || !isContentFresh) && visibleContentHits.length === 0 ? (
-                <div className="big-search-empty">Söker i innehåll…</div>
+                <div className="big-search-empty">{translate('bigSearchModal.searchingFileContents')}</div>
               ) : visibleContentHits.length === 0 ? (
                 <div className="big-search-empty">
-                  Inga innehållsträffar för ”{trimmedQuery}”.
+                  {translate('bigSearchModal.noContentMatchesFor')}{trimmedQuery}”.
                 </div>
               ) : (
                 <div className="big-search-content-groups">
@@ -869,8 +870,8 @@ export function BigSearchModal({
                                 type="button"
                                 className="row-icon-btn"
                                 tabIndex={-1}
-                                title="Öppna i ny flik"
-                                aria-label={`Öppna ${hit.name} i ny flik`}
+                                title={translate('bigSearchModal.openInNewTab')}
+                                aria-label={translate('bigSearchModal.openInANewTab', { value1: hit.name })}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   void executeOpenFile(
@@ -889,8 +890,8 @@ export function BigSearchModal({
                                 rel="noopener noreferrer"
                                 className="row-icon-btn"
                                 tabIndex={-1}
-                                title="Öppna i ny flik"
-                                aria-label={`Öppna ${hit.name} i ny flik`}
+                                title={translate('bigSearchModal.openInNewTab')}
+                                aria-label={translate('bigSearchModal.openInANewTab', { value1: hit.name })}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   onClose('opened');
@@ -967,8 +968,8 @@ export function BigSearchModal({
                                       type="button"
                                       className="row-icon-btn"
                                       tabIndex={-1}
-                                      title="Öppna i ny flik"
-                                      aria-label={`Öppna ${hit.name} rad ${snippet.line} i ny flik`}
+                                      title={translate('bigSearchModal.openInNewTab')}
+                                      aria-label={translate('bigSearchModal.openAtLineInANew', { value1: hit.name, value2: snippet.line })}
                                       onClick={(e) => {
                                         e.stopPropagation();
                                         void executeOpenFile(
@@ -987,8 +988,8 @@ export function BigSearchModal({
                                       rel="noopener noreferrer"
                                       className="row-icon-btn"
                                       tabIndex={-1}
-                                      title="Öppna i ny flik"
-                                      aria-label={`Öppna ${hit.name} i ny flik`}
+                                      title={translate('bigSearchModal.openInNewTab')}
+                                      aria-label={translate('bigSearchModal.openInANewTab', { value1: hit.name })}
                                       onClick={(e) => {
                                         e.stopPropagation();
                                         onClose('opened');
@@ -1003,8 +1004,7 @@ export function BigSearchModal({
                           })}
                           {extraMatches > 0 && (
                             <div className="big-search-hit-more">
-                              + {extraMatches} fler träffar
-                            </div>
+                              + {extraMatches} {translate('bigSearchModal.moreMatches')}</div>
                           )}
                         </div>
                       </div>
@@ -1013,7 +1013,7 @@ export function BigSearchModal({
 
                   {contentTruncated && (
                     <div className="big-search-truncated">
-                      Visar första 50 filerna — skriv mer för att smalna av
+                      {translate('bigSearchModal.showingTheFirst50FilesKeep')}
                     </div>
                   )}
                 </div>
@@ -1025,20 +1025,15 @@ export function BigSearchModal({
         <div className="big-search-footer">
           <span className="big-search-hint">
             <kbd>↑</kbd>
-            <kbd>↓</kbd> Navigera
-          </span>
+            <kbd>↓</kbd> {translate('bigSearchModal.navigate')}</span>
           <span className="big-search-hint">
-            <kbd>Tab</kbd> Byt kolumn
-          </span>
+            <kbd>Tab</kbd> {translate('bigSearchModal.switchColumns')}</span>
           <span className="big-search-hint">
-            <kbd>↵</kbd> Öppna
-          </span>
+            <kbd>↵</kbd> {translate('workspace.open')}</span>
           <span className="big-search-hint">
-            <kbd>{newTabModifierHint}</kbd> Ny flik
-          </span>
+            <kbd>{newTabModifierHint}</kbd> {translate('bigSearchModal.newTab')}</span>
           <span className="big-search-hint big-search-hint-right">
-            <kbd>Esc</kbd> Stäng
-          </span>
+            <kbd>Esc</kbd> {translate('workspace.close')}</span>
         </div>
       </div>
     </div>

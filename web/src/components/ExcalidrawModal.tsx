@@ -1,3 +1,4 @@
+import { translate } from '../i18n/translations';
 import { Suspense, lazy, useEffect, useState } from 'react';
 import type { RefObject } from 'react';
 import type { ExcalidrawOpenMode } from '../lib/excalidraw';
@@ -140,7 +141,7 @@ export function ExcalidrawModal({
       }}
     >
       <div className="excalidraw-modal-card paper-card" style={cardStyle}>
-        <Suspense fallback={<div className="empty-state">Laddar skisseditor…</div>}>
+        <Suspense fallback={<div className="empty-state">{translate('workspace.loadingSketchEditor')}</div>}>
           <LazyExcalidrawEditorPanel
             panelRef={panelRef}
             filePath={filePath}

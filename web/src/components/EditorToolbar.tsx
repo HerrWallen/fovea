@@ -1,3 +1,5 @@
+import { translate } from '../i18n/translations';
+import { LanguageSelect } from '../i18n/LanguageSelect';
 import {
   AlignCenterVertical,
   ArrowSquareOut,
@@ -25,7 +27,7 @@ import {
   Sun,
   Trash,
 } from '@phosphor-icons/react';
-import type { RefObject } from 'react';
+import { useId, type RefObject } from 'react';
 import type { FileCategory } from '../lib/file-types';
 import type { FormatCommand } from '../lib/markdown-format';
 import { getBaseName, getParentDir, LineWidthMode, ThemeMode } from '../lib/storage';
@@ -121,6 +123,7 @@ export function EditorToolbar({
   onChangeTheme,
   onLogout,
 }: EditorToolbarProps) {
+  const versionId = useId();
   const parentDir = docPath ? getParentDir(docPath) : '';
   const baseName = docPath ? getBaseName(docPath) : docName;
 
@@ -134,12 +137,12 @@ export function EditorToolbar({
         : 'saved';
 
   const saveTitle = saving
-    ? 'Sparar…'
+    ? translate('comparison.saving')
     : queuedWaiting
-      ? 'Väntar på anslutning — klicka för att försöka igen'
+      ? translate('toolbar.waitingForAConnectionClickTo')
       : isUnsavedVisual
-        ? 'Osparade ändringar — klicka för att spara nu (⌘S)'
-        : 'Allt är sparat';
+        ? translate('toolbar.unsavedChangesClickToSaveNow')
+        : translate('toolbar.allChangesSaved');
 
   const preventBlur = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -151,7 +154,7 @@ export function EditorToolbar({
       <div className="toolbar-left">
         {viewport === 'mobile' ? (
           <button type="button" className="btn" onClick={onMobileBack}>
-            ← Filer
+            {translate('toolbar.files')}
           </button>
         ) : (
           <button
@@ -160,8 +163,8 @@ export function EditorToolbar({
               (viewport === 'desktop' ? sidebarOpen : tabletDrawerOpen) ? 'active' : ''
             }`}
             onClick={onToggleSidebar}
-            title="Visa/dölj filpanel (⌘B)"
-            aria-label="Visa eller dölj filpanel"
+            title={translate('toolbar.toggleFileSidebarB')}
+            aria-label={translate('toolbar.toggleFileSidebar')}
             aria-pressed={viewport === 'desktop' ? sidebarOpen : tabletDrawerOpen}
           >
             <SidebarSimple
@@ -173,11 +176,9 @@ export function EditorToolbar({
           </button>
         )}
 
-        <div className="file-breadcrumb" title={hasDoc ? docPath || docName : 'simp-md'}>
-          {!hasDoc ? (
-            <span className="file-breadcrumb-name">simp-md</span>
-          ) : isDraft ? (
-            <span className="file-breadcrumb-name">Ny anteckning</span>
+        <div className="file-breadcrumb" title={hasDoc ? docPath || docName : undefined}>
+          {!hasDoc ? null : isDraft ? (
+            <span className="file-breadcrumb-name">{translate('workspace.newNote')}</span>
           ) : (
             <>
               {parentDir && viewport !== 'mobile' && (
@@ -193,12 +194,12 @@ export function EditorToolbar({
 
       {/* Mitten: Visuella grundformat (dator & liggande surfplatta; enbart för redigerbar Markdown) */}
       {hasDoc && viewport === 'desktop' && fileCategory === 'markdown' && !isReadOnly && (
-        <div className="toolbar-center" role="toolbar" aria-label="Textformatering">
+        <div className="toolbar-center" role="toolbar" aria-label={translate('toolbar.textFormatting')}>
           <button
             type="button"
             className="sm-icon-btn fmt-text-btn fmt-bold"
-            title="Fetstil (**text**)"
-            aria-label="Fetstil"
+            title={translate('toolbar.boldSyntax')}
+            aria-label={translate('toolbar.bold')}
             onMouseDown={preventBlur}
             onClick={() => onFormat('bold')}
           >
@@ -207,18 +208,18 @@ export function EditorToolbar({
           <button
             type="button"
             className="sm-icon-btn fmt-text-btn fmt-italic"
-            title="Kursiv (*text*)"
-            aria-label="Kursiv"
+            title={translate('toolbar.italicSyntax')}
+            aria-label={translate('toolbar.italic')}
             onMouseDown={preventBlur}
             onClick={() => onFormat('italic')}
           >
-            I
+            {translate('toolbar.italicSymbol')}
           </button>
           <button
             type="button"
             className="sm-icon-btn fmt-text-btn fmt-underline"
-            title="Understruken (<u>text</u>)"
-            aria-label="Understruken"
+            title={translate('toolbar.underlineSyntax')}
+            aria-label={translate('toolbar.underline')}
             onMouseDown={preventBlur}
             onClick={() => onFormat('underline')}
           >
@@ -227,8 +228,8 @@ export function EditorToolbar({
           <button
             type="button"
             className="sm-icon-btn fmt-text-btn fmt-strike"
-            title="Genomstruken (~~text~~)"
-            aria-label="Genomstruken"
+            title={translate('toolbar.strikeSyntax')}
+            aria-label={translate('toolbar.strikethrough')}
             onMouseDown={preventBlur}
             onClick={() => onFormat('strikethrough')}
           >
@@ -240,8 +241,8 @@ export function EditorToolbar({
           <button
             type="button"
             className="sm-icon-btn fmt-heading-btn"
-            title="Rubrik 1"
-            aria-label="Rubrik 1"
+            title={translate('toolbar.heading1')}
+            aria-label={translate('toolbar.heading1')}
             onMouseDown={preventBlur}
             onClick={() => onFormat('h1')}
           >
@@ -250,8 +251,8 @@ export function EditorToolbar({
           <button
             type="button"
             className="sm-icon-btn fmt-heading-btn"
-            title="Rubrik 2"
-            aria-label="Rubrik 2"
+            title={translate('toolbar.heading2')}
+            aria-label={translate('toolbar.heading2')}
             onMouseDown={preventBlur}
             onClick={() => onFormat('h2')}
           >
@@ -260,8 +261,8 @@ export function EditorToolbar({
           <button
             type="button"
             className="sm-icon-btn fmt-heading-btn"
-            title="Rubrik 3"
-            aria-label="Rubrik 3"
+            title={translate('toolbar.heading3')}
+            aria-label={translate('toolbar.heading3')}
             onMouseDown={preventBlur}
             onClick={() => onFormat('h3')}
           >
@@ -273,8 +274,8 @@ export function EditorToolbar({
           <button
             type="button"
             className="sm-icon-btn"
-            title="Punktlista"
-            aria-label="Punktlista"
+            title={translate('toolbar.bulletedList')}
+            aria-label={translate('toolbar.bulletedList')}
             onMouseDown={preventBlur}
             onClick={() => onFormat('bullet')}
           >
@@ -283,8 +284,8 @@ export function EditorToolbar({
           <button
             type="button"
             className="sm-icon-btn"
-            title="Numrerad lista"
-            aria-label="Numrerad lista"
+            title={translate('toolbar.numberedList')}
+            aria-label={translate('toolbar.numberedList')}
             onMouseDown={preventBlur}
             onClick={() => onFormat('ordered')}
           >
@@ -293,8 +294,8 @@ export function EditorToolbar({
           <button
             type="button"
             className="sm-icon-btn"
-            title="Bockruta"
-            aria-label="Bockruta"
+            title={translate('toolbar.checkbox')}
+            aria-label={translate('toolbar.checkbox')}
             onMouseDown={preventBlur}
             onClick={() => onFormat('checkbox')}
           >
@@ -303,8 +304,8 @@ export function EditorToolbar({
           <button
             type="button"
             className="sm-icon-btn"
-            title="Citat"
-            aria-label="Citat"
+            title={translate('toolbar.quote')}
+            aria-label={translate('toolbar.quote')}
             onMouseDown={preventBlur}
             onClick={() => onFormat('quote')}
           >
@@ -313,8 +314,8 @@ export function EditorToolbar({
           <button
             type="button"
             className="sm-icon-btn"
-            title="Kod"
-            aria-label="Kod"
+            title={translate('toolbar.code')}
+            aria-label={translate('toolbar.code')}
             onMouseDown={preventBlur}
             onClick={() => onFormat('code')}
           >
@@ -328,8 +329,8 @@ export function EditorToolbar({
                 <button
                   type="button"
                   className="sm-icon-btn"
-                  title="Infoga ny skiss"
-                  aria-label="Infoga ny skiss"
+                  title={translate('toolbar.insertNewSketch')}
+                  aria-label={translate('toolbar.insertNewSketch')}
                   onMouseDown={preventBlur}
                   onClick={onInsertNewSketch}
                 >
@@ -340,8 +341,8 @@ export function EditorToolbar({
                 <button
                   type="button"
                   className="sm-icon-btn"
-                  title="Infoga befintlig skiss"
-                  aria-label="Infoga befintlig skiss"
+                  title={translate('toolbar.insertExistingSketch')}
+                  aria-label={translate('toolbar.insertExistingSketch')}
                   onMouseDown={preventBlur}
                   onClick={onInsertExistingSketch}
                 >
@@ -363,14 +364,14 @@ export function EditorToolbar({
             <div
               className="width-segmented"
               role="group"
-              aria-label="Radbredd"
-              title="Radbredd: Smalt / Normalt / Brett (80 %)"
+              aria-label={translate('toolbar.lineWidth')}
+              title={translate('toolbar.widthOptions')}
             >
               {(
                 [
-                  ['narrow', 'Smalt'],
-                  ['normal', 'Normalt'],
-                  ['wide', 'Brett'],
+                  ['narrow', translate('toolbar.narrow')],
+                  ['normal', translate('toolbar.normal')],
+                  ['wide', translate('toolbar.wide')],
                 ] as const
               ).map(([mode, label]) => (
                 <button
@@ -389,8 +390,8 @@ export function EditorToolbar({
             <button
               type="button"
               className={`sm-icon-btn ${typewriterMode ? 'active' : ''}`}
-              title="Skrivmaskinsrullning"
-              aria-label="Skrivmaskinsrullning"
+              title={translate('toolbar.typewriterScrolling')}
+              aria-label={translate('toolbar.typewriterScrolling')}
               aria-pressed={typewriterMode}
               onMouseDown={preventBlur}
               onClick={onToggleTypewriter}
@@ -401,8 +402,8 @@ export function EditorToolbar({
             <button
               type="button"
               className={`sm-icon-btn ${focusMode ? 'active' : ''}`}
-              title="Fokusläge (Esc för att avsluta)"
-              aria-label="Fokusläge"
+              title={translate('toolbar.focusModeEscToExit')}
+              aria-label={translate('settings.focusMode')}
               aria-pressed={focusMode}
               onMouseDown={preventBlur}
               onClick={onToggleFocus}
@@ -440,10 +441,10 @@ export function EditorToolbar({
             className="sm-icon-btn"
             title={
               isDesktopApp
-                ? 'Fler val (Huvudmapp, Inställningar, Ljust/mörkt)'
-                : 'Fler val (Döp om, Flytta, Ljust/mörkt, Logga ut)'
+                ? translate('toolbar.moreOptionsMainFolderSettingsLight')
+                : translate('toolbar.moreOptionsRenameMoveLightDark')
             }
-            aria-label="Fler val"
+            aria-label={translate('toolbar.moreOptions')}
             aria-expanded={menuOpen}
             onClick={onToggleMenu}
           >
@@ -451,7 +452,7 @@ export function EditorToolbar({
           </button>
 
           {menuOpen && (
-            <div className="dropdown-menu" role="menu">
+            <div className="dropdown-menu" role="menu" aria-describedby={versionId}>
               {hasDoc && !isDraft && !missingOnDisk && (
                 <>
                   <button
@@ -462,7 +463,7 @@ export function EditorToolbar({
                   >
                     <span className="dropdown-item-left">
                       <PencilSimple size={15} weight="regular" />
-                      <span>Döp om…</span>
+                      <span>{translate('desktopSidebar.rename')}</span>
                     </span>
                   </button>
                   <button
@@ -473,7 +474,7 @@ export function EditorToolbar({
                   >
                     <span className="dropdown-item-left">
                       <Folders size={15} weight="regular" />
-                      <span>Flytta till mapp…</span>
+                      <span>{translate('desktopSidebar.moveToFolder')}</span>
                     </span>
                   </button>
                   {isDesktopApp && onOpenInDefaultApp && (
@@ -485,7 +486,7 @@ export function EditorToolbar({
                     >
                       <span className="dropdown-item-left">
                         <ArrowSquareOut size={15} weight="regular" />
-                        <span>Öppna i standardapp</span>
+                        <span>{translate('workspace.openInDefaultApp')}</span>
                       </span>
                     </button>
                   )}
@@ -498,7 +499,7 @@ export function EditorToolbar({
                     >
                       <span className="dropdown-item-left">
                         <MagnifyingGlass size={15} weight="regular" />
-                        <span>Visa i Finder</span>
+                        <span>{translate('desktopSidebar.revealInFinder')}</span>
                       </span>
                     </button>
                   )}
@@ -511,7 +512,7 @@ export function EditorToolbar({
                     >
                       <span className="dropdown-item-left">
                         <Trash size={15} weight="regular" />
-                        <span>Flytta till papperskorg</span>
+                        <span>{translate('desktopSidebar.moveToTrash')}</span>
                       </span>
                     </button>
                   )}
@@ -529,7 +530,7 @@ export function EditorToolbar({
                   >
                     <span className="dropdown-item-left">
                       <FolderOpen size={15} weight="regular" />
-                      <span>{hasMainFolder ? 'Byt huvudmapp…' : 'Välj huvudmapp…'}</span>
+                      <span>{hasMainFolder ? translate('toolbar.changeMainFolder') : translate('workspace.chooseMainFolder')}</span>
                     </span>
                   </button>
                   {onOpenDesktopSettings && (
@@ -541,7 +542,7 @@ export function EditorToolbar({
                     >
                       <span className="dropdown-item-left">
                         <GearSix size={15} weight="regular" />
-                        <span>Inställningar…</span>
+                        <span>{translate('toolbar.settings')}</span>
                       </span>
                     </button>
                   )}
@@ -560,19 +561,19 @@ export function EditorToolbar({
                   >
                     <span className="dropdown-item-left">
                       <Trash size={15} weight="regular" />
-                      <span>Öppna papperskorg</span>
+                      <span>{translate('toolbar.openTrash')}</span>
                     </span>
                   </button>
                   <div className="dropdown-separator" />
                 </>
               )}
 
-              <div className="dropdown-section-label">Ljust/mörkt</div>
+              <div className="dropdown-section-label">{translate('settings.lightDark')}</div>
               {(
                 [
-                  ['system', 'System', Monitor],
-                  ['light', 'Ljust', Sun],
-                  ['dark', 'Mörkt', Moon],
+                  ['system', translate('settings.system'), Monitor],
+                  ['light', translate('settings.light'), Sun],
+                  ['dark', translate('settings.dark'), Moon],
                 ] as const
               ).map(([mode, label, Icon]) => (
                 <button
@@ -596,6 +597,9 @@ export function EditorToolbar({
               {!isDesktopApp && (
                 <>
                   <div className="dropdown-separator" />
+                  <div className="dropdown-section-label">
+                    <LanguageSelect />
+                  </div>
                   <button
                     type="button"
                     role="menuitem"
@@ -604,11 +608,14 @@ export function EditorToolbar({
                   >
                     <span className="dropdown-item-left">
                       <SignOut size={15} weight="regular" />
-                      <span>Logga ut</span>
+                      <span>{translate('toolbar.signOut')}</span>
                     </span>
                   </button>
                 </>
               )}
+
+              <div className="dropdown-separator" role="separator" />
+              <div id={versionId} className="dropdown-version">{translate('toolbar.version')} {__APP_VERSION__}</div>
             </div>
           )}
         </div>

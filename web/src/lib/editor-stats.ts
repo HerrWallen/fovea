@@ -38,7 +38,7 @@ export function computeDocumentStats(
   };
 }
 
-export function formatSwedishTimestamp(iso?: string): string | null {
+export function formatTimestamp(iso: string | undefined, locale: string): string | null {
   if (!iso) return null;
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return null;
@@ -46,7 +46,7 @@ export function formatSwedishTimestamp(iso?: string): string | null {
   const now = new Date();
   const sameYear = date.getFullYear() === now.getFullYear();
 
-  return new Intl.DateTimeFormat('sv-SE', {
+  return new Intl.DateTimeFormat(locale, {
     year: sameYear ? undefined : 'numeric',
     month: 'short',
     day: 'numeric',

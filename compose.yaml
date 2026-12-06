@@ -1,7 +1,7 @@
-# simp-md – Docker Compose-mall (fungerar både lokalt och i TrueNAS Scale Custom App)
+# Fovea – Docker Compose-mall (fungerar både lokalt och i TrueNAS Scale Custom App)
 #
 # Generera lösenordshash (i containern):
-#   docker compose run --rm simp-md node server/dist/hash-password.js
+#   docker compose run --rm fovea node server/dist/hash-password.js
 # Obs: I compose.yaml måste varje "$" i bcrypt-hashen skrivas som "$$" (Docker Compose-escapning).
 #
 # Generera SESSION_SECRET:
@@ -14,17 +14,17 @@
 #   4. Fyll i AUTH_USERNAME, AUTH_PASSWORD_HASH och SESSION_SECRET samt TRUST_PROXY: "true" bakom Nginx Proxy Manager.
 
 services:
-  simp-md:
+  fovea:
     # För lokal körning/bygge:
     build: .
     # För färdig image (t.ex. i TrueNAS Scale): kommentera ut `build: .` och avkommentera nedan:
-    # image: ghcr.io/<ditt-github-namn>/simp-md:latest
+    # image: ghcr.io/<ditt-github-namn>/fovea:latest
 
-    container_name: simp-md
+    container_name: fovea
     restart: unless-stopped
 
     # Kör aldrig som root — matcha ägaren av din Markdown-mapp (t.ex. "568:568" på TrueNAS)
-    user: "${SIMP_MD_USER:-1000:1000}"
+    user: "${FOVEA_USER:-${SIMP_MD_USER:-1000:1000}}"
 
     ports:
       - "${PORT:-3000}:3000"

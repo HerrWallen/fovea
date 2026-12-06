@@ -245,8 +245,19 @@ pub enum AiStreamEvent {
         finish_reason: Option<String>,
     },
     Error {
+        #[serde(rename = "errorCode")]
+        error_code: &'static str,
         message: String,
     },
+}
+
+impl AiStreamEvent {
+    pub(crate) fn error(message: impl Into<String>) -> Self {
+        Self::Error {
+            error_code: "ai_stream_error",
+            message: message.into(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -351,7 +362,7 @@ fn backup_corrupt_ai_settings(config_dir: &Path, path: &Path) -> Result<(), ApiE
         .map_err(|_| ApiError::internal("Kunde inte säkerhetskopiera trasiga AI-inställningar."))
 }
 
-fn write_private_ai_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_private_ai_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -367,7 +378,8 @@ fn write_private_ai_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
             use std::os::unix::fs::PermissionsExt;
             file.set_permissions(fs::Permissions::from_mode(0o600))?;
         }
-        file.write_all(bytes)
+        file.write_all(bytes)?;
+        file.sync_all()
     };
     if let Err(error) = write() {
         let _ = fs::remove_file(path);
@@ -417,7 +429,7 @@ pub fn save_stored_ai_settings(
         .map_err(|e| ApiError::internal(format!("Kunde inte serialisera AI-inställningar: {e}")))?;
 
     let tmp_name = format!(
-        ".ai-settings-tmp-{}-{:012x}",
+        ".fovea-ai-settings-tmp-{}-{:012x}",
         std::process::id(),
         rand::random::<u64>() & 0xffff_ffff_ffff
     );
@@ -711,39 +723,39 @@ pub(crate) fn build_messages(input: &StartAiChatInput) -> serde_json::Value {
 
     if input.mode == "ask" {
         let scope_desc = if input.scope == "selection" {
-            "Användaren ställer en fråga om en markerad textdel."
+            "The user is asking about selected text."
         } else {
-            "Användaren ställer en fråga om hela dokumentet."
+            "The user is asking about the whole document."
         };
         serde_json::json!([
             {
                 "role": "system",
-                "content": format!("Du är en hjälpsam, koncis skrivassistent i en Markdown-editor. {scope_desc} Svara på användarens språk (oftast svenska) och grunda svaret på den givna texten.")
+                "content": format!("You are a helpful, concise writing assistant in a Markdown editor. {scope_desc} Answer in the user's language and base your answer on the provided text.")
             },
             {
                 "role": "user",
                 "content": format!(
-                    "Instruktion/fråga:\n{user_prompt}\n\nText ({}):\n<<<TEXT>>>\n{target_text}\n<<<END_TEXT>>>",
-                    if input.scope == "selection" { "markering" } else { "hela dokumentet" }
+                    "Instruction or question:\n{user_prompt}\n\nText ({}):\n<<<TEXT>>>\n{target_text}\n<<<END_TEXT>>>",
+                    if input.scope == "selection" { "selection" } else { "whole document" }
                 )
             }
         ])
     } else {
         let scope_hint = if input.scope == "selection" {
-            "Returnera ENBART den uppdaterade text som ska ersätta den markerade texten."
+            "Return only the updated text that replaces the selection."
         } else {
-            "Returnera ENBART hela det uppdaterade dokumentet."
+            "Return only the full updated document."
         };
         serde_json::json!([
             {
                 "role": "system",
-                "content": format!("Du är en exakt Markdown-redigeringsassistent. {scope_hint} Lägg inte till några förklaringar före eller efter, och omslut inte svaret med extra ```markdown-kodblock. Bevara befintlig Markdown- och Obsidian-syntax (rubriker, listor, tabeller, länkar, frontmatter) som inte berörs av instruktionen.")
+                "content": format!("You are a precise Markdown editing assistant. {scope_hint} Answer in the user's language. Do not add explanations or wrap the answer in an extra Markdown code fence. Preserve existing Markdown and Obsidian syntax (headings, lists, tables, links, frontmatter) that the instruction does not change.")
             },
             {
                 "role": "user",
                 "content": format!(
-                    "Redigeringsinstruktion:\n{user_prompt}\n\nText att ändra ({}):\n<<<TEXT>>>\n{target_text}\n<<<END_TEXT>>>",
-                    if input.scope == "selection" { "markering" } else { "hela dokumentet" }
+                    "Editing instruction:\n{user_prompt}\n\nText to edit ({}):\n<<<TEXT>>>\n{target_text}\n<<<END_TEXT>>>",
+                    if input.scope == "selection" { "selection" } else { "whole document" }
                 )
             }
         ])
@@ -769,38 +781,58 @@ pub fn spawn_ai_chat(
     ai_state: Arc<AiRuntimeState>,
     input: StartAiChatInput,
     on_event: Channel<AiStreamEvent>,
-) -> Result<(), String> {
+) -> Result<(), ApiError> {
     if input.mode != "ask" && input.mode != "edit" {
-        return Err("Ogiltigt AI-läge.".to_string());
+        return Err(ApiError::new(
+            400,
+            "invalid_ai_request",
+            "Ogiltigt AI-läge.",
+        ));
     }
     if input.scope != "selection" && input.scope != "document" {
-        return Err("Ogiltigt omfång.".to_string());
+        return Err(ApiError::new(400, "invalid_ai_request", "Ogiltigt omfång."));
     }
     let prompt_trimmed = input.prompt.trim();
     let prompt_chars = prompt_trimmed.chars().count();
     if prompt_chars == 0 || prompt_chars > 8000 {
-        return Err("Instruktionen måste vara mellan 1 och 8 000 tecken.".to_string());
+        return Err(ApiError::new(
+            400,
+            "invalid_ai_request",
+            "Instruktionen måste vara mellan 1 och 8 000 tecken.",
+        ));
     }
     let model_trimmed = input.model.trim();
     if model_trimmed.is_empty()
         || model_trimmed.chars().count() > 160
         || model_trimmed.contains('\n')
     {
-        return Err("Ogiltigt modellnamn.".to_string());
+        return Err(ApiError::new(
+            400,
+            "invalid_ai_request",
+            "Ogiltigt modellnamn.",
+        ));
     }
     let target_len = if input.scope == "selection" {
         let sel = input.selection_text.as_deref().unwrap_or("");
         if sel.is_empty() {
-            return Err("Markerad text saknas för valt omfång.".to_string());
+            return Err(ApiError::new(
+                400,
+                "invalid_ai_request",
+                "Markerad text saknas för valt omfång.",
+            ));
         }
         sel.chars().count()
     } else {
         input.document_text.chars().count()
     };
     if target_len > MAX_AI_DOCUMENT_CHARS {
-        return Err(format!(
-            "Texten är för stor för AI-promptraden (max {} tecken).",
-            MAX_AI_DOCUMENT_CHARS
+        return Err(ApiError::new(
+            400,
+            "invalid_ai_request",
+            format!(
+                "Texten är för stor för AI-promptraden (max {} tecken).",
+                MAX_AI_DOCUMENT_CHARS
+            ),
         ));
     }
 
@@ -808,19 +840,31 @@ pub fn spawn_ai_chat(
         let settings = ai_state
             .settings
             .read()
-            .map_err(|_| "Kunde inte läsa AI-inställningar.")?;
+            .map_err(|_| ApiError::internal("Kunde inte läsa AI-inställningar."))?;
         if let Some(cfg) = settings.get(input.provider_id) {
             if !is_provider_configured(input.provider_id, cfg) {
-                return Err("Vald AI-leverantör är inte konfigurerad.".to_string());
+                return Err(ApiError::new(
+                    400,
+                    "provider_not_configured",
+                    "Vald AI-leverantör är inte konfigurerad.",
+                ));
             }
             let base_url = effective_base_url(input.provider_id, cfg);
             if base_url.is_empty() {
-                return Err("Bas-URL saknas för vald AI-leverantör.".to_string());
+                return Err(ApiError::new(
+                    400,
+                    "provider_not_configured",
+                    "Bas-URL saknas för vald AI-leverantör.",
+                ));
             }
             Some((base_url, cfg.api_key.clone()))
         } else {
             if !settings.chatgpt.connected() {
-                return Err(CHATGPT_SIGN_IN.to_string());
+                return Err(ApiError::new(
+                    400,
+                    "provider_not_configured",
+                    CHATGPT_SIGN_IN,
+                ));
             }
             None
         }
@@ -838,7 +882,7 @@ pub fn spawn_ai_chat(
     let mut active_chats = ai_state
         .active_chats
         .lock()
-        .map_err(|_| "Kunde inte starta AI-anropet.")?;
+        .map_err(|_| ApiError::internal("Kunde inte starta AI-anropet."))?;
     let instance = Arc::new(());
     let finished_instance = instance.clone();
     let handle = tauri::async_runtime::spawn(async move {
@@ -890,22 +934,19 @@ async fn stream_chat_completions(
 
     match tokio::time::timeout(Duration::from_secs(60), req.send()).await {
         Err(_) => {
-            let _ = on_event.send(AiStreamEvent::Error {
-                message: "AI-leverantören svarade inte i tid (tidsgräns överskreds).".to_string(),
-            });
+            let _ = on_event.send(AiStreamEvent::error(
+                "AI-leverantören svarade inte i tid (tidsgräns överskreds).".to_string(),
+            ));
         }
         Ok(Err(_)) => {
-            let _ = on_event.send(AiStreamEvent::Error {
-                message: "Kunde inte nå AI-leverantören. Kontrollera bas-URL och nätverk."
-                    .to_string(),
-            });
+            let _ = on_event.send(AiStreamEvent::error(
+                "Kunde inte nå AI-leverantören. Kontrollera bas-URL och nätverk.".to_string(),
+            ));
         }
         Ok(Ok(resp)) => {
             let status = resp.status();
             if !status.is_success() {
-                let _ = on_event.send(AiStreamEvent::Error {
-                    message: map_upstream_http_error(status),
-                });
+                let _ = on_event.send(AiStreamEvent::error(map_upstream_http_error(status)));
             } else {
                 let mut stream = resp.bytes_stream();
                 let mut utf8_buf: Vec<u8> = Vec::new();
@@ -917,11 +958,10 @@ async fn stream_chat_completions(
                     match tokio::time::timeout(Duration::from_secs(60), stream.next()).await {
                         Ok(next) => next,
                         Err(_) => {
-                            let _ = on_event.send(AiStreamEvent::Error {
-                                message:
-                                    "AI-leverantören slutade svara i tid (tidsgräns överskreds)."
-                                        .to_string(),
-                            });
+                            let _ = on_event.send(AiStreamEvent::error(
+                                "AI-leverantören slutade svara i tid (tidsgräns överskreds)."
+                                    .to_string(),
+                            ));
                             done_sent = true;
                             None
                         }
@@ -929,10 +969,9 @@ async fn stream_chat_completions(
                 {
                     match chunk_res {
                         Err(_) => {
-                            let _ = on_event.send(AiStreamEvent::Error {
-                                message: "Strömningen från AI-leverantören bröts oväntat."
-                                    .to_string(),
-                            });
+                            let _ = on_event.send(AiStreamEvent::error(
+                                "Strömningen från AI-leverantören bröts oväntat.".to_string(),
+                            ));
                             done_sent = true;
                             break;
                         }
@@ -980,9 +1019,7 @@ async fn stream_chat_completions(
                                 }
                                 if let Ok(v) = serde_json::from_str::<serde_json::Value>(data_str) {
                                     if v.get("error").is_some() {
-                                        let _ = on_event.send(AiStreamEvent::Error {
-                                                message: "AI-leverantören returnerade ett fel under genereringen.".to_string(),
-                                            });
+                                        let _ = on_event.send(AiStreamEvent::error("AI-leverantören returnerade ett fel under genereringen.".to_string()));
                                         done_sent = true;
                                         break;
                                     }
@@ -1018,11 +1055,10 @@ async fn stream_chat_completions(
                 }
 
                 if !done_sent {
-                    let _ = on_event.send(AiStreamEvent::Error {
-                        message:
-                            "Strömningen från AI-leverantören avbröts innan svaret blev klart."
-                                .to_string(),
-                    });
+                    let _ = on_event.send(AiStreamEvent::error(
+                        "Strömningen från AI-leverantören avbröts innan svaret blev klart."
+                            .to_string(),
+                    ));
                 }
             }
         }

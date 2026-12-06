@@ -1,3 +1,4 @@
+import { translate } from '../i18n/translations';
 import { Warning, X } from '@phosphor-icons/react';
 
 interface ExcalidrawConflictModalProps {
@@ -26,13 +27,13 @@ export function ExcalidrawConflictModal({
       className="modal-backdrop excalidraw-conflict-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label={`Filkonflikt för ${fileName}`}
+      aria-label={translate('excalidrawConflictModal.fileConflictFor', { value1: fileName })}
     >
       <div className="modal-card">
         <div className="modal-header">
           <h2 className="modal-title">
             <Warning size={16} weight="duotone" />
-            <span>Skissen har ändrats på disk</span>
+            <span>{translate('excalidrawConflictModal.theSketchChangedOnDisk')}</span>
           </h2>
           {onClose && (
             <button
@@ -40,7 +41,7 @@ export function ExcalidrawConflictModal({
               className="icon-btn"
               disabled={busy}
               onClick={onClose}
-              aria-label="Stäng"
+              aria-label={translate('workspace.close')}
             >
               <X size={15} weight="regular" />
             </button>
@@ -49,9 +50,7 @@ export function ExcalidrawConflictModal({
 
         <div className="modal-body">
           <p className="modal-lead">
-            <strong>{fileName}</strong> ändrades av en annan process sedan du öppnade den.
-            Autospar har pausats för att förhindra dataförlust.
-          </p>
+            <strong>{fileName}</strong> {translate('excalidrawConflictModal.changedOutsideFoveaAfterYouOpened')}</p>
 
           {error && (
             <div className="login-error" role="alert">
@@ -66,16 +65,16 @@ export function ExcalidrawConflictModal({
               disabled={busy}
               onClick={onReloadFromDisk}
             >
-              Ladda om från disk
+              {translate('workspace.reloadFromDisk')}
             </button>
             <button
               type="button"
               className="btn"
               disabled={busy}
               onClick={onSaveAsCopy}
-              title={`Sparar en ny fil (${copyNamePreview})`}
+              title={translate('excalidrawConflictModal.savingANewFile', { value1: copyNamePreview })}
             >
-              Spara som kopia
+              {translate('excalidrawConflictModal.saveACopy')}
             </button>
             <button
               type="button"
@@ -83,7 +82,7 @@ export function ExcalidrawConflictModal({
               disabled={busy}
               onClick={onOverwriteWithMine}
             >
-              {busy ? 'Sparar…' : 'Skriv över med min version'}
+              {busy ? translate('comparison.saving') : translate('excalidrawConflictModal.overwriteWithMyVersion')}
             </button>
           </div>
         </div>

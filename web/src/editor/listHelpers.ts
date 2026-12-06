@@ -1,3 +1,5 @@
+import { LocalizedWidget, setEditorLanguage } from './uiLanguage';
+import { translate } from '../i18n/translations';
 import { isolateHistory } from '@codemirror/commands';
 import {
   EditorState,
@@ -66,12 +68,13 @@ const foldedLinesField = StateField.define<Set<number>>({
   },
 });
 
-class FoldedBadgeWidget extends WidgetType {
+class FoldedBadgeWidget extends LocalizedWidget {
   constructor(private readonly lineNumber: number) {
     super();
   }
 
   eq(other: FoldedBadgeWidget): boolean {
+    if (this.language !== other.language) return false;
     return this.lineNumber === other.lineNumber;
   }
 
@@ -80,7 +83,7 @@ class FoldedBadgeWidget extends WidgetType {
     btn.type = 'button';
     btn.className = 'cm-list-folded-badge';
     btn.textContent = '▸ …';
-    btn.title = 'Klicka för att veckla ut underpunkter';
+    btn.title = translate('listHelpers.clickToExpandSubitems');
     btn.addEventListener('mousedown', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -168,7 +171,7 @@ const dragOverlayField = StateField.define<DecorationSet>({
 
 // --- Hover controls widget (drag handle ⋮⋮ + optional fold arrow) ---
 
-class ListGutterControlsWidget extends WidgetType {
+class ListGutterControlsWidget extends LocalizedWidget {
   constructor(
     private readonly lineNumber: number,
     private readonly hasChildren: boolean,
@@ -178,6 +181,7 @@ class ListGutterControlsWidget extends WidgetType {
   }
 
   eq(other: ListGutterControlsWidget): boolean {
+    if (this.language !== other.language) return false;
     return (
       this.lineNumber === other.lineNumber &&
       this.hasChildren === other.hasChildren &&
@@ -194,7 +198,7 @@ class ListGutterControlsWidget extends WidgetType {
     const handle = document.createElement('span');
     handle.className = 'cm-list-drag-handle';
     handle.textContent = '⋮⋮';
-    handle.title = 'Dra för att flytta punkt (inkl. underpunkter)';
+    handle.title = translate('listHelpers.dragToMoveThisItemAnd');
 
     handle.addEventListener('mousedown', (downEvent) => {
       if (downEvent.button !== 0) return;
@@ -277,7 +281,7 @@ class ListGutterControlsWidget extends WidgetType {
       foldBtn.type = 'button';
       foldBtn.className = 'cm-list-fold-btn';
       foldBtn.textContent = this.isFolded ? '▸' : '▾';
-      foldBtn.title = this.isFolded ? 'Veckla ut underpunkter' : 'Vik ihop underpunkter';
+      foldBtn.title = this.isFolded ? translate('listHelpers.expandSubitems') : translate('listHelpers.collapseSubitems');
       foldBtn.setAttribute('aria-label', foldBtn.title);
       foldBtn.addEventListener('mousedown', (e) => {
         e.preventDefault();
@@ -402,7 +406,10 @@ export function createListHelpersExtension(enabled: boolean): Extension {
       update(update: ViewUpdate) {
         const foldChanged =
           update.startState.field(foldedLinesField) !== update.state.field(foldedLinesField);
-        if (update.docChanged || update.viewportChanged || foldChanged) {
+        const languageChanged = update.transactions.some((tr) =>
+          tr.effects.some((effect) => effect.is(setEditorLanguage)),
+        );
+        if (update.docChanged || update.viewportChanged || foldChanged || languageChanged) {
           this.decorations = buildListControlDecorations(update.view);
         }
       }

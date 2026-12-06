@@ -6,7 +6,7 @@ export type AiPromptMode = 'ask' | 'edit';
 export type AiPromptScope = 'selection' | 'document';
 
 export const MAX_AI_DOCUMENT_CHARS = 120_000;
-const PREFERRED_AI_MODEL_KEY = 'simp-md:ai-model';
+const PREFERRED_AI_MODEL_KEY = 'fovea:ai-model';
 
 export interface AiProviderPreset {
   id: AiProviderId;

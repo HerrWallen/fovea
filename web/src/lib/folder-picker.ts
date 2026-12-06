@@ -1,6 +1,6 @@
 import { getBaseName, getParentDir, matchesSearch } from './storage';
 
-export type CreateItemMode = 'file' | 'folder' | 'kanban';
+export type CreateItemMode = 'file' | 'folder' | 'kanban' | 'sketch';
 
 export interface FolderBreadcrumb {
   path: string;
@@ -31,7 +31,7 @@ export function normalizeDirPath(raw: string | null | undefined): string {
 
 /**
  * Computes the default target folder for the Create modal based on entry point,
- * active Mappzoom, configured Inkorg, and mode (Ny fil vs Ny mapp).
+ * active Mappzoom and configured Inkorg. Files and sketches use the Inkorg default.
  */
 export function resolveCreateDefaultDir(params: {
   mode: CreateItemMode;
@@ -75,8 +75,8 @@ export function resolveCreateDefaultDir(params: {
 }
 
 /**
- * Resolves the target directory when switching between "Ny fil" and "Ny mapp"
- * inside CreateItemModal. Preserves the current folder after manual navigation
+ * Resolves the target directory when switching modes inside CreateItemModal.
+ * Preserves the current folder after manual navigation
  * or when opened with an explicit contextual folder; otherwise switches between
  * the automatic defaults.
  */

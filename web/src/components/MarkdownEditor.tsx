@@ -1,9 +1,13 @@
+import { useI18n } from '../i18n';
+import { setEditorLanguage } from '../editor/uiLanguage';
+import { translate, translateError } from '../i18n/translations';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Compartment, EditorState } from '@codemirror/state';
 import { EditorView, keymap, placeholder } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, isolateHistory, undo } from '@codemirror/commands';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { ApiError, uploadAsset, UploadedAssetResponse } from '../api';
+import { aiSelectionIndicator, setAiPromptOpenEffect } from '../editor/aiSelectionIndicator';
 import { computeListIndentTransaction, createAutoPairsExtension } from '../editor/autoPairs';
 import {
   computeReplaceContentTransaction,
@@ -35,6 +39,7 @@ import {
   createFocusParagraphExtension,
   createTypewriterExtension,
 } from '../editor/writingModes';
+import type { AiSelection } from '../lib/ai-prompt';
 import { computeDocumentStats, DocumentStats } from '../lib/editor-stats';
 import {
   computeRelativeAssetPath,
@@ -48,7 +53,7 @@ import {
   canTriggerAtQuickCommand,
   extractAtFilter,
   filterQuickCommands,
-  QUICK_COMMANDS,
+  commandForShortcut,
   QuickCommandId,
   QuickCommandMode,
   remapQuickSessionRange,
@@ -94,6 +99,7 @@ export interface MarkdownEditorHandle {
   getSelectedSingleLineText: () => string | null;
   getDocMutationCount: () => number;
   getAiContext: () => AiEditorContext | null;
+  getAiSelection: () => AiSelection | null;
   applyAiInsert: (text: string) => boolean;
   applyAiReplace: (params: {
     from: number;
@@ -161,6 +167,8 @@ interface MarkdownEditorProps {
   onFocusChange?: (focused: boolean) => void;
   onQuickOverlayOpenChange?: (open: boolean) => void;
   onDocMutation?: () => void;
+  aiPromptOpen?: boolean;
+  onAiSelectionChange?: (selection: AiSelection) => void;
   onRequestNewSketchInsert?: (ctx: SketchInsertContext) => void;
   onRequestExistingSketchInsert?: (ctx: SketchInsertContext) => void;
   excalidrawVersions?: Record<string, string>;
@@ -194,6 +202,11 @@ interface LinkPickerSession {
   to: number;
   expectedSlice: string;
   selectedText: string;
+}
+
+function readAiSelection(view: EditorView): AiSelection {
+  const { from, to, empty } = view.state.selection.main;
+  return { from, to, hasSelection: !empty };
 }
 
 const editorTheme = EditorView.theme({
@@ -266,16 +279,29 @@ export function MarkdownEditor({
   onFocusChange,
   onQuickOverlayOpenChange,
   onDocMutation,
+  aiPromptOpen = false,
+  onAiSelectionChange,
   onRequestNewSketchInsert,
   onRequestExistingSketchInsert,
   excalidrawVersions,
   files = [],
   zoomedDir = null,
-  rootLabel = 'Huvudmapp',
+  rootLabel = translate('workspace.mainFolder'),
   editorHandleRef,
 }: MarkdownEditorProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
+  const { language, t } = useI18n();
+  const languageCompartmentRef = useRef(new Compartment());
+  const editorLanguageExtensions = [
+    placeholder(mode === 'markdown' ? t('markdownEditor.startWriting') : ''),
+    EditorView.contentAttributes.of({
+      lang: '',
+      'aria-label': t(mode === 'markdown'
+        ? 'markdownEditor.markdownEditor'
+        : readOnly ? 'markdownEditor.textViewerReadingMode' : 'markdownEditor.textEditor'),
+    }),
+  ];
   const focusCompartmentRef = useRef<Compartment>(new Compartment());
   const typewriterCompartmentRef = useRef<Compartment>(new Compartment());
   const desktopHelpersCompartmentRef = useRef<Compartment>(new Compartment());
@@ -333,6 +359,8 @@ export function MarkdownEditor({
   const onFocusChangeRef = useRef(onFocusChange);
   const onQuickOverlayOpenChangeRef = useRef(onQuickOverlayOpenChange);
   const onDocMutationRef = useRef(onDocMutation);
+  const aiPromptOpenRef = useRef(aiPromptOpen);
+  const onAiSelectionChangeRef = useRef(onAiSelectionChange);
   const onRequestNewSketchInsertRef = useRef(onRequestNewSketchInsert);
   const onRequestExistingSketchInsertRef = useRef(onRequestExistingSketchInsert);
   const onJumpHandledRef = useRef(onJumpHandled);
@@ -361,6 +389,8 @@ export function MarkdownEditor({
   onFocusChangeRef.current = onFocusChange;
   onQuickOverlayOpenChangeRef.current = onQuickOverlayOpenChange;
   onDocMutationRef.current = onDocMutation;
+  aiPromptOpenRef.current = aiPromptOpen;
+  onAiSelectionChangeRef.current = onAiSelectionChange;
   onRequestNewSketchInsertRef.current = onRequestNewSketchInsert;
   onRequestExistingSketchInsertRef.current = onRequestExistingSketchInsert;
   onJumpHandledRef.current = onJumpHandled;
@@ -696,7 +726,7 @@ export function MarkdownEditor({
         !e.altKey &&
         /^[0-9]$/.test(e.key)
       ) {
-        const match = QUICK_COMMANDS.find((c) => c.shortcutDigit === e.key);
+        const match = commandForShortcut(e.key);
         if (match) {
           suppressedDigitRef.current = { char: e.key, expiresAt: performance.now() + 150 };
           e.preventDefault();
@@ -791,7 +821,7 @@ export function MarkdownEditor({
 
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       onImageErrorRef.current?.(
-        'Kan inte ladda upp bild utan anslutning – försök igen när anslutningen är tillbaka.',
+        translate('markdownEditor.reconnectToUploadTheImage'),
       );
       return;
     }
@@ -843,14 +873,14 @@ export function MarkdownEditor({
         ) {
           removePendingPlaceholders(view, tokens.slice(i));
           onImageErrorRef.current?.(
-            'Kan inte ladda upp bild utan anslutning – försök igen när anslutningen är tillbaka.',
+            translate('markdownEditor.reconnectToUploadTheImage'),
           );
           return;
         }
 
         removePendingPlaceholders(view, [token]);
         onImageErrorRef.current?.(
-          err instanceof Error && err.message ? err.message : 'Kunde inte ladda upp bilden.',
+          translateError(err, translate('markdownEditor.couldNotUploadTheImage')),
         );
       }
     }
@@ -893,7 +923,7 @@ export function MarkdownEditor({
         keymap.of([...defaultKeymap, ...historyKeymap]),
         ...(readOnly ? [EditorState.readOnly.of(true), EditorView.editable.of(false)] : []),
         ...(isMarkdown ? [markdown({ base: markdownLanguage })] : []),
-        placeholder(isMarkdown ? 'Börja skriv…' : ''),
+        languageCompartmentRef.current.of(editorLanguageExtensions),
         EditorView.lineWrapping,
         EditorView.contentAttributes.of(
           isMarkdown
@@ -901,18 +931,15 @@ export function MarkdownEditor({
                 spellcheck: 'true',
                 autocorrect: 'on',
                 autocapitalize: 'sentences',
-                lang: 'sv',
-                'aria-label': 'Markdown-editor',
               }
             : {
                 spellcheck: !readOnly && !isCodeFont ? 'true' : 'false',
                 autocorrect: 'off',
                 autocapitalize: 'off',
-                lang: 'sv',
-                'aria-label': readOnly ? 'Textvisare (läsläge)' : 'Texteditor',
               },
         ),
         editorTheme,
+        aiSelectionIndicator,
         ...(isMarkdown
           ? [
               createLivePreviewExtension({
@@ -1011,6 +1038,9 @@ export function MarkdownEditor({
           }
           if (update.selectionSet && !isExternalSync) {
             userPlacedCursorRef.current = true;
+          }
+          if (aiPromptOpenRef.current && update.selectionSet && !isExternalSync && !update.docChanged) {
+            onAiSelectionChangeRef.current?.(readAiSelection(update.view));
           }
           if (update.docChanged && !isExternalSync) {
             const docStr = update.state.doc.toString();
@@ -1235,6 +1265,10 @@ export function MarkdownEditor({
           return text;
         },
         getDocMutationCount: () => docMutationCountRef.current,
+        getAiSelection: () => {
+          const v = viewRef.current;
+          return v ? readAiSelection(v) : null;
+        },
         getAiContext: () => {
           const v = viewRef.current;
           if (!v) return null;
@@ -1451,6 +1485,26 @@ export function MarkdownEditor({
     // NOT when a quick-inbox draft gets its real path, file is renamed/moved, or writing modes toggle!
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [docVersion]);
+
+  useEffect(() => {
+    viewRef.current?.dispatch({
+      effects: [
+        languageCompartmentRef.current.reconfigure(editorLanguageExtensions),
+        setEditorLanguage.of(language),
+      ],
+    });
+    // Language changes update labels without rebuilding editor history or selection.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [language, mode, readOnly]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    view.dispatch({ effects: setAiPromptOpenEffect.of(aiPromptOpen) });
+    if (aiPromptOpen) {
+      onAiSelectionChangeRef.current?.(readAiSelection(view));
+    }
+  }, [aiPromptOpen, docVersion]);
 
   // Dynamically reconfigure focus mode without recreating EditorView or losing undo history
   useEffect(() => {

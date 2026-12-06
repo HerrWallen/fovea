@@ -1,3 +1,4 @@
+import { translate } from '../i18n/translations';
 import { KeyboardEvent, useEffect, useRef } from 'react';
 import { ArrowDown, ArrowUp, CaretDown, CaretRight, X } from '@phosphor-icons/react';
 
@@ -77,18 +78,18 @@ export function DocumentSearchBar({
     query.length === 0
       ? ''
       : totalMatches === 0
-        ? '0 träffar'
+        ? translate('documentSearchBar.0Matches')
         : `${activeIndex + 1} / ${totalMatches}`;
 
   return (
-    <div className="doc-search-bar" role="search" aria-label="Dokumentsök">
+    <div className="doc-search-bar" role="search" aria-label={translate('documentSearchBar.documentSearch')}>
       <div className="doc-search-row">
         {allowReplace && (
           <button
             type="button"
             className="sm-icon-btn doc-search-toggle-btn"
-            title={showReplace ? 'Dölj Ersätt' : 'Visa Ersätt'}
-            aria-label={showReplace ? 'Dölj Ersätt' : 'Visa Ersätt'}
+            title={showReplace ? translate('documentSearchBar.hideReplace') : translate('documentSearchBar.showReplace')}
+            aria-label={showReplace ? translate('documentSearchBar.hideReplace') : translate('documentSearchBar.showReplace')}
             aria-expanded={showReplace}
             onClick={onToggleReplace}
           >
@@ -100,11 +101,11 @@ export function DocumentSearchBar({
           ref={queryInputRef}
           type="text"
           className="doc-search-input"
-          placeholder="Sök i dokumentet…"
+          placeholder={translate('documentSearchBar.searchInDocument')}
           value={query}
           onChange={(e) => onQueryChange(e.target.value)}
           onKeyDown={handleQueryKeyDown}
-          aria-label="Sök i dokumentet"
+          aria-label={translate('documentSearchBar.searchInDocument2')}
         />
 
         {counterText && (
@@ -119,8 +120,8 @@ export function DocumentSearchBar({
         <button
           type="button"
           className="sm-icon-btn doc-search-nav-btn"
-          title="Föregående träff (Skift+Enter)"
-          aria-label="Föregående träff"
+          title={translate('documentSearchBar.previousMatchShiftEnter')}
+          aria-label={translate('documentSearchBar.previousMatch')}
           disabled={totalMatches === 0}
           onClick={() => onStepMatch(-1)}
         >
@@ -129,8 +130,8 @@ export function DocumentSearchBar({
         <button
           type="button"
           className="sm-icon-btn doc-search-nav-btn"
-          title="Nästa träff (Enter)"
-          aria-label="Nästa träff"
+          title={translate('documentSearchBar.nextMatchEnter')}
+          aria-label={translate('documentSearchBar.nextMatch')}
           disabled={totalMatches === 0}
           onClick={() => onStepMatch(1)}
         >
@@ -139,8 +140,8 @@ export function DocumentSearchBar({
         <button
           type="button"
           className="sm-icon-btn doc-search-nav-btn"
-          title="Stäng (Esc)"
-          aria-label="Stäng dokumentsök"
+          title={translate('aiPromptBar.closeEsc')}
+          aria-label={translate('documentSearchBar.closeDocumentSearch')}
           onClick={onClose}
         >
           <X size={14} weight="regular" />
@@ -153,11 +154,11 @@ export function DocumentSearchBar({
           <input
             type="text"
             className="doc-search-input"
-            placeholder="Ersätt med…"
+            placeholder={translate('documentSearchBar.replaceWith')}
             value={replacement}
             onChange={(e) => onReplacementChange(e.target.value)}
             onKeyDown={handleReplaceKeyDown}
-            aria-label="Ersätt med"
+            aria-label={translate('documentSearchBar.replaceWith2')}
           />
           <button
             type="button"
@@ -165,7 +166,7 @@ export function DocumentSearchBar({
             disabled={totalMatches === 0}
             onClick={onReplaceCurrent}
           >
-            Ersätt
+            {translate('aiPromptBar.replace')}
           </button>
           <button
             type="button"
@@ -173,7 +174,7 @@ export function DocumentSearchBar({
             disabled={totalMatches === 0}
             onClick={onReplaceAll}
           >
-            Ersätt alla
+            {translate('documentSearchBar.replaceAll')}
           </button>
         </div>
       )}

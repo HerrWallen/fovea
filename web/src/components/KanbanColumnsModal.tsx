@@ -1,3 +1,4 @@
+import { translate } from '../i18n/translations';
 import { FormEvent, useEffect, useMemo, useState } from 'react';
 import {
   ArrowDown,
@@ -16,14 +17,17 @@ interface EditableColumnRow {
   originalName: string | null;
   name: string;
   done: boolean;
+  description: string;
 }
 
 interface KanbanColumnsModalProps {
+  description?: string;
   columns: KanbanColumn[];
   cards: KanbanCardItem[];
   busy: boolean;
   error: string | null;
   onSave: (payload: {
+    description: string;
     columns: KanbanColumn[];
     renameColumns: Array<{ from: string; to: string }>;
     deletedColumnMoves: Array<{ from: string; to: string }>;
@@ -32,6 +36,7 @@ interface KanbanColumnsModalProps {
 }
 
 export function KanbanColumnsModal({
+  description,
   columns,
   cards,
   busy,
@@ -39,12 +44,14 @@ export function KanbanColumnsModal({
   onSave,
   onCancel,
 }: KanbanColumnsModalProps) {
+  const [boardDescription, setBoardDescription] = useState(() => description ?? '');
   const [rows, setRows] = useState<EditableColumnRow[]>(() =>
     columns.map((c, idx) => ({
       id: `col-${idx}-${c.name}`,
       originalName: c.name,
       name: c.name,
       done: c.done,
+      description: c.description ?? '',
     })),
   );
   const [deletedMoves, setDeletedMoves] = useState<Record<string, string>>({});
@@ -134,6 +141,7 @@ export function KanbanColumnsModal({
         originalName: null,
         name: trimmed,
         done: false,
+        description: '',
       },
     ]);
     setNewName('');
@@ -144,7 +152,7 @@ export function KanbanColumnsModal({
     setLocalError(null);
 
     if (rows.length === 0) {
-      setLocalError('Brädan måste ha minst en kolumn.');
+      setLocalError(translate('kanbanColumnsModal.theBoardMustHaveAtLeast'));
       return;
     }
 
@@ -155,16 +163,19 @@ export function KanbanColumnsModal({
     for (const row of rows) {
       const trimmed = row.name.trim();
       if (!trimmed) {
-        setLocalError('Alla kolumner måste ha ett namn.');
+        setLocalError(translate('kanbanColumnsModal.allColumnsNeedAName'));
         return;
       }
       const key = trimmed.toLocaleLowerCase('sv');
       if (seen.has(key)) {
-        setLocalError(`Kolumnnamnet "${trimmed}" används mer än en gång.`);
+        setLocalError(translate('kanbanColumnsModal.theColumnNameIsUsedMore', { value1: trimmed }));
         return;
       }
       seen.add(key);
-      cleanedCols.push({ name: trimmed, done: row.done });
+      const colDesc = row.description.replace(/\r\n?/g, '\n').trim();
+      cleanedCols.push(
+        colDesc ? { name: trimmed, done: row.done, description: colDesc } : { name: trimmed, done: row.done },
+      );
       if (row.originalName && row.originalName !== trimmed) {
         renameColumns.push({ from: row.originalName, to: trimmed });
       }
@@ -176,7 +187,7 @@ export function KanbanColumnsModal({
       const target = (deletedMoves[removed.name] ?? '').trim();
       if (!target || !validTargetNames.has(target)) {
         setLocalError(
-          `Välj en målkolumn för de ${removed.count} korten i borttagna "${removed.name}".`,
+          translate('kanbanColumnsModal.chooseADestinationColumnForThe', { value1: removed.count, value2: removed.name }),
         );
         return;
       }
@@ -184,6 +195,7 @@ export function KanbanColumnsModal({
     }
 
     await onSave({
+      description: boardDescription.replace(/\r\n?/g, '\n').trim(),
       columns: cleanedCols,
       renameColumns,
       deletedColumnMoves,
@@ -195,7 +207,7 @@ export function KanbanColumnsModal({
       className="modal-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="Anpassa kolumner"
+      aria-label={translate('kanban.customizeBoard')}
       onClick={(e) => {
         if (e.target === e.currentTarget && !busy) onCancel();
       }}
@@ -204,14 +216,14 @@ export function KanbanColumnsModal({
         <div className="modal-header">
           <h2 className="modal-title">
             <Columns size={16} weight="regular" />
-            <span>Anpassa kolumner</span>
+            <span>{translate('kanban.customizeBoard')}</span>
           </h2>
           <button
             type="button"
             className="icon-btn"
             onClick={onCancel}
             disabled={busy}
-            aria-label="Stäng"
+            aria-label={translate('workspace.close')}
           >
             <X size={15} weight="regular" />
           </button>
@@ -219,83 +231,114 @@ export function KanbanColumnsModal({
 
         <form className="modal-form-shell" onSubmit={handleSubmit}>
           <div className="modal-body kanban-columns-modal-body">
+            <label className="kanban-board-description-field">
+              <span className="kanban-field-label">{translate('kanbanColumnsModal.boardDescription')}</span>
+              <textarea
+                className="text-input kanban-board-description-input"
+                rows={3}
+                placeholder={translate('kanbanColumnsModal.describeTheBoardSPurposeOr')}
+                value={boardDescription}
+                disabled={busy}
+                onChange={(e) => setBoardDescription(e.target.value)}
+              />
+            </label>
+
+            <div className="kanban-field-label">{translate('kanbanColumnsModal.columns')}</div>
             <div className="kanban-columns-list">
               {rows.map((row, idx) => (
-                <div key={row.id} className="kanban-column-edit-row">
-                  <div className="kanban-column-edit-order">
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      disabled={busy || idx === 0}
-                      onClick={() => handleMoveRow(idx, -1)}
-                      aria-label={`Flytta ${row.name} uppåt`}
-                      title="Flytta uppåt"
-                    >
-                      <ArrowUp size={13} weight="regular" />
-                    </button>
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      disabled={busy || idx === rows.length - 1}
-                      onClick={() => handleMoveRow(idx, 1)}
-                      aria-label={`Flytta ${row.name} nedåt`}
-                      title="Flytta nedåt"
-                    >
-                      <ArrowDown size={13} weight="regular" />
-                    </button>
-                  </div>
+                <div key={row.id} className="kanban-column-edit-item">
+                  <div className="kanban-column-edit-row">
+                    <div className="kanban-column-edit-order">
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        disabled={busy || idx === 0}
+                        onClick={() => handleMoveRow(idx, -1)}
+                        aria-label={translate('kanbanColumnsModal.moveUp', { value1: row.name })}
+                        title={translate('kanbanColumnsModal.moveUp2')}
+                      >
+                        <ArrowUp size={13} weight="regular" />
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        disabled={busy || idx === rows.length - 1}
+                        onClick={() => handleMoveRow(idx, 1)}
+                        aria-label={translate('kanbanColumnsModal.moveDown', { value1: row.name })}
+                        title={translate('kanbanColumnsModal.moveDown2')}
+                      >
+                        <ArrowDown size={13} weight="regular" />
+                      </button>
+                    </div>
 
-                  <input
-                    type="text"
-                    className="text-input kanban-column-name-input"
-                    value={row.name}
-                    disabled={busy}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setRows((prev) =>
-                        prev.map((r) => (r.id === row.id ? { ...r, name: val } : r)),
-                      );
-                    }}
-                    aria-label="Kolumnnamn"
-                  />
-
-                  <label
-                    className="kanban-done-toggle"
-                    title="Kort i denna kolumn räknas som klara (löser blockeringar och räknas i föräldraprogress)"
-                  >
                     <input
-                      type="checkbox"
-                      checked={row.done}
+                      type="text"
+                      className="text-input kanban-column-name-input"
+                      value={row.name}
                       disabled={busy}
                       onChange={(e) => {
-                        const checked = e.target.checked;
+                        const val = e.target.value;
                         setRows((prev) =>
-                          prev.map((r) => (r.id === row.id ? { ...r, done: checked } : r)),
+                          prev.map((r) => (r.id === row.id ? { ...r, name: val } : r)),
                         );
                       }}
+                      aria-label={translate('kanbanColumnsModal.columnName')}
                     />
-                    <CheckCircle
-                      size={14}
-                      weight={row.done ? 'fill' : 'regular'}
-                      aria-hidden="true"
-                    />
-                    <span>Färdig</span>
-                  </label>
 
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    disabled={busy || rows.length <= 1}
-                    onClick={() => handleDeleteRow(idx)}
-                    aria-label={`Ta bort kolumn ${row.name}`}
-                    title={
-                      rows.length <= 1
-                        ? 'Minst en kolumn måste finnas kvar'
-                        : 'Ta bort kolumn'
-                    }
-                  >
-                    <Trash size={14} weight="regular" />
-                  </button>
+                    <label
+                      className="kanban-done-toggle"
+                      title={translate('kanbanColumnsModal.cardsInThisColumnCountAs')}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={row.done}
+                        disabled={busy}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setRows((prev) =>
+                            prev.map((r) => (r.id === row.id ? { ...r, done: checked } : r)),
+                          );
+                        }}
+                      />
+                      <CheckCircle
+                        size={14}
+                        weight={row.done ? 'fill' : 'regular'}
+                        aria-hidden="true"
+                      />
+                      <span>{translate('kanbanColumnsModal.done')}</span>
+                    </label>
+
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      disabled={busy || rows.length <= 1}
+                      onClick={() => handleDeleteRow(idx)}
+                      aria-label={translate('kanbanColumnsModal.removeColumn', { value1: row.name })}
+                      title={
+                        rows.length <= 1
+                          ? translate('kanbanColumnsModal.atLeastOneColumnMustRemain')
+                          : translate('kanbanColumnsModal.removeColumn2')
+                      }
+                    >
+                      <Trash size={14} weight="regular" />
+                    </button>
+                  </div>
+                  <div className="kanban-column-description-row">
+                    <input
+                      type="text"
+                      className="text-input kanban-column-description-input"
+                      placeholder={translate('kanbanColumnsModal.columnDescription')}
+                      value={row.description}
+                      disabled={busy}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setRows((prev) =>
+                          prev.map((r) => (r.id === row.id ? { ...r, description: val } : r)),
+                        );
+                      }}
+                      aria-label={translate('kanbanColumnsModal.descriptionForColumn', { value1: row.name || translate('kanbanColumnsModal.newColumn') })}
+                    />
+                  </div>
                 </div>
               ))}
             </div>
@@ -304,7 +347,7 @@ export function KanbanColumnsModal({
               <input
                 type="text"
                 className="text-input"
-                placeholder="Ny kolumn…"
+                placeholder={translate('kanbanColumnsModal.newColumn2')}
                 value={newName}
                 disabled={busy}
                 onChange={(e) => setNewName(e.target.value)}
@@ -322,20 +365,20 @@ export function KanbanColumnsModal({
                 onClick={handleAddColumn}
               >
                 <Plus size={14} weight="regular" />
-                <span>Lägg till</span>
+                <span>{translate('kanbanColumnsModal.add')}</span>
               </button>
             </div>
 
             {removedColumnsNeedingTarget.length > 0 && (
               <div className="kanban-removed-moves-box">
                 <div className="kanban-removed-moves-title">
-                  Flytta kort från borttagna kolumner
+                  {translate('kanbanColumnsModal.moveCardsFromDeletedColumns')}
                 </div>
                 {removedColumnsNeedingTarget.map((removed) => (
                   <label key={removed.name} className="kanban-removed-move-row">
                     <span>
                       <strong>{removed.name}</strong> ({removed.count}{' '}
-                      {removed.count === 1 ? 'kort' : 'kort'}) →
+                      {removed.count === 1 ? translate('kanban.cards') : translate('kanban.cards')}) →
                     </span>
                     <select
                       className="text-input kanban-select"
@@ -348,7 +391,7 @@ export function KanbanColumnsModal({
                         }))
                       }
                     >
-                      <option value="">Välj målkolumn…</option>
+                      <option value="">{translate('kanbanColumnsModal.chooseDestinationColumn')}</option>
                       {rows
                         .filter((r) => r.name.trim().length > 0)
                         .map((r) => (
@@ -366,8 +409,7 @@ export function KanbanColumnsModal({
               <div className="kanban-warning-banner" role="alert">
                 <Warning size={15} weight="regular" />
                 <span>
-                  Ingen kolumn är markerad som färdig. Blockerande beroenden kommer inte
-                  kunna markeras som lösta förrän minst en kolumn är färdig.
+                  {translate('kanbanColumnsModal.noColumnIsMarkedDoneBlocking')}
                 </span>
               </div>
             )}
@@ -381,10 +423,10 @@ export function KanbanColumnsModal({
 
           <div className="modal-footer">
             <button type="button" className="btn" onClick={onCancel} disabled={busy}>
-              Avbryt
+              {translate('workspace.cancel')}
             </button>
             <button type="submit" className="btn btn-primary" disabled={busy}>
-              {busy ? 'Sparar…' : 'Spara kolumner'}
+              {busy ? translate('comparison.saving') : translate('settings.save')}
             </button>
           </div>
         </form>

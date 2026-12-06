@@ -1,6 +1,8 @@
+import { LocalizedWidget, setEditorLanguage } from './uiLanguage';
+import { translate } from '../i18n/translations';
 import { redo, undo } from '@codemirror/commands';
 import { EditorState, Extension, Range, StateField } from '@codemirror/state';
-import { Decoration, DecorationSet, EditorView, WidgetType } from '@codemirror/view';
+import { Decoration, DecorationSet, EditorView } from '@codemirror/view';
 import {
   addTableColumn,
   addTableRow,
@@ -142,7 +144,7 @@ function renderCellInlineNodes(nodes: CellInlineNode[]): DocumentFragment {
           a.target = '_blank';
           a.rel = 'noopener noreferrer';
           a.tabIndex = -1;
-          a.title = node.title ? `${node.title} (${node.href})` : `${node.href} (öppnas i ny flik)`;
+          a.title = node.title ? `${node.title} (${node.href})` : translate('livePreview.opensInANewTab', { value1: node.href });
           a.appendChild(renderCellInlineNodes(node.children));
           frag.appendChild(a);
         } else {
@@ -158,7 +160,7 @@ function renderCellInlineNodes(nodes: CellInlineNode[]): DocumentFragment {
         const span = document.createElement('span');
         span.className = 'cm-md-wikilink';
         span.dataset.wikilinkTarget = node.target;
-        span.title = `Öppna "${node.target}"`;
+        span.title = translate('livePreview.open', { value1: node.target });
         span.textContent = node.display;
         frag.appendChild(span);
         break;
@@ -171,7 +173,7 @@ function renderCellInlineNodes(nodes: CellInlineNode[]): DocumentFragment {
   return frag;
 }
 
-class GfmTableWidget extends WidgetType {
+class GfmTableWidget extends LocalizedWidget {
   constructor(
     private readonly table: ParsedGfmTable,
     private readonly isDesktop: boolean,
@@ -181,6 +183,7 @@ class GfmTableWidget extends WidgetType {
   }
 
   eq(other: GfmTableWidget): boolean {
+    if (this.language !== other.language) return false;
     if (this.isDesktop !== other.isDesktop) return false;
     if (this.table.startLine !== other.table.startLine) return false;
     if (this.table.endLine !== other.table.endLine) return false;
@@ -517,8 +520,8 @@ class GfmTableWidget extends WidgetType {
         delRowBtn.type = 'button';
         delRowBtn.className = 'cm-table-mini-btn cm-table-controls';
         delRowBtn.textContent = '−';
-        delRowBtn.title = 'Ta bort rad';
-        delRowBtn.setAttribute('aria-label', 'Ta bort rad');
+        delRowBtn.title = translate('tableWidget.deleteRow');
+        delRowBtn.setAttribute('aria-label', translate('tableWidget.deleteRow'));
         delRowBtn.addEventListener('mousedown', (e) => {
           e.preventDefault();
           e.stopPropagation();
@@ -546,8 +549,8 @@ class GfmTableWidget extends WidgetType {
       const addRowBtn = document.createElement('button');
       addRowBtn.type = 'button';
       addRowBtn.className = 'cm-table-ctrl-btn';
-      addRowBtn.textContent = '+ Rad';
-      addRowBtn.title = 'Lägg till rad längst ner';
+      addRowBtn.textContent = translate('tableWidget.addRow');
+      addRowBtn.title = translate('tableWidget.addRowAtBottom');
       addRowBtn.addEventListener('mousedown', (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -564,8 +567,8 @@ class GfmTableWidget extends WidgetType {
       const addColBtn = document.createElement('button');
       addColBtn.type = 'button';
       addColBtn.className = 'cm-table-ctrl-btn';
-      addColBtn.textContent = '+ Kolumn';
-      addColBtn.title = 'Lägg till kolumn till höger';
+      addColBtn.textContent = translate('tableWidget.addColumn');
+      addColBtn.title = translate('tableWidget.addColumnOnTheRight');
       addColBtn.addEventListener('mousedown', (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -582,8 +585,8 @@ class GfmTableWidget extends WidgetType {
       const remColBtn = document.createElement('button');
       remColBtn.type = 'button';
       remColBtn.className = 'cm-table-ctrl-btn';
-      remColBtn.textContent = '− Kolumn';
-      remColBtn.title = 'Ta bort sista kolumnen';
+      remColBtn.textContent = translate('tableWidget.removeColumn');
+      remColBtn.title = translate('tableWidget.deleteLastColumn');
       remColBtn.disabled = colCount <= 1;
       remColBtn.addEventListener('mousedown', (e) => {
         e.preventDefault();
@@ -649,7 +652,7 @@ export function createTableWidgetExtension(
       return buildTableDecorations(state, isDesktop, onOpenWikiLink);
     },
     update(value, tr) {
-      if (tr.docChanged) {
+      if (tr.docChanged || tr.effects.some((effect) => effect.is(setEditorLanguage))) {
         return buildTableDecorations(tr.state, isDesktop, onOpenWikiLink);
       }
       return value;

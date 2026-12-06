@@ -1,3 +1,4 @@
+import { translate } from '../i18n/translations';
 import {
   computeFormatEdit,
   computeMinimalSingleEdit,
@@ -31,112 +32,116 @@ export interface QuickCommandDef {
   formatCommand?: FormatCommand;
 }
 
-export const QUICK_COMMANDS: readonly QuickCommandDef[] = [
-  {
-    id: 'checkbox',
-    shortcutDigit: '1',
-    label: 'Checkbox',
-    syntaxHint: '- [ ]',
-    keywords: ['checkbox', 'check', 'kryssruta', 'todo', 'uppgift', 'task', 'att göra'],
-    formatCommand: 'checkbox',
-  },
-  {
-    id: 'link',
-    shortcutDigit: '2',
-    label: 'Länk till dokument',
-    syntaxHint: '[text](fil.md)',
-    keywords: ['länk', 'link', 'dokument', 'fil', 'doc', 'wiki'],
-  },
-  {
-    id: 'codeBlock',
-    shortcutDigit: '3',
-    label: 'Kodblock',
-    syntaxHint: '```',
-    keywords: ['kodblock', 'kod', 'code', 'codeblock', 'fence', 'pre'],
-    formatCommand: 'codeBlock',
-  },
-  {
-    id: 'inlineCode',
-    shortcutDigit: '4',
-    label: 'Inline-kod',
-    syntaxHint: '`kod`',
-    keywords: ['inline', 'kod', 'code', 'backtick'],
-    formatCommand: 'inlineCode',
-  },
-  {
-    id: 'quote',
-    shortcutDigit: '5',
-    label: 'Citat',
-    syntaxHint: '>',
-    keywords: ['citat', 'quote', 'blockquote'],
-    formatCommand: 'quote',
-  },
-  {
-    id: 'hr',
-    shortcutDigit: '6',
-    label: 'Avskiljare',
-    syntaxHint: '---',
-    keywords: ['avskiljare', 'linje', 'hr', 'divider', 'separator', 'streck'],
-    formatCommand: 'hr',
-  },
-  {
-    id: 'h1',
-    shortcutDigit: '7',
-    label: 'Rubrik 1',
-    syntaxHint: '#',
-    keywords: ['rubrik', 'rubrik 1', 'h1', 'heading', 'titel'],
-    formatCommand: 'h1',
-  },
-  {
-    id: 'h2',
-    shortcutDigit: '8',
-    label: 'Rubrik 2',
-    syntaxHint: '##',
-    keywords: ['rubrik', 'rubrik 2', 'h2', 'heading', 'underrubrik'],
-    formatCommand: 'h2',
-  },
-  {
-    id: 'h3',
-    shortcutDigit: '9',
-    label: 'Rubrik 3',
-    syntaxHint: '###',
-    keywords: ['rubrik', 'rubrik 3', 'h3', 'heading'],
-    formatCommand: 'h3',
-  },
-  {
-    id: 'bullet',
-    shortcutDigit: '0',
-    label: 'Punktlista',
-    syntaxHint: '-',
-    keywords: ['punktlista', 'lista', 'bullet', 'punkter'],
-    formatCommand: 'bullet',
-  },
-  {
-    id: 'ordered',
-    shortcutDigit: null,
-    label: 'Numrerad lista',
-    syntaxHint: '1.',
-    keywords: ['numrerad', 'nummer', 'lista', 'ordered', '1.'],
-    formatCommand: 'ordered',
-  },
-];
+function quickCommands(): QuickCommandDef[] {
+  return [
+    {
+      id: 'checkbox',
+      shortcutDigit: '1',
+      label: translate('toolbar.checkbox'),
+      syntaxHint: '- [ ]',
+      keywords: ['checkbox', 'check', 'kryssruta', 'todo', 'uppgift', 'task', 'att göra'],
+      formatCommand: 'checkbox',
+    },
+    {
+      id: 'link',
+      shortcutDigit: '2',
+      label: translate('documentLinkPickerModal.linkToDocument'),
+      syntaxHint: translate('quickCommands.linkSyntax'),
+      keywords: ['länk', 'link', 'dokument', 'fil', 'doc', 'wiki'],
+    },
+    {
+      id: 'codeBlock',
+      shortcutDigit: '3',
+      label: translate('quick-commands.codeBlock'),
+      syntaxHint: '```',
+      keywords: ['kodblock', 'kod', 'code', 'codeblock', 'fence', 'pre'],
+      formatCommand: 'codeBlock',
+    },
+    {
+      id: 'inlineCode',
+      shortcutDigit: '4',
+      label: translate('quickCommands.inlineCode'),
+      syntaxHint: translate('quickCommands.codeSyntax'),
+      keywords: ['inline', 'kod', 'code', 'backtick'],
+      formatCommand: 'inlineCode',
+    },
+    {
+      id: 'quote',
+      shortcutDigit: '5',
+      label: translate('toolbar.quote'),
+      syntaxHint: '>',
+      keywords: ['citat', 'quote', 'blockquote'],
+      formatCommand: 'quote',
+    },
+    {
+      id: 'hr',
+      shortcutDigit: '6',
+      label: translate('quick-commands.divider'),
+      syntaxHint: '---',
+      keywords: ['avskiljare', 'linje', 'hr', 'divider', 'separator', 'streck'],
+      formatCommand: 'hr',
+    },
+    {
+      id: 'h1',
+      shortcutDigit: '7',
+      label: translate('toolbar.heading1'),
+      syntaxHint: '#',
+      keywords: ['rubrik', 'rubrik 1', 'h1', 'heading', 'titel'],
+      formatCommand: 'h1',
+    },
+    {
+      id: 'h2',
+      shortcutDigit: '8',
+      label: translate('toolbar.heading2'),
+      syntaxHint: '##',
+      keywords: ['rubrik', 'rubrik 2', 'h2', 'heading', 'underrubrik'],
+      formatCommand: 'h2',
+    },
+    {
+      id: 'h3',
+      shortcutDigit: '9',
+      label: translate('toolbar.heading3'),
+      syntaxHint: '###',
+      keywords: ['rubrik', 'rubrik 3', 'h3', 'heading'],
+      formatCommand: 'h3',
+    },
+    {
+      id: 'bullet',
+      shortcutDigit: '0',
+      label: translate('toolbar.bulletedList'),
+      syntaxHint: '-',
+      keywords: ['punktlista', 'lista', 'bullet', 'punkter'],
+      formatCommand: 'bullet',
+    },
+    {
+      id: 'ordered',
+      shortcutDigit: null,
+      label: translate('toolbar.numberedList'),
+      syntaxHint: '1.',
+      keywords: ['numrerad', 'nummer', 'lista', 'ordered', '1.'],
+      formatCommand: 'ordered',
+    },
+  ];
+}
 
-export const SKETCH_QUICK_COMMANDS: readonly QuickCommandDef[] = [
-  {
-    id: 'newSketch',
-    shortcutDigit: null,
-    label: 'Infoga ny skiss',
-    syntaxHint: '[Skiss](.excalidraw.svg)',
-    keywords: ['skiss', 'rita', 'diagram', 'excalidraw', 'ny', 'sketch'],
-  },
-  {
-    id: 'existingSketch',
-    shortcutDigit: null,
-    label: 'Infoga befintlig skiss',
-    syntaxHint: '[…](.excalidraw.svg)',
-    keywords: ['skiss', 'befintlig', 'diagram', 'excalidraw', 'länk', 'sketch'],
-  },
-];
+function sketchQuickCommands(): QuickCommandDef[] {
+  return [
+    {
+      id: 'newSketch',
+      shortcutDigit: null,
+      label: translate('toolbar.insertNewSketch'),
+      syntaxHint: translate('quickCommands.sketchSyntax'),
+      keywords: ['skiss', 'rita', 'diagram', 'excalidraw', 'ny', 'sketch'],
+    },
+    {
+      id: 'existingSketch',
+      shortcutDigit: null,
+      label: translate('toolbar.insertExistingSketch'),
+      syntaxHint: '[…](.excalidraw.svg)',
+      keywords: ['skiss', 'befintlig', 'diagram', 'excalidraw', 'länk', 'sketch'],
+    },
+  ];
+}
 
 /**
  * Returns true if an `@` typed at `atPos` is at the start of a line or
@@ -175,16 +180,18 @@ export function extractAtFilter(
   return { active: true, query };
 }
 
-/**
- * Filters `QUICK_COMMANDS` by query against label, syntax hint, and keywords.
- */
+export function commandForShortcut(digit: string): QuickCommandDef | undefined {
+  return quickCommands().find((command) => command.shortcutDigit === digit);
+}
+
+/** Filters commands by label, syntax hint, and keywords. */
 export function filterQuickCommands(
   query: string,
   options?: { includeSketches?: boolean },
 ): QuickCommandDef[] {
   const pool = options?.includeSketches
-    ? [...QUICK_COMMANDS, ...SKETCH_QUICK_COMMANDS]
-    : [...QUICK_COMMANDS];
+    ? [...quickCommands(), ...sketchQuickCommands()]
+    : quickCommands();
   const q = query.trim().toLowerCase();
   if (!q) return pool;
   return pool.filter(
@@ -209,7 +216,7 @@ export function applyQuickCommandToDoc(
   commandId: QuickCommandId,
   mode: QuickCommandMode,
 ): FormatEditResult | null {
-  const def = QUICK_COMMANDS.find((c) => c.id === commandId);
+  const def = quickCommands().find((c) => c.id === commandId);
   if (!def || !def.formatCommand) return null;
 
   if (mode === 'at') {

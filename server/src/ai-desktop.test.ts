@@ -16,7 +16,15 @@ import {
   type AiPromptMode,
   type PreferredAiModel,
 } from '../../web/src/lib/ai.js';
-import { aiAnswerActions, isCompleteAiResponse, resolveAiModel } from '../../web/src/lib/ai-prompt.js';
+import {
+  aiAnswerActions,
+  aiPromptShortcutLabel,
+  getAiPromptShortcutAction,
+  isCompleteAiResponse,
+  resolveAiModel,
+  shouldRestoreAiPrompt,
+  updateAiPromptScope,
+} from '../../web/src/lib/ai-prompt.js';
 import {
   changeChatGptAccount,
   clearDesktopChatGptModelPreference,
@@ -87,7 +95,7 @@ describe('ChatGPT i datorappens AI-promptrad', () => {
     const storage = stubStorage();
     const legacy = { providerId: 'openai', model: 'gpt-4o' };
     const chatgptChoice = { providerId: 'chatgpt' as const, model: 'gpt-5.2' };
-    storage.set('simp-md:ai-model', JSON.stringify(legacy));
+    storage.set('fovea:ai-model', JSON.stringify(legacy));
 
     expect(AI_PROVIDER_IDS).not.toContain('chatgpt');
     expect(loadPreferredAiModel()).toEqual(legacy);
@@ -95,7 +103,7 @@ describe('ChatGPT i datorappens AI-promptrad', () => {
     saveDesktopAiModelPreference(chatgptChoice);
     expect([...storage.values()]).toEqual([JSON.stringify(legacy)]);
 
-    storage.set('simp-md:ai-model', JSON.stringify(chatgptChoice));
+    storage.set('fovea:ai-model', JSON.stringify(chatgptChoice));
     expect(loadPreferredAiModel()).toBeNull();
     expect(loadDesktopAiModelPreference()).toBeNull();
 
@@ -118,7 +126,7 @@ describe('ChatGPT i datorappens AI-promptrad', () => {
       onDone: vi.fn(),
       onError,
     });
-    expect(onError).toHaveBeenCalledWith('Ogiltig AI-leverantör.');
+    expect(onError).toHaveBeenCalledWith('Invalid AI provider.');
     expect(fetch).toHaveBeenCalledTimes(2);
 
     const markup = renderToStaticMarkup(createElement(AiPromptBar, {
@@ -127,6 +135,9 @@ describe('ChatGPT i datorappens AI-promptrad', () => {
       readOnly: false,
       focusMode: false,
       openSignal: 0,
+      aiSelection: { from: 0, to: 0, hasSelection: false },
+      getEditorSelection: () => null,
+      onFocusEditor: () => {},
       docMutationVersion: 0,
       getDocMutationCount: () => 0,
       getEditorContext: () => null,
@@ -139,7 +150,7 @@ describe('ChatGPT i datorappens AI-promptrad', () => {
   it('behåller ett sparat OpenAI-val vid uppgradering och sparar ChatGPT-val separat i Tauri', () => {
     const storage = stubStorage();
     const legacy = { providerId: 'openai', model: 'gpt-4o' };
-    storage.set('simp-md:ai-model', JSON.stringify(legacy));
+    storage.set('fovea:ai-model', JSON.stringify(legacy));
     mockIpc(() => {});
     expect(loadDesktopAiModelPreference()).toEqual(legacy);
     expect(resolveAiModel([chatgpt, openai], loadDesktopAiModelPreference(), true)).toEqual(legacy);
@@ -183,7 +194,7 @@ describe('ChatGPT i datorappens AI-promptrad', () => {
     'behåller ChatGPT valt och skickar ingen begäran till OpenAI vid %s',
     async (problem) => {
       const message = `${problem} Inställningar → AI`;
-      const invoke = mockIpc((channel) => channel.onmessage({ type: 'error', message }));
+      const invoke = mockIpc((channel) => channel.onmessage({ type: 'error', errorCode: 'ai_stream_error', message }));
       const preferred = { providerId: 'chatgpt' as const, model: request.model };
       const selection = resolveAiModel([chatgpt, openai], preferred, true);
       expect(selection).toEqual(preferred);
@@ -194,7 +205,7 @@ describe('ChatGPT i datorappens AI-promptrad', () => {
         onDone: vi.fn(),
         onError,
       });
-      expect(onError).toHaveBeenCalledWith(message);
+      expect(onError).toHaveBeenCalledWith('The AI response could not be completed.');
       expect(invoke).toHaveBeenCalledExactlyOnceWith('start_ai_chat', expect.objectContaining({
         input: expect.objectContaining({ providerId: 'chatgpt', model: preferred.model }),
       }), undefined);
@@ -211,7 +222,7 @@ describe('ChatGPT i datorappens AI-promptrad', () => {
   it('rensar sparat ChatGPT-val vid frånkoppling utan att röra äldre webbval', () => {
     const storage = stubStorage();
     const legacy = { providerId: 'openai', model: 'gpt-4o' };
-    storage.set('simp-md:ai-model', JSON.stringify(legacy));
+    storage.set('fovea:ai-model', JSON.stringify(legacy));
     mockIpc(() => {});
     saveDesktopAiModelPreference({ providerId: 'chatgpt', model: 'gpt-5.2' });
     expect(loadDesktopAiModelPreference()).toEqual({ providerId: 'chatgpt', model: 'gpt-5.2' });
@@ -248,7 +259,7 @@ describe('ChatGPT i datorappens AI-promptrad', () => {
       for (const mode of ['edit', 'ask'] as const satisfies readonly AiPromptMode[]) {
         expect(aiAnswerActions({
           mode, answer, streaming: false, complete, readOnly: false,
-          targetInvalidated: false, appliedReplace: false,
+          targetInvalidated: false, applied: false,
         })).toEqual({
           canCopy: true,
           canInsert: usable && mode === 'ask',
@@ -257,4 +268,128 @@ describe('ChatGPT i datorappens AI-promptrad', () => {
       }
     },
   );
+});
+
+describe('Live-omfång i AI-promptraden', () => {
+  const caret = { from: 3, to: 3, hasSelection: false };
+  const selection = { from: 3, to: 8, hasSelection: true };
+
+  it('byter till Markerad text när användaren gör en ny markering', () => {
+    expect(updateAiPromptScope('document', caret, selection)).toBe('selection');
+  });
+
+  it('går tillbaka till Hela dokumentet när markeringen försvinner', () => {
+    expect(updateAiPromptScope('selection', selection, caret)).toBe('document');
+    expect(updateAiPromptScope('document', caret, { ...caret, from: 8, to: 8 })).toBe('document');
+  });
+
+  it('behåller både automatiskt och manuellt omfång när intervallet är oförändrat', () => {
+    expect(updateAiPromptScope('selection', selection, { ...selection })).toBe('selection');
+    expect(updateAiPromptScope('document', selection, { ...selection })).toBe('document');
+  });
+
+  it('släpper det manuella valet vid nästa ändring av någon av markeringens gränser', () => {
+    expect(updateAiPromptScope('document', selection, { ...selection, from: 2 })).toBe('selection');
+    expect(updateAiPromptScope('document', selection, { ...selection, to: 9 })).toBe('selection');
+    const afterDeselect = updateAiPromptScope('document', selection, caret);
+    expect(updateAiPromptScope(afterDeselect, caret, selection)).toBe('selection');
+  });
+});
+
+describe('Promptåterställning efter fel', () => {
+  const request = {
+    requestId: 7,
+    activeRequestId: 7,
+    isOpen: true,
+    sentEditVersion: 4,
+    currentEditVersion: 4,
+  };
+
+  it('återställer en prompt från det aktiva anropet när fältet är orört', () => {
+    expect(shouldRestoreAiPrompt(request)).toBe(true);
+  });
+
+  it('spärrar återställning om promptraden har stängts', () => {
+    expect(shouldRestoreAiPrompt({ ...request, isOpen: false })).toBe(false);
+  });
+
+  it.each([
+    ['Stoppa', 8],
+    ['stängning och återöppning', 9],
+    ['dokumentbyte', 10],
+    ['ett nytt anrop', 11],
+  ])('ignorerar fel från ett äldre anrop efter %s', (_reason, activeRequestId) => {
+    expect(shouldRestoreAiPrompt({ ...request, activeRequestId })).toBe(false);
+  });
+
+  it('spärrar återställning även om användaren skrev nytt och sedan tömde fältet', () => {
+    expect(shouldRestoreAiPrompt({ ...request, currentEditVersion: 5 })).toBe(false);
+    expect(shouldRestoreAiPrompt({ ...request, currentEditVersion: 6 })).toBe(false);
+  });
+});
+
+describe('Cmd/Ctrl+Enter i AI-promptraden', () => {
+  const shortcut = { prompt: '', streaming: false };
+  const finished = {
+    answer: 'Svar',
+    streaming: false,
+    complete: true,
+    readOnly: false,
+    targetInvalidated: false,
+    applied: false,
+  };
+
+  it.each([
+    ['ask', 'insert'],
+    ['edit', 'replace'],
+  ] as const)('väljer %s-svarets åtgärd även om nästa prompt har ett annat läge', (answerMode, action) => {
+    const actions = aiAnswerActions({ ...finished, mode: answerMode });
+    expect(getAiPromptShortcutAction({ ...shortcut, ...actions, answerMode })).toBe(action);
+    expect(getAiPromptShortcutAction({ ...shortcut, ...actions, answerMode, prompt: ' \n ' })).toBe(action);
+    expect(getAiPromptShortcutAction({ ...shortcut, ...actions, answerMode, prompt: 'Ny prompt' })).toBe('send');
+  });
+
+  it('kan skicka utan ett tidigare svar, men agerar inte när en ström pågår', () => {
+    const noAnswer = { ...shortcut, answerMode: undefined, canInsert: false, canReplace: false };
+    expect(getAiPromptShortcutAction(noAnswer)).toBeNull();
+    expect(getAiPromptShortcutAction({ ...noAnswer, prompt: 'En fråga' })).toBe('send');
+    expect(getAiPromptShortcutAction({ ...noAnswer, prompt: 'En fråga', streaming: true })).toBeNull();
+    expect(getAiPromptShortcutAction({ ...shortcut, streaming: true, answerMode: 'ask', canInsert: true, canReplace: false })).toBeNull();
+  });
+
+  it('kör bara svarets egen åtgärd och bara när motsvarande knapp är aktiv', () => {
+    expect(getAiPromptShortcutAction({ ...shortcut, answerMode: 'ask', canInsert: false, canReplace: true })).toBeNull();
+    expect(getAiPromptShortcutAction({ ...shortcut, answerMode: 'edit', canInsert: true, canReplace: false })).toBeNull();
+    expect(getAiPromptShortcutAction({ ...shortcut, answerMode: undefined, canInsert: true, canReplace: true })).toBeNull();
+  });
+
+  it.each([
+    ['läsläge', { readOnly: true }],
+    ['ofullständigt eller stoppat svar', { complete: false }],
+    ['redan applicerat svar', { applied: true }],
+    ['tomt svar', { answer: '' }],
+  ])('spärrar båda åtgärderna vid %s', (_reason, override) => {
+    for (const answerMode of ['ask', 'edit'] as const) {
+      const actions = aiAnswerActions({ ...finished, ...override, mode: answerMode });
+      expect(getAiPromptShortcutAction({ ...shortcut, ...actions, answerMode })).toBeNull();
+    }
+  });
+
+  it('spärrar Ersätt vid inaktuell måltext och låter Infoga använda aktuell markör', () => {
+    const staleTarget = { ...finished, targetInvalidated: true };
+    const edit = aiAnswerActions({ ...staleTarget, mode: 'edit' });
+    const ask = aiAnswerActions({ ...staleTarget, mode: 'ask' });
+    expect(getAiPromptShortcutAction({ ...shortcut, ...edit, answerMode: 'edit' })).toBeNull();
+    expect(getAiPromptShortcutAction({ ...shortcut, ...ask, answerMode: 'ask' })).toBe('insert');
+  });
+
+  it.each([
+    ['MacIntel', '⌘↵'],
+    ['macOS', '⌘↵'],
+    ['Win32', 'Ctrl+↵'],
+    ['Linux x86_64', 'Ctrl+↵'],
+    ['', 'Ctrl+↵'],
+  ])('visar rätt genväg för plattformen %s', (platform, label) => {
+    expect(aiPromptShortcutLabel(platform)).toBe(label);
+  });
 });

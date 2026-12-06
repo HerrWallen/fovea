@@ -15,7 +15,7 @@ use unicode_normalization::UnicodeNormalization;
 use crate::kanban::{
     parse_card_frontmatter, parse_kanban_board_file, patch_card_frontmatter,
     resolve_kanban_card_ref, rewrite_board_order_for_rename, rewrite_card_references_for_rename,
-    serialize_new_kanban_board_file, strip_md_suffix, update_kanban_board_file_with_opts,
+    default_kanban_columns, serialize_new_kanban_board_file, strip_md_suffix, update_kanban_board_file_with_opts,
     KanbanCardMetadata, KanbanCardMetadataPatch, KanbanColumn, KANBAN_FILE_NAME,
 };
 
@@ -79,6 +79,12 @@ pub struct ApiError {
     pub details: Option<Map<String, Value>>,
 }
 
+impl Serialize for ApiError {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.to_json_value().serialize(serializer)
+    }
+}
+
 impl ApiError {
     pub fn new(status: u16, code: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
@@ -116,6 +122,7 @@ impl ApiError {
                 obj.insert(k.clone(), v.clone());
             }
         }
+        obj.insert("errorCode".to_string(), Value::String(self.code.clone()));
         Value::Object(obj)
     }
 }
@@ -257,6 +264,8 @@ pub struct KanbanBoardResponse {
     pub folder_path: String,
     pub etag: String,
     pub version: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     pub columns: Vec<KanbanColumn>,
     pub order: HashMap<String, Vec<String>>,
     pub board_error: Option<String>,
@@ -267,6 +276,8 @@ pub struct KanbanBoardResponse {
 #[serde(rename_all = "camelCase")]
 pub struct KanbanConfigUpdateResponse {
     pub etag: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     pub columns: Vec<KanbanColumn>,
     pub order: HashMap<String, Vec<String>>,
     pub updated_cards: Vec<String>,
@@ -579,7 +590,7 @@ fn base64_encode(input: &[u8]) -> String {
 }
 
 pub fn create_empty_excalidraw_svg() -> String {
-    let payload = r##"{"type":"excalidraw","version":2,"source":"simp-md","elements":[],"appState":{"viewBackgroundColor":"#ffffff"},"files":{}}"##;
+    let payload = r##"{"type":"excalidraw","version":2,"source":"fovea","elements":[],"appState":{"viewBackgroundColor":"#ffffff"},"files":{}}"##;
     let encoded = base64_encode(payload.as_bytes());
     format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 800 600\" width=\"800\" height=\"600\"><metadata><!-- payload-type:application/vnd.excalidraw+json --><!-- payload-version:2 --><!-- payload-start -->{encoded}<!-- payload-end --></metadata><rect x=\"0\" y=\"0\" width=\"800\" height=\"600\" fill=\"#ffffff\"/></svg>\n"
@@ -1483,7 +1494,7 @@ impl FsService {
             .parent()
             .ok_or_else(|| ApiError::internal("Kunde inte avgöra filens mapp."))?;
         let tmp_name = format!(
-            ".simp-md-tmp-{}-{:012x}",
+            ".fovea-tmp-{}-{:012x}",
             std::process::id(),
             rand::random::<u64>() & 0xffff_ffff_ffff
         );
@@ -2076,6 +2087,7 @@ impl FsService {
     pub fn create_excalidraw(
         &self,
         raw_dir: &str,
+        name: Option<&str>,
         raw_base_name: &str,
         content: Option<&str>,
         auto_create_inbox_dir: &str,
@@ -2093,8 +2105,39 @@ impl FsService {
             ));
         }
 
-        let trimmed = raw_base_name.trim();
-        let stem = if !trimmed.is_empty() {
+        let trimmed = name.unwrap_or(raw_base_name).trim();
+        // The creation dialog supplies name; copies still use raw_base_name and can get a numbered suffix.
+        let has_exact_name = name.is_some() && !trimmed.is_empty();
+        let stem = if has_exact_name {
+            let stem = if trimmed.to_ascii_lowercase().ends_with(EXCALIDRAW_EXT) {
+                &trimmed[..trimmed.len() - EXCALIDRAW_EXT.len()]
+            } else {
+                trimmed
+            };
+            let sanitized: String = stem
+                .chars()
+                .map(|c| {
+                    if c.is_control()
+                        || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+                    {
+                        '-'
+                    } else {
+                        c
+                    }
+                })
+                .collect();
+            let sanitized = sanitized
+                .trim_start_matches(|c: char| c == '.' || c.is_whitespace())
+                .trim_end();
+            if sanitized.is_empty() {
+                return Err(ApiError::new(
+                    400,
+                    "invalid_filename",
+                    "Filnamnet får inte vara tomt.",
+                ));
+            }
+            sanitized.to_string()
+        } else if !trimmed.is_empty() {
             if trimmed.contains('/')
                 || trimmed.contains('\\')
                 || trimmed.contains('\0')
@@ -2158,44 +2201,40 @@ impl FsService {
                 format!("{stem}-{suffix}{EXCALIDRAW_EXT}")
             };
             let candidate = parent_real.join(&name);
-            if fs::symlink_metadata(&candidate).is_ok() {
-                suffix += 1;
-                if suffix > 999 {
-                    return Err(ApiError::new(
-                        500,
-                        "excalidraw_collision",
-                        "Kunde inte hitta ledigt skissnamn.",
-                    ));
+            if fs::symlink_metadata(&candidate).is_err() {
+                match OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&candidate)
+                {
+                    Ok(mut f) => {
+                        if let Err(e) = f.write_all(effective_content.as_bytes()).and_then(|_| f.flush()) {
+                            drop(f);
+                            let _ = fs::remove_file(&candidate);
+                            return Err(ApiError::internal(format!("Kunde inte skriva skissfil: {e}")));
+                        }
+                        break (name, candidate);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(e) => {
+                        return Err(ApiError::internal(format!("Kunde inte skapa skissfil: {e}")));
+                    }
                 }
-                continue;
             }
-            match OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&candidate)
-            {
-                Ok(mut f) => {
-                    if let Err(e) = f.write_all(effective_content.as_bytes()).and_then(|_| f.flush()) {
-                        drop(f);
-                        let _ = fs::remove_file(&candidate);
-                        return Err(ApiError::internal(format!("Kunde inte skriva skissfil: {e}")));
-                    }
-                    break (name, candidate);
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    suffix += 1;
-                    if suffix > 999 {
-                        return Err(ApiError::new(
-                            500,
-                            "excalidraw_collision",
-                            "Kunde inte hitta ledigt skissnamn.",
-                        ));
-                    }
-                    continue;
-                }
-                Err(e) => {
-                    return Err(ApiError::internal(format!("Kunde inte skapa skissfil: {e}")));
-                }
+            if has_exact_name {
+                return Err(ApiError::new(
+                    409,
+                    "already_exists",
+                    format!("Filen \"{name}\" finns redan."),
+                ));
+            }
+            suffix += 1;
+            if suffix > 999 {
+                return Err(ApiError::new(
+                    500,
+                    "excalidraw_collision",
+                    "Kunde inte hitta ledigt skissnamn.",
+                ));
             }
         };
 
@@ -2463,7 +2502,7 @@ impl FsService {
         &self,
         dir_real: &Path,
         desired_name: &str,
-        is_restore: bool,
+        restore_language: Option<crate::settings::Language>,
     ) -> Result<(String, PathBuf, bool), ApiError> {
         let (base, ext) = split_ext(desired_name);
         let first = dir_real.join(desired_name);
@@ -2472,12 +2511,19 @@ impl FsService {
         }
 
         for i in 2..=9999 {
-            let candidate_name = if !is_restore {
-                format!("{base}-{i}{ext}")
-            } else if i == 2 {
-                format!("{base} (återställd){ext}")
-            } else {
-                format!("{base} (återställd {}){ext}", i - 1)
+            let candidate_name = match restore_language {
+                None => format!("{base}-{i}{ext}"),
+                Some(language) => {
+                    let suffix = match language {
+                        crate::settings::Language::En => "restored",
+                        crate::settings::Language::Sv => "återställd",
+                    };
+                    if i == 2 {
+                        format!("{base} ({suffix}){ext}")
+                    } else {
+                        format!("{base} ({suffix} {}){ext}", i - 1)
+                    }
+                }
             };
             let candidate_path = dir_real.join(&candidate_name);
             if fs::symlink_metadata(&candidate_path).is_err() {
@@ -2535,7 +2581,7 @@ impl FsService {
         }
 
         let (dest_file_name, dest_path, _) =
-            self.pick_unique_path(&dest_dir_real, &file_name, false)?;
+            self.pick_unique_path(&dest_dir_real, &file_name, None)?;
 
         fs::rename(&source_real, &dest_path)
             .map_err(|e| ApiError::internal(format!("Kunde inte flytta till papperskorgen: {e}")))?;
@@ -2672,7 +2718,7 @@ impl FsService {
         }
     }
 
-    pub fn restore_trash_file(&self, raw_trash_path: &str) -> Result<TrashRestoreResponse, ApiError> {
+    pub fn restore_trash_file(&self, raw_trash_path: &str, language: crate::settings::Language) -> Result<TrashRestoreResponse, ApiError> {
         let segments = self.parse_relative_path(raw_trash_path, false)?;
         let file_name = segments.last().unwrap().clone();
         if !is_allowed_file(&file_name) {
@@ -2734,7 +2780,7 @@ impl FsService {
         }
 
         let (restored_name, dest_path, renamed) =
-            self.pick_unique_path(&dest_dir_real, &file_name, true)?;
+            self.pick_unique_path(&dest_dir_real, &file_name, Some(language))?;
 
         fs::rename(&source_real, &dest_path)
             .map_err(|e| ApiError::internal(format!("Kunde inte återställa filen: {e}")))?;
@@ -3259,7 +3305,7 @@ impl FsService {
             .parent()
             .ok_or_else(|| ApiError::internal("Kunde inte avgöra filens mapp."))?;
         let tmp_name = format!(
-            ".simp-md-tmp-{}-{:012x}",
+            ".fovea-tmp-{}-{:012x}",
             std::process::id(),
             rand::random::<u64>() & 0xffff_ffff_ffff
         );
@@ -3603,6 +3649,7 @@ impl FsService {
             folder_path: rel_path,
             etag: format_etag(&marker_meta),
             version: parsed_board.version,
+            description: parsed_board.description,
             columns: parsed_board.columns,
             order: parsed_board.order,
             board_error: marker_encoding_error.or(parsed_board.board_error),
@@ -3615,6 +3662,7 @@ impl FsService {
         raw_path: &str,
         create_folder: bool,
         assets_dir: &str,
+        language: crate::settings::Language,
     ) -> Result<KanbanBoardResponse, ApiError> {
         let (segments, rel_path, normalized_assets_dir) =
             self.validate_board_dir_segments(raw_path, assets_dir)?;
@@ -3686,7 +3734,7 @@ impl FsService {
         };
 
         let marker_abs = dir_real.join(KANBAN_FILE_NAME);
-        let initial_content = serialize_new_kanban_board_file(None, None)
+        let initial_content = serialize_new_kanban_board_file(Some(&default_kanban_columns(language)), None)
             .map_err(|e| ApiError::internal(format!("Kunde inte skapa brädfil: {e}")))?;
         let mut handle = match OpenOptions::new()
             .write(true)
@@ -3740,6 +3788,7 @@ impl FsService {
         &self,
         raw_path: &str,
         expected_etag: &str,
+        description: Option<Option<String>>,
         columns: Option<Vec<KanbanColumn>>,
         order: Option<HashMap<String, Vec<String>>>,
         rename_columns: Option<Vec<KanbanColumnRenamePair>>,
@@ -3792,11 +3841,22 @@ impl FsService {
             let update_columns = columns.is_some();
             let next_columns = columns.unwrap_or(parsed.columns);
             let next_order = order.unwrap_or(parsed.order);
+            let desc_opt = description.as_ref().map(|inner| inner.as_deref());
+            let rename_pairs: Vec<(String, String)> = rename_columns
+                .as_ref()
+                .map(|list| {
+                    list.iter()
+                        .map(|p| (p.from.clone(), p.to.clone()))
+                        .collect()
+                })
+                .unwrap_or_default();
             let next_raw = update_kanban_board_file_with_opts(
                 marker_raw,
                 &next_columns,
                 &next_order,
                 update_columns,
+                desc_opt,
+                &rename_pairs,
             )
             .map_err(|e| ApiError::new(400, "invalid_board_config", e))?;
 
@@ -3891,6 +3951,7 @@ impl FsService {
         let reparsed = parse_kanban_board_file(&next_raw);
         Ok(KanbanConfigUpdateResponse {
             etag: new_etag,
+            description: reparsed.description,
             columns: reparsed.columns,
             order: reparsed.order,
             updated_cards,
@@ -4243,10 +4304,10 @@ mod tests {
 
         // Create file at original path, then restore t1 -> gets (återställd) suffix
         svc.create_file("notes", "a.md", "v3").unwrap();
-        let restored = svc.restore_trash_file("notes/a.md").unwrap();
+        let restored = svc.restore_trash_file("notes/a.md", crate::settings::Language::En).unwrap();
         assert!(restored.renamed);
-        assert_eq!(restored.name, "a (återställd).md");
-        assert_eq!(restored.restored_path, "notes/a (återställd).md");
+        assert_eq!(restored.name, "a (restored).md");
+        assert_eq!(restored.restored_path, "notes/a (restored).md");
     }
 
     #[test]
@@ -4623,7 +4684,7 @@ mod tests {
         assert_eq!(t2.trashed_path, "Arkiv/skiss-2.png");
 
         fs::write(svc.root_real_path.join("Arkiv").join("skiss.png"), b"png3").unwrap();
-        let rest = svc.restore_trash_file("Arkiv/skiss.png").unwrap();
+        let rest = svc.restore_trash_file("Arkiv/skiss.png", crate::settings::Language::Sv).unwrap();
         assert_eq!(rest.restored_path, "Arkiv/skiss (återställd).png");
 
         // Släng rapport.pdf
@@ -4732,9 +4793,9 @@ mod tests {
         assert_eq!(get_file_category("vanlig.SVG"), Some(FileCategory::Image));
         assert_eq!(get_file_category(".excalidraw.svg"), None);
 
-        let c1 = svc.create_excalidraw("", "Flode", None, "").unwrap();
+        let c1 = svc.create_excalidraw("", None, "Flode", None, "").unwrap();
         assert_eq!(c1.name, "Flode.excalidraw.svg");
-        let c2 = svc.create_excalidraw("", "Flode", None, "").unwrap();
+        let c2 = svc.create_excalidraw("", None, "Flode", None, "").unwrap();
         assert_eq!(c2.name, "Flode-2.excalidraw.svg");
 
         // Låst dubbeländelse åt båda hållen

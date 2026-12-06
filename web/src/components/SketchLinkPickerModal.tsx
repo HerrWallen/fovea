@@ -1,3 +1,4 @@
+import { translate } from '../i18n/translations';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Folder, MagnifyingGlass, ScribbleLoop, X } from '@phosphor-icons/react';
 import { isExcalidrawFileName } from '../lib/file-types';
@@ -115,7 +116,7 @@ export function SketchLinkPickerModal({
       className="modal-backdrop doc-link-picker-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="Infoga befintlig skiss"
+      aria-label={translate('toolbar.insertExistingSketch')}
       onClick={(e) => {
         if (e.target === e.currentTarget) onCancel();
       }}
@@ -124,30 +125,30 @@ export function SketchLinkPickerModal({
         <div className="modal-header">
           <h2 className="modal-title">
             <ScribbleLoop size={16} weight="regular" />
-            <span>Infoga befintlig skiss</span>
+            <span>{translate('toolbar.insertExistingSketch')}</span>
           </h2>
-          <button type="button" className="icon-btn" onClick={onCancel} aria-label="Stäng">
+          <button type="button" className="icon-btn" onClick={onCancel} aria-label={translate('workspace.close')}>
             <X size={15} weight="regular" />
           </button>
         </div>
 
         <div className="modal-body doc-link-picker-body">
           {zoomedDir && (
-            <div className="doc-link-picker-scope" role="group" aria-label="Sökomfång">
+            <div className="doc-link-picker-scope" role="group" aria-label={translate('bigSearchModal.searchScope')}>
               <button
                 type="button"
                 className={`doc-link-scope-btn ${scope === 'zoom' ? 'is-active' : ''}`}
                 onClick={() => setScope('zoom')}
               >
                 <Folder size={13} weight="regular" />
-                <span>Inom {getBaseName(zoomedDir)}</span>
+                <span>{translate('sketchLinkPickerModal.within')} {getBaseName(zoomedDir)}</span>
               </button>
               <button
                 type="button"
                 className={`doc-link-scope-btn ${scope === 'all' ? 'is-active' : ''}`}
                 onClick={() => setScope('all')}
               >
-                <span>Hela {rootLabel}</span>
+                <span>{translate('documentLinkPickerModal.entire')} {rootLabel}</span>
               </button>
             </div>
           )}
@@ -158,7 +159,7 @@ export function SketchLinkPickerModal({
               ref={inputRef}
               type="search"
               className="text-input doc-link-picker-input"
-              placeholder="Sök bland skisser (.excalidraw.svg)…"
+              placeholder={translate('sketchLinkPickerModal.searchSketchesExcalidrawSvg')}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => {
@@ -183,12 +184,12 @@ export function SketchLinkPickerModal({
             />
           </div>
 
-          <div ref={listRef} className="doc-link-picker-list" role="listbox" aria-label="Skisser">
+          <div ref={listRef} className="doc-link-picker-list" role="listbox" aria-label={translate('sketchLinkPickerModal.sketches')}>
             {filteredSketches.length === 0 ? (
               <div className="doc-link-picker-empty">
                 {allSketches.length === 0
-                  ? 'Det finns inga skisser (.excalidraw.svg) i projektet ännu.'
-                  : 'Inga skisser matchar sökningen.'}
+                  ? translate('sketchLinkPickerModal.thereAreNoSketchesExcalidrawSvg')
+                  : translate('sketchLinkPickerModal.noSketchesMatchTheSearch')}
               </div>
             ) : (
               filteredSketches.map((filePath, idx) => {

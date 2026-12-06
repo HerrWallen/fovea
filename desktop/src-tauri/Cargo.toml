@@ -1,13 +1,13 @@
 [package]
-name = "simp-md-desktop"
-version = "0.1.0"
-description = "Lokal macOS-datorapp för simp-md"
-authors = ["simp-md"]
+name = "fovea-desktop"
+version = "0.1.39"
+description = "Lokal macOS-datorapp för Fovea"
+authors = ["Fovea"]
 edition = "2021"
 rust-version = "1.77"
 
 [lib]
-name = "simp_md_desktop_lib"
+name = "fovea_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

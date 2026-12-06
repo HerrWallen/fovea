@@ -4,7 +4,18 @@
     var isDesktop = Boolean(window.__TAURI_INTERNALS__ || window.__TAURI__);
     var mode = 'system';
     try {
-      var storedMode = window.localStorage.getItem('simp-md:theme-mode');
+      var storage = window.localStorage;
+      var language = storage.getItem('fovea:language');
+      if (language === null) {
+        for (var index = 0; index < storage.length; index++) {
+          if ((storage.key(index) || '').indexOf('simp-md:') === 0) {
+            language = 'sv';
+            break;
+          }
+        }
+      }
+      root.lang = language === 'sv' ? 'sv' : 'en';
+      var storedMode = storage.getItem('fovea:theme-mode') ?? storage.getItem('simp-md:theme-mode');
       if (storedMode === 'light' || storedMode === 'dark' || storedMode === 'system') {
         mode = storedMode;
       }
@@ -31,7 +42,7 @@
     if (isDesktop) {
       root.setAttribute('data-desktop', 'true');
       try {
-        var palette = window.localStorage.getItem('simp-md:palette');
+        var palette = window.localStorage.getItem('fovea:palette') ?? window.localStorage.getItem('simp-md:palette');
         if (palette && /^[a-z0-9-]{1,32}$/.test(palette)) {
           root.setAttribute('data-palette', palette);
         }

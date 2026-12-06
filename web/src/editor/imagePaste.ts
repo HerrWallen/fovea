@@ -7,7 +7,8 @@ import {
   Transaction,
   TransactionSpec,
 } from '@codemirror/state';
-import { IMAGE_UPLOAD_PLACEHOLDER } from '../lib/image-paste';
+import { translate } from '../i18n/translations';
+import { imageUploadPlaceholder } from '../lib/image-paste';
 
 export interface PlaceholderSpan {
   from: number;
@@ -76,13 +77,14 @@ export function buildInsertPlaceholdersTransaction(
   to: number,
   tokens: string[],
 ): TransactionSpec {
-  const blockText = tokens.map(() => IMAGE_UPLOAD_PLACEHOLDER).join('\n');
+  const placeholder = imageUploadPlaceholder(translate('imagePaste.uploading'));
+  const blockText = tokens.map(() => placeholder).join('\n');
   const effects = tokens.map((token, idx) => {
-    const start = from + idx * (IMAGE_UPLOAD_PLACEHOLDER.length + 1);
+    const start = from + idx * (placeholder.length + 1);
     return addUploadPlaceholderEffect.of({
       token,
       from: start,
-      to: start + IMAGE_UPLOAD_PLACEHOLDER.length,
+      to: start + placeholder.length,
     });
   });
 

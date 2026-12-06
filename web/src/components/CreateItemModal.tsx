@@ -1,3 +1,4 @@
+import { translate } from '../i18n/translations';
 import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { FileText, Folder, Kanban, Plus, ScribbleLoop, X } from '@phosphor-icons/react';
 import {
@@ -16,13 +17,20 @@ interface CreateItemModalProps {
   rootLabel: string;
   autoFocusName?: boolean;
   enableKanban?: boolean;
+  enableSketch?: boolean;
   busy: boolean;
   error: string | null;
   onSubmit: (mode: CreateItemMode, targetDir: string, name: string) => void;
   onCreateSubfolder: (parentDir: string, folderName: string) => Promise<string>;
-  onCreateSketch?: (targetDir: string) => void;
   onCancel: () => void;
 }
+
+const modeLabelKeys = {
+  file: { name: 'createItemModal.filename', placeholder: 'createItemModal.filename2', submit: 'createItemModal.createFile' },
+  folder: { name: 'createItemModal.folderName', placeholder: 'createItemModal.folderName2', submit: 'createItemModal.createFolder' },
+  kanban: { name: 'createItemModal.boardName', placeholder: 'createItemModal.boardName2', submit: 'createItemModal.createBoard' },
+  sketch: { name: 'createItemModal.sketchName', placeholder: 'createItemModal.sketchPlaceholder', submit: 'createItemModal.createSketch' },
+} as const;
 
 export function CreateItemModal({
   initialMode,
@@ -33,14 +41,15 @@ export function CreateItemModal({
   rootLabel,
   autoFocusName = true,
   enableKanban = false,
+  enableSketch = false,
   busy,
   error,
   onSubmit,
   onCreateSubfolder,
-  onCreateSketch,
   onCancel,
 }: CreateItemModalProps) {
-  const [mode, setMode] = useState<CreateItemMode>(initialMode);
+  const [selectedMode, setMode] = useState<CreateItemMode>(initialMode);
+  const mode = selectedMode === 'sketch' && !enableSketch ? 'file' : selectedMode;
   const [name, setName] = useState('');
   const [hasManualNav, setHasManualNav] = useState(false);
   const [inlineCreateOpen, setInlineCreateOpen] = useState(false);
@@ -63,7 +72,7 @@ export function CreateItemModal({
   }, [autoFocusName]);
 
   const trimmedName = name.trim();
-  const canSubmit = !busy && !inlineCreateOpen && trimmedName.length > 0;
+  const canSubmit = !busy && !inlineCreateOpen && (mode === 'sketch' || trimmedName.length > 0);
 
   const triggerSubmit = useCallback(() => {
     if (!canSubmit) return;
@@ -89,7 +98,7 @@ export function CreateItemModal({
   }, [busy, inlineCreateOpen, onCancel, triggerSubmit]);
 
   const handleModeChange = (nextMode: CreateItemMode) => {
-    if (busy || nextMode === mode) return;
+    if (busy || nextMode === selectedMode) return;
     setMode(nextMode);
     setTargetDir((prevDir) =>
       resolveDirOnModeChange({
@@ -131,7 +140,7 @@ export function CreateItemModal({
       className="modal-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="Skapa ny fil eller mapp"
+      aria-label={translate('createItemModal.createNew')}
       onClick={(e) => {
         if (e.target === e.currentTarget && !busy) {
           onCancel();
@@ -142,14 +151,14 @@ export function CreateItemModal({
         <div className="modal-header">
           <h2 className="modal-title">
             <Plus size={16} weight="regular" />
-            <span>Skapa ny</span>
+            <span>{translate('createItemModal.createNew')}</span>
           </h2>
           <button
             type="button"
             className="icon-btn"
             onClick={onCancel}
             disabled={busy}
-            aria-label="Stäng"
+            aria-label={translate('workspace.close')}
           >
             <X size={15} weight="regular" />
           </button>
@@ -157,7 +166,7 @@ export function CreateItemModal({
 
         <form className="modal-form-shell" onSubmit={handleFormSubmit}>
           <div className="modal-body create-modal-body">
-            <div className="create-mode-segmented" role="tablist" aria-label="Typ att skapa">
+            <div className="create-mode-segmented" role="tablist" aria-label={translate('createItemModal.itemType')}>
               <button
                 type="button"
                 role="tab"
@@ -167,7 +176,7 @@ export function CreateItemModal({
                 onClick={() => handleModeChange('file')}
               >
                 <FileText size={14} weight={mode === 'file' ? 'duotone' : 'regular'} />
-                <span>Ny fil</span>
+                <span>{translate('createItemModal.newFile')}</span>
               </button>
               <button
                 type="button"
@@ -178,7 +187,7 @@ export function CreateItemModal({
                 onClick={() => handleModeChange('folder')}
               >
                 <Folder size={14} weight={mode === 'folder' ? 'duotone' : 'regular'} />
-                <span>Ny mapp</span>
+                <span>{translate('createItemModal.newFolder')}</span>
               </button>
               {enableKanban && (
                 <button
@@ -190,7 +199,20 @@ export function CreateItemModal({
                   onClick={() => handleModeChange('kanban')}
                 >
                   <Kanban size={14} weight={mode === 'kanban' ? 'duotone' : 'regular'} />
-                  <span>Ny kanbanbräda</span>
+                  <span>{translate('createItemModal.newKanbanBoard')}</span>
+                </button>
+              )}
+              {enableSketch && (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={mode === 'sketch'}
+                  className={`create-mode-btn ${mode === 'sketch' ? 'is-active' : ''}`}
+                  disabled={busy}
+                  onClick={() => handleModeChange('sketch')}
+                >
+                  <ScribbleLoop size={14} weight={mode === 'sketch' ? 'duotone' : 'regular'} />
+                  <span>{translate('createItemModal.newSketch')}</span>
                 </button>
               )}
             </div>
@@ -199,20 +221,8 @@ export function CreateItemModal({
               ref={nameInputRef}
               type="text"
               className="text-input"
-              placeholder={
-                mode === 'file'
-                  ? 'Filnamn…'
-                  : mode === 'kanban'
-                    ? 'Namn på brädan…'
-                    : 'Mappnamn…'
-              }
-              aria-label={
-                mode === 'file'
-                  ? 'Filnamn'
-                  : mode === 'kanban'
-                    ? 'Brädnamn'
-                    : 'Mappnamn'
-              }
+              placeholder={translate(modeLabelKeys[mode].placeholder)}
+              aria-label={translate(modeLabelKeys[mode].name)}
               value={name}
               onChange={(e) => setName(e.target.value)}
               disabled={busy}
@@ -223,7 +233,7 @@ export function CreateItemModal({
               currentDir={targetDir}
               rootLabel={rootLabel}
               inboxDir={inboxDir}
-              allowCreateSubfolder={mode === 'file'}
+              allowCreateSubfolder={mode === 'file' || mode === 'sketch'}
               autoFocusFilter={false}
               busy={busy}
               onChangeDir={handleChangeDir}
@@ -243,29 +253,11 @@ export function CreateItemModal({
           </div>
 
           <div className="modal-footer">
-            {onCreateSketch && (
-              <button
-                type="button"
-                className="btn create-sketch-shortcut-btn"
-                disabled={busy}
-                onClick={() => onCreateSketch(targetDir)}
-                title="Skapar direkt en fristående .excalidraw.svg-skiss i vald mapp"
-              >
-                <ScribbleLoop size={14} weight="regular" />
-                <span>Ny skiss</span>
-              </button>
-            )}
             <button type="button" className="btn" onClick={onCancel} disabled={busy}>
-              Avbryt
+              {translate('workspace.cancel')}
             </button>
             <button type="submit" className="btn btn-primary" disabled={!canSubmit}>
-              {busy
-                ? 'Skapar…'
-                : mode === 'file'
-                  ? 'Skapa fil'
-                  : mode === 'kanban'
-                    ? 'Skapa bräda'
-                    : 'Skapa mapp'}
+              {busy ? translate('createItemModal.creating') : translate(modeLabelKeys[mode].submit)}
             </button>
           </div>
         </form>

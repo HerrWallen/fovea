@@ -96,7 +96,7 @@ describe('desktop tab engine (web/src/lib/tabs.ts)', () => {
     expect(d1.reusedExisting).toBe(false);
     expect(state.tabs).toHaveLength(2);
     expect(getActiveTab(state)?.isDraft).toBe(true);
-    expect(getTabTitle(getActiveTab(state)!)).toBe('Ny anteckning');
+    expect(getTabTitle(getActiveTab(state)!)).toBe('New note');
 
     // Pressing + again while active tab is already an empty draft reuses it
     const d2 = openDraftTab(state, 'draft-2');

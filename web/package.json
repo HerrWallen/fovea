@@ -1,6 +1,6 @@
 {
-  "name": "@simp-md/web",
-  "version": "0.1.0",
+  "name": "@fovea/web",
+  "version": "0.1.39",
   "private": true,
   "type": "module",
   "scripts": {
@@ -22,6 +22,8 @@
     "@dnd-kit/sortable": "^10.0.0",
     "@dnd-kit/utilities": "^3.2.2",
     "@excalidraw/excalidraw": "^0.18.1",
+    "@fontsource/libre-baskerville": "^5.3.1",
+    "@fontsource/space-mono": "^5.3.1",
     "@phosphor-icons/react": "^2.1.10",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"

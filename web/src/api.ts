@@ -1,3 +1,4 @@
+import { getActiveLanguage, translate, translateError } from './i18n/translations';
 import {
   isAiProviderId,
   type AiPromptMode,
@@ -165,17 +166,21 @@ function parseJsonResponse<T>(status: number, text: string, defaultCode = 'reque
   let data: Record<string, unknown> = {};
   if (text) {
     try {
-      data = JSON.parse(text) as Record<string, unknown>;
+      const parsed: unknown = JSON.parse(text);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        data = parsed as Record<string, unknown>;
+      }
     } catch {
       // Non-JSON response fallback
     }
   }
 
   if (status < 200 || status >= 300) {
+    const errorCode = typeof data.errorCode === 'string' ? data.errorCode : data.error;
     throw new ApiError(
       status,
-      typeof data.error === 'string' ? data.error : defaultCode,
-      typeof data.message === 'string' ? data.message : `Fel ${status}`,
+      typeof errorCode === 'string' ? errorCode : defaultCode,
+      typeof data.message === 'string' ? data.message : `HTTP ${status}`,
       typeof data.currentEtag === 'string' ? data.currentEtag : undefined,
       typeof data.size === 'number' ? data.size : undefined,
       typeof data.maxBytes === 'number' ? data.maxBytes : undefined,
@@ -275,7 +280,7 @@ export function listTrash(): Promise<{ items: TrashItem[] }> {
 export function restoreTrashFile(trashPath: string): Promise<TrashRestoreResponse> {
   return requestJson<TrashRestoreResponse>('/api/trash/restore', {
     method: 'POST',
-    body: JSON.stringify({ trashPath }),
+    body: JSON.stringify({ trashPath, language: getActiveLanguage() }),
   });
 }
 
@@ -315,16 +320,11 @@ export function createInboxFile(content: string): Promise<FileResponse> {
 
 export function createExcalidraw(
   dir = '',
-  baseName = '',
-  content?: string,
+  { name, baseName, content }: { name?: string; baseName?: string; content?: string } = {},
 ): Promise<FileResponse> {
   return requestJson<FileResponse>('/api/excalidraw', {
     method: 'POST',
-    body: JSON.stringify({
-      dir,
-      baseName: baseName || undefined,
-      content: content !== undefined ? content : undefined,
-    }),
+    body: JSON.stringify({ dir, name, baseName, content }),
   });
 }
 
@@ -338,7 +338,7 @@ export function createOrConvertKanbanBoard(
 ): Promise<KanbanBoardResponse> {
   return requestJson<KanbanBoardResponse>('/api/board', {
     method: 'POST',
-    body: JSON.stringify({ path: folderPath, createFolder }),
+    body: JSON.stringify({ path: folderPath, createFolder, language: getActiveLanguage() }),
   });
 }
 
@@ -352,6 +352,7 @@ export function deactivateKanbanBoard(folderPath: string): Promise<{ deactivated
 export function updateKanbanConfig(params: {
   path: string;
   expectedEtag: string;
+  description?: string | null;
   columns?: KanbanColumn[];
   order?: Record<string, string[]>;
   renameColumns?: Array<{ from: string; to: string }>;
@@ -591,7 +592,7 @@ export async function streamAiChat(
             callbacks.onDone(evt.finishReason ?? null);
             finish();
           } else if (evt.type === 'error') {
-            callbacks.onError(evt.message);
+            callbacks.onError(translateError(evt));
             finish();
           }
         },
@@ -601,7 +602,7 @@ export async function streamAiChat(
           return;
         }
         callbacks.onError(
-          typeof err === 'string' ? err : err instanceof Error ? err.message : 'Kunde inte starta AI-anropet.',
+          translateError(err, translate('api.couldNotStartTheAiRequest')),
         );
         finish();
       });
@@ -609,7 +610,7 @@ export async function streamAiChat(
   }
 
   if (!isAiProviderId(req.providerId)) {
-    callbacks.onError('Ogiltig AI-leverantör.');
+    callbacks.onError(translate('api.invalidAiProvider'));
     return;
   }
 
@@ -624,7 +625,7 @@ export async function streamAiChat(
   } catch (err) {
     if (callbacks.signal.aborted) return;
     callbacks.onError(
-      err instanceof Error ? err.message : 'Nätverksfel vid AI-anrop.',
+      translateError(err, translate('api.networkErrorDuringTheAiRequest')),
     );
     return;
   }
@@ -635,16 +636,16 @@ export async function streamAiChat(
       parseJsonResponse<unknown>(res.status, text, 'ai_chat_failed');
     } catch (err) {
       if (err instanceof ApiError) {
-        callbacks.onError(err.message);
+        callbacks.onError(translateError(err));
         return;
       }
     }
-    callbacks.onError(`AI-anropet misslyckades (HTTP ${res.status}).`);
+    callbacks.onError(translate('api.theAiRequestFailedHttp', { value1: res.status }));
     return;
   }
 
   if (!res.body) {
-    callbacks.onError('Servern skickade inget strömningssvar.');
+    callbacks.onError(translate('api.theServerDidNotSendA'));
     return;
   }
 
@@ -671,9 +672,10 @@ export async function streamAiChat(
             done?: boolean;
             finishReason?: string | null;
             error?: string;
+            errorCode?: string;
           };
-          if (parsed.error) {
-            callbacks.onError(parsed.error);
+          if (parsed.errorCode || parsed.error) {
+            callbacks.onError(translateError(parsed));
             return;
           }
           if (parsed.delta) {
@@ -689,12 +691,12 @@ export async function streamAiChat(
       }
     }
     if (!callbacks.signal.aborted) {
-      callbacks.onError('Strömningen från servern avbröts innan svaret blev klart.');
+      callbacks.onError(translate('api.theStreamEndedBeforeTheResponse'));
     }
   } catch (err) {
     if (callbacks.signal.aborted) return;
     callbacks.onError(
-      err instanceof Error ? err.message : 'Strömningen avbröts oväntat.',
+      translateError(err, translate('api.theStreamEndedUnexpectedly')),
     );
   }
 }

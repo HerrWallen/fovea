@@ -1,7 +1,10 @@
+import { translate, translateError } from '../i18n/translations';
 import { useEffect, useState } from 'react';
 import { ArrowSquareOut } from '@phosphor-icons/react';
 import { buildAssetUrl } from '../api';
 import { FileCard } from './FileCard';
+
+class PdfPreviewError extends Error {}
 
 interface PdfViewerProps {
   filePath: string;
@@ -44,12 +47,12 @@ export function PdfViewer({
         .then(async (res) => {
           if (!res.ok) {
             if (res.status === 422) {
-              throw new Error('PDF-filen är trasig eller ofullständig och kan inte förhandsvisas.');
+              throw new PdfPreviewError(translate('pdfViewer.thePdfIsDamagedOrIncomplete'));
             }
             if (res.status === 413) {
-              throw new Error('PDF-filen överskrider maxgränsen för visning i appen.');
+              throw new PdfPreviewError(translate('pdfViewer.thePdfExceedsTheInApp'));
             }
-            throw new Error('Kunde inte läsa PDF-filen.');
+            throw new PdfPreviewError(translate('pdfViewer.couldNotReadThePdf'));
           }
           const blob = await res.blob();
           if (cancelled) return;
@@ -60,7 +63,7 @@ export function PdfViewer({
           if (cancelled) return;
 
           if (blob.size < 5 || headText !== '%PDF-' || !tailText.includes('%%EOF')) {
-            throw new Error('PDF-filen är trasig eller ofullständig och kan inte förhandsvisas.');
+            throw new PdfPreviewError(translate('pdfViewer.thePdfIsDamagedOrIncomplete'));
           }
 
           const pdfBlob =
@@ -74,9 +77,7 @@ export function PdfViewer({
           setViewerState({
             status: 'error',
             reason:
-              err instanceof Error && err.message
-                ? err.message
-                : 'PDF-filen kunde inte visas i fönstret.',
+              translateError(err, err instanceof PdfPreviewError ? err.message : translate('pdfViewer.couldNotDisplayThePdfIn')),
           });
         });
     } else {
@@ -85,12 +86,12 @@ export function PdfViewer({
           if (cancelled) return;
           if (!res.ok) {
             if (res.status === 422) {
-              throw new Error('PDF-filen är trasig eller ofullständig och kan inte förhandsvisas.');
+              throw new PdfPreviewError(translate('pdfViewer.thePdfIsDamagedOrIncomplete'));
             }
             if (res.status === 413) {
-              throw new Error('PDF-filen överskrider maxgränsen för visning i appen.');
+              throw new PdfPreviewError(translate('pdfViewer.thePdfExceedsTheInApp'));
             }
-            throw new Error('Kunde inte läsa PDF-filen.');
+            throw new PdfPreviewError(translate('pdfViewer.couldNotReadThePdf'));
           }
           setViewerState({ status: 'ready', frameUrl: assetUrl });
         })
@@ -100,9 +101,7 @@ export function PdfViewer({
           setViewerState({
             status: 'error',
             reason:
-              err instanceof Error && err.message
-                ? err.message
-                : 'PDF-filen kunde inte visas.',
+              translateError(err, err instanceof PdfPreviewError ? err.message : translate('pdfViewer.couldNotDisplayThePdf')),
           });
         });
     }
@@ -123,7 +122,7 @@ export function PdfViewer({
         fileName={fileName}
         filePath={filePath}
         size={size}
-        primaryLabel="Öppna PDF"
+        primaryLabel={translate('pdfViewer.openPdf')}
         primaryKind="open"
         primaryHref={assetUrl}
       />
@@ -138,7 +137,7 @@ export function PdfViewer({
         size={size}
         reason={viewerState.reason}
         isError
-        primaryLabel={isDesktopApp ? 'Öppna i standardapp' : 'Ladda ned'}
+        primaryLabel={isDesktopApp ? translate('workspace.openInDefaultApp') : translate('workspace.download')}
         primaryKind={isDesktopApp ? 'open' : 'download'}
         primaryHref={isDesktopApp ? undefined : downloadUrl}
         onPrimaryAction={isDesktopApp ? onOpenInDefaultApp : undefined}
@@ -157,12 +156,12 @@ export function PdfViewer({
               onClick={onOpenInDefaultApp}
             >
               <ArrowSquareOut size={14} weight="regular" />
-              <span>Öppna i standardapp</span>
+              <span>{translate('workspace.openInDefaultApp')}</span>
             </button>
           )}
         </div>
         {viewerState.status === 'loading' ? (
-          <div className="empty-state">Läser PDF…</div>
+          <div className="empty-state">{translate('pdfViewer.loadingPdf')}</div>
         ) : (
           <iframe
             key={viewerState.frameUrl}
@@ -186,11 +185,11 @@ export function PdfViewer({
           className="btn pdf-action-btn"
         >
           <ArrowSquareOut size={14} weight="regular" />
-          <span>Öppna i ny flik</span>
+          <span>{translate('bigSearchModal.openInNewTab')}</span>
         </a>
       </div>
       {viewerState.status === 'loading' ? (
-        <div className="empty-state">Läser PDF…</div>
+        <div className="empty-state">{translate('pdfViewer.loadingPdf')}</div>
       ) : (
         <iframe
           key={viewerState.frameUrl}

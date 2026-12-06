@@ -1,3 +1,4 @@
+import { translate, translateError, type TranslationKey } from '../i18n/translations';
 import {
   DndContext,
   DragEndEvent,
@@ -33,7 +34,7 @@ import {
   Warning,
   X,
 } from '@phosphor-icons/react';
-import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ApiError,
   createFile,
@@ -68,16 +69,17 @@ import {
   resolveCardColumnKey,
   UNKNOWN_STATUS_COLUMN_ID,
 } from '../lib/kanban';
+import { createKanbanCardClicks, type KanbanCardAction } from '../lib/kanban-card-actions';
 import { getBaseName } from '../lib/storage';
 import { KanbanColumnsModal } from './KanbanColumnsModal';
-import { KanbanQuickPanel } from './KanbanQuickPanel';
+import { KanbanQuickPanel, type KanbanQuickPanelHandle } from './KanbanQuickPanel';
 
 interface KanbanBoardViewProps {
   folderPath: string;
   isOnline: boolean;
   dirtyTabPaths: Set<string>;
   externalRefreshNonce: number;
-  onOpenFileInEditor: (filePath: string) => void | Promise<void>;
+  onOpenFileInEditor: (filePath: string) => Promise<{ ok: boolean; error?: string }>;
   onOpenConflictCompare: (filePath: string, mineContentOverride?: string) => void | Promise<void>;
   onCardRenamed: (oldPath: string, newPath: string, newName: string) => void;
   onTrashCardFile: (cardPath: string) => Promise<void>;
@@ -85,11 +87,11 @@ interface KanbanBoardViewProps {
   onDeactivateBoard: (folderPath: string) => void;
 }
 
-const PRIORITY_LABELS: Record<KanbanPriority, string> = {
-  låg: 'Låg',
-  normal: 'Normal',
-  hög: 'Hög',
-  brådskande: 'Brådskande',
+const PRIORITY_LABELS: Record<KanbanPriority, TranslationKey> = {
+  låg: 'kanban.low',
+  normal: 'kanban.normal',
+  hög: 'kanban.high',
+  brådskande: 'kanban.urgent',
 };
 
 function columnDroppableId(colKey: string): string {
@@ -167,7 +169,7 @@ interface SortableKanbanCardProps {
   relations: KanbanCardRelationSummary | undefined;
   isSelected: boolean;
   dragDisabled: boolean;
-  onSelect: (card: KanbanCardItem) => void;
+  onActivate: (cardPath: string, source: 'pointer' | 'keyboard') => void;
 }
 
 function CardContentInner({
@@ -184,9 +186,9 @@ function CardContentInner({
         {card.metadata.priority && (
           <span
             className={`kanban-priority-badge is-${card.metadata.priority}`}
-            title={`Prioritet: ${PRIORITY_LABELS[card.metadata.priority]}`}
+            title={translate('kanban.priorityBadge', { priority: translate(PRIORITY_LABELS[card.metadata.priority]) })}
           >
-            {PRIORITY_LABELS[card.metadata.priority]}
+            {translate(PRIORITY_LABELS[card.metadata.priority])}
           </span>
         )}
       </div>
@@ -212,51 +214,50 @@ function CardContentInner({
           {card.yamlError && (
             <span className="kanban-card-chip is-danger" title={card.yamlError}>
               <Warning size={12} weight="bold" />
-              <span>Ogiltig YAML</span>
+              <span>{translate('kanban.invalidYaml')}</span>
             </span>
           )}
           {relations?.isBlocked && (
             <span
               className="kanban-card-chip is-blocked"
-              title={`Blockerad av: ${relations.blockers
+              title={translate('kanban.blockedBy', { value1: relations.blockers
                 .filter((b) => b.isUnsolved)
                 .map((b) => b.resolvedCard?.title ?? b.raw)
-                .join(', ')}`}
+                .join(', ') })}
             >
               <Prohibit size={12} weight="bold" />
-              <span>Blockerad</span>
+              <span>{translate('kanban.blocked')}</span>
             </span>
           )}
           {(relations?.hasParentCycle || relations?.hasBlockedByCycle) && (
             <span
               className="kanban-card-chip is-warning"
-              title="Cirkulär relation upptäckt i YAML"
+              title={translate('kanban.circularRelationshipDetectedInYaml')}
             >
               <Warning size={12} weight="regular" />
-              <span>Cykel</span>
+              <span>{translate('kanban.cycle')}</span>
             </span>
           )}
           {relations?.hasBrokenRef && (
             <span
               className="kanban-card-chip is-warning"
-              title="Bruten referens till saknat kort"
+              title={translate('kanban.brokenReferenceToAMissingCard')}
             >
               <LinkBreak size={12} weight="regular" />
-              <span>Bruten ref</span>
+              <span>{translate('kanban.brokenRef')}</span>
             </span>
           )}
           {relations && relations.childrenTotal > 0 && (
-            <span className="kanban-card-chip is-progress" title="Klara delkort">
+            <span className="kanban-card-chip is-progress" title={translate('kanban.completedSubtasks')}>
               <GitBranch size={12} weight="regular" />
               <span>
-                {relations.childrenDone}/{relations.childrenTotal} klara
-              </span>
+                {relations.childrenDone}/{relations.childrenTotal} {translate('kanban.done')}</span>
             </span>
           )}
           {card.metadata.archived && (
             <span className="kanban-card-chip is-archived">
               <Archive size={12} weight="regular" />
-              <span>Arkiverad</span>
+              <span>{translate('kanban.archived')}</span>
             </span>
           )}
         </div>
@@ -270,7 +271,7 @@ function SortableKanbanCard({
   relations,
   isSelected,
   dragDisabled,
-  onSelect,
+  onActivate,
 }: SortableKanbanCardProps) {
   const {
     attributes,
@@ -300,11 +301,11 @@ function SortableKanbanCard({
       className={`kanban-card ${isSelected ? 'is-selected' : ''} ${
         isDragging ? 'is-dragging' : ''
       } ${card.metadata.archived ? 'is-archived' : ''}`}
-      onClick={() => onSelect(card)}
+      onClick={(e) => onActivate(card.path, e.detail === 0 ? 'keyboard' : 'pointer')}
       onKeyDown={(e) => {
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
-          onSelect(card);
+          if (!e.repeat) onActivate(card.path, 'keyboard');
         }
       }}
     >
@@ -316,6 +317,7 @@ function SortableKanbanCard({
 interface DroppableColumnProps {
   colKey: string;
   title: string;
+  description?: string;
   done: boolean;
   isUnknown?: boolean;
   totalCount: number;
@@ -325,12 +327,13 @@ interface DroppableColumnProps {
   dragDisabled: boolean;
   canCreate: boolean;
   onCreateInColumn?: (colName: string) => void;
-  onSelectCard: (card: KanbanCardItem) => void;
+  onActivateCard: SortableKanbanCardProps['onActivate'];
 }
 
 function KanbanColumnContainer({
   colKey,
   title,
+  description,
   done,
   isUnknown = false,
   totalCount,
@@ -340,7 +343,7 @@ function KanbanColumnContainer({
   dragDisabled,
   canCreate,
   onCreateInColumn,
-  onSelectCard,
+  onActivateCard,
 }: DroppableColumnProps) {
   const { setNodeRef, isOver } = useDroppable({
     id: columnDroppableId(colKey),
@@ -361,11 +364,13 @@ function KanbanColumnContainer({
               size={14}
               weight="fill"
               className="kanban-column-done-icon"
-              aria-label="Färdig-kolumn"
+              aria-label={translate('kanban.doneColumn')}
             />
           )}
-          <h3 className="kanban-column-title">{title}</h3>
-          <span className="kanban-column-count" title="Antal kort i kolumnen">
+          <h3 className="kanban-column-title" title={description || undefined}>
+            {title}
+          </h3>
+          <span className="kanban-column-count" title={translate('kanban.cardsInColumn')}>
             {totalCount}
           </span>
         </div>
@@ -374,8 +379,8 @@ function KanbanColumnContainer({
             type="button"
             className="sm-icon-btn"
             onClick={() => onCreateInColumn(colKey)}
-            title={`Nytt kort i ${title}`}
-            aria-label={`Nytt kort i ${title}`}
+            title={translate('kanban.newCardIn', { value1: title })}
+            aria-label={translate('kanban.newCardIn', { value1: title })}
           >
             <Plus size={14} weight="regular" />
           </button>
@@ -389,7 +394,7 @@ function KanbanColumnContainer({
         >
           {cards.length === 0 ? (
             <div className="kanban-column-empty">
-              {isUnknown ? 'Inga kort' : 'Inga kort ännu'}
+              {isUnknown ? translate('kanban.noCards') : translate('kanban.noCardsYet')}
             </div>
           ) : (
             cards.map((card) => (
@@ -399,7 +404,7 @@ function KanbanColumnContainer({
                 relations={relationsMap.get(card.name)}
                 isSelected={selectedCardPath === card.path}
                 dragDisabled={dragDisabled}
-                onSelect={onSelectCard}
+                onActivate={onActivateCard}
               />
             ))
           )}
@@ -430,6 +435,14 @@ export function KanbanBoardView({
   } | null>(null);
   const [filter, setFilter] = useState<KanbanFilterState>(DEFAULT_KANBAN_FILTER);
   const [selectedCardPath, setSelectedCardPath] = useState<string | null>(null);
+  const quickPanelRef = useRef<KanbanQuickPanelHandle>(null);
+  const openingEditorRef = useRef(false);
+  const activeFolderRef = useRef<string | null>(null);
+  const latestBoardRef = useRef<KanbanBoardResponse | null>(null);
+  const requestCardActionRef = useRef<(action: KanbanCardAction) => void>(null);
+  const [cardClicks] = useState(() =>
+    createKanbanCardClicks((action) => requestCardActionRef.current?.(action)),
+  );
   const [quickPanelConflictError, setQuickPanelConflictError] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState(false);
 
@@ -439,8 +452,8 @@ export function KanbanBoardView({
   const [createBusy, setCreateBusy] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
-  // Columns customization modal state
-  const [columnsModalOpen, setColumnsModalOpen] = useState(false);
+  // Board customization modal state (snapshots ETag & config at open so polling cannot mask 409 conflicts)
+  const [columnsModalSnapshot, setColumnsModalSnapshot] = useState<KanbanBoardResponse | null>(null);
   const [columnsModalError, setColumnsModalError] = useState<string | null>(null);
   const [columnsBusy, setColumnsBusy] = useState(false);
 
@@ -464,15 +477,18 @@ export function KanbanBoardView({
       if (!silent) setLoading(true);
       try {
         const next = await getKanbanBoard(folderPath);
-        if (silent && pollEpochRef.current !== startEpoch) {
-          return;
+        if (activeFolderRef.current !== folderPath || (silent && pollEpochRef.current !== startEpoch)) {
+          return null;
         }
+        latestBoardRef.current = next;
         setBoard(next);
         setLoadError(null);
+        return next;
       } catch (err) {
         if (!silent || !board) {
-          setLoadError(err instanceof ApiError ? err.message : 'Kunde inte hämta kanbanbrädan.');
+          setLoadError(translateError(err, translate('kanban.couldNotLoadTheKanbanBoard')));
         }
+        return null;
       } finally {
         if (!silent) setLoading(false);
       }
@@ -480,8 +496,22 @@ export function KanbanBoardView({
     [folderPath],
   );
 
+  useLayoutEffect(() => {
+    activeFolderRef.current = folderPath;
+    return () => {
+      cardClicks.cancel();
+      activeFolderRef.current = null;
+      latestBoardRef.current = null;
+    };
+  }, [cardClicks, folderPath]);
+
+  useLayoutEffect(() => {
+    latestBoardRef.current = board?.folderPath === folderPath ? board : null;
+  }, [board, folderPath]);
+
   useEffect(() => {
     setSelectedCardPath(null);
+    setColumnsModalSnapshot(null);
     setFilter(DEFAULT_KANBAN_FILTER);
     setActionBanner(null);
     setQuickPanelConflictError(null);
@@ -558,7 +588,7 @@ export function KanbanBoardView({
       if (!isOnline) {
         setActionBanner({
           kind: 'error',
-          message: 'Du är offline. Ändringar på kanbanbrädan kräver anslutning.',
+          message: translate('kanban.youAreOfflineReconnectToEdit'),
         });
         return false;
       }
@@ -585,7 +615,7 @@ export function KanbanBoardView({
               }
               setActionBanner({
                 kind: 'warning',
-                message: `Kortet "${card.title}" ändrades samtidigt på disk (samma fält). Brädan laddades om från disk.`,
+                message: translate('kanban.cardChangedOnDiskInThe', { value1: card.title }),
               });
               await fetchBoard(true);
               return null;
@@ -610,7 +640,7 @@ export function KanbanBoardView({
       } catch (err) {
         setActionBanner({
           kind: 'error',
-          message: err instanceof ApiError ? err.message : 'Kunde inte spara kortets metadata.',
+          message: translateError(err, translate('kanban.couldNotSaveCardMetadata')),
         });
         return false;
       } finally {
@@ -660,6 +690,7 @@ export function KanbanBoardView({
   );
 
   const handleDragStart = (event: DragStartEvent) => {
+    cardClicks.cancel();
     if (!board || boardReadOnly) return;
     const cardName = String(event.active.id);
     const card = board.cards.find((c) => c.name === cardName) ?? null;
@@ -700,7 +731,7 @@ export function KanbanBoardView({
     if (!isCrossColumn && filterActive) {
       setActionBanner({
         kind: 'info',
-        message: 'Omordning inom kolumn är pausad medan filter eller sökning är aktivt.',
+        message: translate('kanban.reorderingWithinAColumnIsPaused'),
       });
       return;
     }
@@ -712,7 +743,7 @@ export function KanbanBoardView({
     if (draggedCard.yamlError) {
       setActionBanner({
         kind: 'error',
-        message: `Kan inte flytta "${draggedCard.title}" eftersom kortets YAML frontmatter är ogiltig.`,
+        message: translate('kanban.cannotMoveBecauseTheCardHas', { value1: draggedCard.title }),
       });
       return;
     }
@@ -783,7 +814,7 @@ export function KanbanBoardView({
             } else {
               setActionBanner({
                 kind: 'warning',
-                message: `Kortet "${draggedCard.title}" flyttades samtidigt på disk. Brädan uppdaterades från disk.`,
+                message: translate('kanban.cardWasMovedOnDiskThe', { value1: draggedCard.title }),
               });
               await fetchBoard(true);
               return;
@@ -808,7 +839,7 @@ export function KanbanBoardView({
     } catch (err) {
       setActionBanner({
         kind: 'error',
-        message: err instanceof ApiError ? err.message : 'Kunde inte flytta kortet.',
+        message: translateError(err, translate('kanban.couldNotMoveTheCard')),
       });
       await fetchBoard(true);
     } finally {
@@ -821,11 +852,11 @@ export function KanbanBoardView({
     if (!createModalCol || !board) return;
     const trimmed = createTitle.trim();
     if (!trimmed) {
-      setCreateError('Ange en titel för kortet.');
+      setCreateError(translate('kanban.enterACardTitle'));
       return;
     }
     if (!isOnline) {
-      setCreateError('Du är offline.');
+      setCreateError(translate('kanban.youAreOffline'));
       return;
     }
     setCreateBusy(true);
@@ -841,7 +872,7 @@ export function KanbanBoardView({
       setCreateTitle('');
       setSelectedCardPath(created.path);
     } catch (err) {
-      setCreateError(err instanceof ApiError ? err.message : 'Kunde inte skapa kort.');
+      setCreateError(translateError(err, translate('kanban.couldNotCreateTheCard')));
     } finally {
       setCreateBusy(false);
       mutatingRef.current = false;
@@ -857,7 +888,7 @@ export function KanbanBoardView({
       if (!isOnline) {
         setActionBanner({
           kind: 'error',
-          message: 'Du är offline. Ändringar kräver anslutning.',
+          message: translate('kanban.youAreOfflineReconnectToMake'),
         });
         return { ok: false, nextPath: card.path };
       }
@@ -865,24 +896,22 @@ export function KanbanBoardView({
       mutatingRef.current = true;
       pollEpochRef.current += 1;
       setQuickPanelConflictError(null);
+      let bodySaved = false;
       try {
         let activePath = card.path;
-        let activeEtag = card.etag;
-        let activeContent = card.content;
 
         // 1. Save body if changed (and not locked by open tab)
         const isOpenDirty = dirtyTabPaths.has(card.path);
         if (!isOpenDirty && nextBody !== card.body) {
-          const fmPrefix = getFrontmatterPrefixPreserved(activeContent);
+          const fmPrefix = getFrontmatterPrefixPreserved(card.content);
           const nextFullContent = `${fmPrefix}${nextBody}`;
           try {
-            const saved = await saveFile(activePath, nextFullContent, activeEtag, false);
-            activeEtag = saved.etag;
-            activeContent = nextFullContent;
+            await saveFile(activePath, nextFullContent, card.etag, false);
+            bodySaved = true;
           } catch (err) {
             if (err instanceof ApiError && err.status === 409) {
               setQuickPanelConflictError(
-                'Filen har ändrats på disk sedan panelen öppnades.',
+                translate('kanban.theFileChangedOnDiskAfter'),
               );
               return { ok: false, nextPath: activePath };
             }
@@ -903,7 +932,7 @@ export function KanbanBoardView({
               .join(', ');
             setActionBanner({
               kind: 'warning',
-              message: `Kortet döptes om, men följande refererande kort kunde inte uppdateras automatiskt: ${failedSummary}`,
+              message: translate('kanban.theCardWasRenamedButThese', { value1: failedSummary }),
             });
           }
         }
@@ -912,9 +941,10 @@ export function KanbanBoardView({
         setSelectedCardPath(activePath);
         return { ok: true, nextPath: activePath };
       } catch (err) {
+        if (bodySaved) await fetchBoard(true);
         setActionBanner({
           kind: 'error',
-          message: err instanceof ApiError ? err.message : 'Kunde inte spara ändringar.',
+          message: translateError(err, translate('kanban.couldNotSaveChanges')),
         });
         return { ok: false, nextPath: card.path };
       } finally {
@@ -925,29 +955,32 @@ export function KanbanBoardView({
     [isOnline, dirtyTabPaths, fetchBoard, onCardRenamed, onBoardIndexRefresh],
   );
 
-  const handleOpenInEditor = useCallback(
-    async (card: KanbanCardItem, unsavedTitle: string, unsavedBody: string) => {
-      const trimmed = unsavedTitle.trim();
-      const titleDirty = trimmed.length > 0 && trimmed !== card.title;
-      const bodyDirty = !dirtyTabPaths.has(card.path) && unsavedBody !== card.body;
-      let targetPath = card.path;
-
-      if (titleDirty || bodyDirty) {
-        const res = await handleSaveTitleAndBody(card, trimmed || card.title, unsavedBody);
-        if (!res.ok) return;
-        targetPath = res.nextPath;
+  const openCardInEditor = async (targetPath: string) => {
+    if (openingEditorRef.current || activeFolderRef.current !== folderPath) return;
+    openingEditorRef.current = true;
+    try {
+      const result = await onOpenFileInEditor(targetPath);
+      if (!result.ok) {
+        setActionBanner({ kind: 'error', message: result.error ?? translate('kanban.couldNotOpenTheCard') });
       }
-      await onOpenFileInEditor(targetPath);
-    },
-    [dirtyTabPaths, handleSaveTitleAndBody, onOpenFileInEditor],
-  );
+    } catch (err) {
+      setActionBanner({
+        kind: 'error',
+        message: translateError(err, translate('kanban.couldNotOpenTheCard')),
+      });
+    } finally {
+      openingEditorRef.current = false;
+    }
+  };
 
   const handleSaveColumns = async (payload: {
+    description: string;
     columns: KanbanColumn[];
     renameColumns: Array<{ from: string; to: string }>;
     deletedColumnMoves: Array<{ from: string; to: string }>;
   }) => {
-    if (!board || !isOnline) return;
+    const snapshot = columnsModalSnapshot;
+    if (!snapshot || !isOnline) return;
     setColumnsBusy(true);
     setColumnsModalError(null);
     mutatingRef.current = true;
@@ -962,7 +995,7 @@ export function KanbanBoardView({
         payload.deletedColumnMoves.map((m) => [m.from.toLocaleLowerCase('sv'), m.to]),
       );
 
-      for (const [colKey, names] of Object.entries(board.order)) {
+      for (const [colKey, names] of Object.entries(snapshot.order)) {
         const keyLower = colKey.toLocaleLowerCase('sv');
         const destName = renameFromTo.get(keyLower) ?? deletedFromTo.get(keyLower) ?? colKey;
         const stillExists = payload.columns.some(
@@ -979,8 +1012,9 @@ export function KanbanBoardView({
       // 2. Save `.kanban.md` + update explicit card statuses (renames & deleted-column moves) atomically after ETag check
       const combinedRenames = [...payload.renameColumns, ...payload.deletedColumnMoves];
       const configRes = await updateKanbanConfig({
-        path: board.folderPath,
-        expectedEtag: board.etag,
+        path: snapshot.folderPath,
+        expectedEtag: snapshot.etag,
+        description: payload.description,
         columns: payload.columns,
         order: nextOrder,
         renameColumns: combinedRenames,
@@ -988,10 +1022,10 @@ export function KanbanBoardView({
 
       // 3. Move un-statused cards from the original first column if that first column was deleted
       const failedMovePaths: string[] = [];
-      const firstColLower = board.columns[0]?.name.toLocaleLowerCase('sv') ?? '';
+      const firstColLower = snapshot.columns[0]?.name.toLocaleLowerCase('sv') ?? '';
       const firstColDest = firstColLower ? deletedFromTo.get(firstColLower) : undefined;
       if (firstColDest) {
-        for (const card of board.cards) {
+        for (const card of snapshot.cards) {
           if (card.metadata.status?.trim()) continue;
           try {
             await updateKanbanCardMetadata({
@@ -1001,14 +1035,14 @@ export function KanbanBoardView({
             });
           } catch (err) {
             failedMovePaths.push(
-              `${card.title} (${err instanceof ApiError ? err.message : 'fel'})`,
+              `${card.title} (${translateError(err)})`,
             );
           }
         }
       }
 
       await fetchBoard(true);
-      setColumnsModalOpen(false);
+      setColumnsModalSnapshot(null);
 
       const allFailures = [
         ...failedMovePaths,
@@ -1017,13 +1051,20 @@ export function KanbanBoardView({
       if (allFailures.length > 0) {
         setActionBanner({
           kind: 'warning',
-          message: `Kolumner sparades, men vissa kort kunde inte uppdateras: ${allFailures.join(', ')}`,
+          message: translate('kanban.boardSettingsWereSavedButSome', { value1: allFailures.join(', ') }),
         });
       }
     } catch (err) {
-      setColumnsModalError(
-        err instanceof ApiError ? err.message : 'Kunde inte spara kolumninställningarna.',
-      );
+      if (err instanceof ApiError && err.status === 409) {
+        void fetchBoard(true);
+        setColumnsModalError(
+          translate('kanban.theBoardConfigurationChangedOnDisk'),
+        );
+      } else {
+        setColumnsModalError(
+          translateError(err, translate('kanban.couldNotSaveBoardSettings')),
+        );
+      }
     } finally {
       setColumnsBusy(false);
       mutatingRef.current = false;
@@ -1053,7 +1094,7 @@ export function KanbanBoardView({
     } catch (err) {
       setActionBanner({
         kind: 'error',
-        message: err instanceof ApiError ? err.message : 'Kunde inte flytta kortet till papperskorgen.',
+        message: translateError(err, translate('kanban.couldNotMoveTheCardTo')),
       });
     } finally {
       setBusyAction(false);
@@ -1061,10 +1102,46 @@ export function KanbanBoardView({
     }
   };
 
+  const navigateToCard = async (action: KanbanCardAction, fromDialog = false) => {
+    const { destination, targetPath } = action;
+    const currentBoard = fromDialog && destination === 'editor' && isOnline
+      ? await fetchBoard(true)
+      : latestBoardRef.current;
+    if (activeFolderRef.current !== folderPath) return;
+    if (!currentBoard) {
+      setActionBanner({ kind: 'error', message: translate('kanban.couldNotCheckWhetherTheTarget') });
+      return;
+    }
+    if (!currentBoard.cards.some((card) => card.path === targetPath)) {
+      setActionBanner({
+        kind: 'warning',
+        message: translate('kanban.cardIsNoLongerOnThe', { value1: getBaseName(targetPath) }),
+      });
+      return;
+    }
+    if (destination === 'editor') {
+      await openCardInEditor(targetPath);
+    } else {
+      setQuickPanelConflictError(null);
+      setSelectedCardPath(targetPath);
+    }
+  };
+
+  useLayoutEffect(() => {
+    requestCardActionRef.current = (action) => {
+      if (board?.folderPath !== folderPath || activeDragCard || busyAction || openingEditorRef.current) return;
+      if (quickPanelRef.current) {
+        quickPanelRef.current.requestCardAction(action);
+      } else {
+        void navigateToCard(action);
+      }
+    };
+  });
+
   if (loading && !board) {
     return (
       <div className="kanban-board-shell">
-        <div className="empty-state">Laddar kanbanbräda…</div>
+        <div className="empty-state">{translate('kanban.loadingKanbanBoard')}</div>
       </div>
     );
   }
@@ -1076,7 +1153,7 @@ export function KanbanBoardView({
           <Warning size={22} weight="regular" />
           <p>{loadError}</p>
           <button type="button" className="btn" onClick={() => void fetchBoard(false)}>
-            Försök igen
+            {translate('aiPromptBar.tryAgain')}
           </button>
         </div>
       </div>
@@ -1085,18 +1162,22 @@ export function KanbanBoardView({
 
   if (!board) return null;
 
+  const dragLabel = (id: string | number) =>
+    board.cards.find((card) => card.path === id)?.title ??
+    board.columns.find((column) => columnDroppableId(column.name) === id)?.name ??
+    String(id);
+
   return (
     <div className="kanban-board-shell">
       <header className="kanban-toolbar">
         <div className="kanban-toolbar-left">
           <div className="kanban-board-heading">
             <Kanban size={18} weight="duotone" className="kanban-board-icon" aria-hidden="true" />
-            <h2 className="kanban-board-title" title={board.folderPath}>
+            <h2 className="kanban-board-title" title={board.description || board.folderPath}>
               {boardName}
             </h2>
             <span className="kanban-board-count">
-              {board.cards.filter((c) => !c.metadata.archived).length} kort
-            </span>
+              {board.cards.filter((c) => !c.metadata.archived).length} {translate('kanban.cards')}</span>
           </div>
 
           <div className="kanban-filter-bar">
@@ -1105,8 +1186,8 @@ export function KanbanBoardView({
               <input
                 type="search"
                 className="kanban-search-input"
-                placeholder="Filtrera kort och taggar…"
-                aria-label="Filtrera kort och taggar"
+                placeholder={translate('kanban.filterCardsAndTags')}
+                aria-label={translate('kanban.filterCardsAndTags2')}
                 value={filter.query}
                 onChange={(e) => setFilter((f) => ({ ...f, query: e.target.value }))}
               />
@@ -1114,7 +1195,7 @@ export function KanbanBoardView({
 
             <select
               className="text-input kanban-filter-select"
-              aria-label="Filtrera efter prioritet"
+              aria-label={translate('kanban.filterByPriority')}
               value={filter.priority}
               onChange={(e) =>
                 setFilter((f) => ({
@@ -1123,22 +1204,22 @@ export function KanbanBoardView({
                 }))
               }
             >
-              <option value="">Alla prioriteter</option>
-              <option value="none">Ingen prioritet</option>
+              <option value="">{translate('kanban.allPriorities')}</option>
+              <option value="none">{translate('kanban.noPriority')}</option>
               {KANBAN_PRIORITY_OPTIONS.filter((o) => o.value).map((opt) => (
                 <option key={opt.value} value={opt.value}>
-                  {opt.label}
+                  {translate(opt.label)}
                 </option>
               ))}
             </select>
 
             <select
               className="text-input kanban-filter-select"
-              aria-label="Filtrera efter tagg"
+              aria-label={translate('kanban.filterByTag')}
               value={filter.tag}
               onChange={(e) => setFilter((f) => ({ ...f, tag: e.target.value }))}
             >
-              <option value="">Alla taggar</option>
+              <option value="">{translate('kanban.allTags')}</option>
               {boardTags.map((t) => (
                 <option key={t} value={t}>
                   #{t}
@@ -1154,7 +1235,7 @@ export function KanbanBoardView({
                   setFilter((f) => ({ ...f, showArchived: e.target.checked }))
                 }
               />
-              <span>Visa arkiverade</span>
+              <span>{translate('kanban.showArchived')}</span>
             </label>
 
             {filterActive && (
@@ -1163,7 +1244,7 @@ export function KanbanBoardView({
                 className="btn btn-compact"
                 onClick={() => setFilter((f) => ({ ...DEFAULT_KANBAN_FILTER, showArchived: f.showArchived }))}
               >
-                Rensa filter
+                {translate('folderPicker.clearFilters')}
               </button>
             )}
           </div>
@@ -1175,13 +1256,13 @@ export function KanbanBoardView({
             className="btn btn-primary btn-compact"
             disabled={boardReadOnly}
             onClick={() => {
-              setCreateModalCol(board.columns[0]?.name ?? 'Obearbetad');
+              setCreateModalCol(board.columns[0]?.name ?? translate('kanban.unprocessed'));
               setCreateTitle('');
               setCreateError(null);
             }}
           >
             <Plus size={14} weight="bold" />
-            <span>Nytt kort</span>
+            <span>{translate('kanban.newCard')}</span>
           </button>
 
           <button
@@ -1190,18 +1271,18 @@ export function KanbanBoardView({
             disabled={boardReadOnly}
             onClick={() => {
               setColumnsModalError(null);
-              setColumnsModalOpen(true);
+              setColumnsModalSnapshot(board);
             }}
           >
             <Columns size={14} weight="regular" />
-            <span>Anpassa kolumner</span>
+            <span>{translate('kanban.customizeBoard')}</span>
           </button>
 
           <button
             type="button"
             className="sm-icon-btn"
-            title="Uppdatera bräda"
-            aria-label="Uppdatera kanbanbräda"
+            title={translate('kanban.refreshBoard')}
+            aria-label={translate('kanban.refreshKanbanBoard')}
             onClick={() => void fetchBoard(false)}
           >
             <ArrowsClockwise size={14} weight="regular" />
@@ -1212,9 +1293,9 @@ export function KanbanBoardView({
             className="btn btn-compact"
             disabled={!isOnline}
             onClick={() => onDeactivateBoard(board.folderPath)}
-            title="Avaktivera kanbanbräda (tar bort .kanban.md, lämnar alla .md-filer orörda)"
+            title={translate('kanban.disableKanbanBoardDeletesKanbanMd')}
           >
-            Avaktivera
+            {translate('workspace.disable')}
           </button>
         </div>
       </header>
@@ -1223,7 +1304,7 @@ export function KanbanBoardView({
         <div className="kanban-warning-banner" role="status">
           <Warning size={15} weight="regular" />
           <span>
-            Anslutning saknas — brädan visas i skrivskyddat läge tills nätverket är tillbaka.
+            {translate('kanban.youAreOfflineTheBoardIs')}
           </span>
         </div>
       )}
@@ -1232,8 +1313,7 @@ export function KanbanBoardView({
         <div className="kanban-warning-banner kanban-warning-danger" role="alert">
           <Warning size={15} weight="regular" />
           <span>
-            {board.boardError} Brädan öppnas skrivskyddad med standardkolumner utan att skriva
-            över <code>.kanban.md</code>.
+            {board.boardError} {translate('kanban.theBoardOpensReadOnlyWith')}<code>.kanban.md</code>.
           </span>
         </div>
       )}
@@ -1241,8 +1321,7 @@ export function KanbanBoardView({
       {filterActive && (
         <div className="kanban-info-banner" role="status">
           <span>
-            Filter aktivt — sortering inom samma kolumn är pausad för att skydda ordningen på
-            dolda kort. Du kan fortfarande dra kort mellan kolumner.
+            {translate('kanban.aFilterIsActiveReorderingWithin')}
           </span>
         </div>
       )}
@@ -1259,7 +1338,7 @@ export function KanbanBoardView({
           <button
             type="button"
             className="icon-btn"
-            aria-label="Stäng meddelande"
+            aria-label={translate('kanban.dismissMessage')}
             onClick={() => setActionBanner(null)}
             style={{ marginLeft: 'auto' }}
           >
@@ -1271,12 +1350,26 @@ export function KanbanBoardView({
       <div className="kanban-workspace">
         <div className="kanban-columns-scroll">
           <DndContext
+            accessibility={{
+              screenReaderInstructions: { draggable: translate('kanban.dragInstructions') },
+              announcements: {
+                onDragStart: ({ active }) => translate('kanban.dragStart', { card: dragLabel(active.id) }),
+                onDragOver: ({ active, over }) => over
+                  ? translate('kanban.dragOver', { card: dragLabel(active.id), target: dragLabel(over.id) })
+                  : translate('kanban.dragOutside', { card: dragLabel(active.id) }),
+                onDragEnd: ({ active, over }) => over
+                  ? translate('kanban.dragEnd', { card: dragLabel(active.id), target: dragLabel(over.id) })
+                  : translate('kanban.dragCancel', { card: dragLabel(active.id) }),
+                onDragCancel: ({ active }) => translate('kanban.dragCancel', { card: dragLabel(active.id) }),
+              },
+            }}
             sensors={sensors}
             collisionDetection={closestCorners}
             onDragStart={handleDragStart}
             onDragOver={handleDragOver}
             onDragEnd={(e) => void handleDragEnd(e)}
             onDragCancel={() => {
+              cardClicks.cancel();
               setActiveDragCard(null);
               dragOriginColRef.current = null;
             }}
@@ -1287,6 +1380,7 @@ export function KanbanBoardView({
                   key={col.name}
                   colKey={col.name}
                   title={col.name}
+                  description={col.description}
                   done={col.done}
                   totalCount={(visibleByColumn[col.name] ?? []).length}
                   cards={visibleByColumn[col.name] ?? []}
@@ -1299,10 +1393,7 @@ export function KanbanBoardView({
                     setCreateTitle('');
                     setCreateError(null);
                   }}
-                  onSelectCard={(card) => {
-                    setQuickPanelConflictError(null);
-                    setSelectedCardPath(card.path);
-                  }}
+                  onActivateCard={cardClicks.activate}
                 />
               ))}
 
@@ -1310,7 +1401,7 @@ export function KanbanBoardView({
                 <KanbanColumnContainer
                   key={UNKNOWN_STATUS_COLUMN_ID}
                   colKey={UNKNOWN_STATUS_COLUMN_ID}
-                  title="Okänd status"
+                  title={translate('kanban.unknownStatus')}
                   done={false}
                   isUnknown
                   totalCount={visibleUnknownCards.length}
@@ -1319,10 +1410,7 @@ export function KanbanBoardView({
                   selectedCardPath={selectedCardPath}
                   dragDisabled={boardReadOnly}
                   canCreate={false}
-                  onSelectCard={(card) => {
-                    setQuickPanelConflictError(null);
-                    setSelectedCardPath(card.path);
-                  }}
+                  onActivateCard={cardClicks.activate}
                 />
               )}
             </div>
@@ -1342,6 +1430,7 @@ export function KanbanBoardView({
 
         {selectedCard && (
           <KanbanQuickPanel
+            ref={quickPanelRef}
             board={board}
             card={selectedCard}
             relations={relationsMap.get(selectedCard.name)}
@@ -1351,24 +1440,16 @@ export function KanbanBoardView({
             busyAction={busyAction}
             textConflictError={quickPanelConflictError}
             onPatchMetadata={handlePatchMetadata}
-            onSaveTitleAndBody={async (c, nextTitle, nextBody) => {
-              const res = await handleSaveTitleAndBody(c, nextTitle, nextBody);
-              return res.ok;
-            }}
-            onOpenInEditor={handleOpenInEditor}
+            onSaveTitleAndBody={handleSaveTitleAndBody}
+            onOpenInEditor={openCardInEditor}
+            onNavigateToCard={navigateToCard}
             onOpenConflictCompare={async (c, draftBody) => {
               const draftFullContent = `${getFrontmatterPrefixPreserved(c.content)}${draftBody}`;
               await onOpenConflictCompare(c.path, draftFullContent);
             }}
             onTrashCard={handleRequestTrashCard}
-            onSelectCardByName={(name) => {
-              const target = board.cards.find((c) => c.name === name);
-              if (target) {
-                setQuickPanelConflictError(null);
-                setSelectedCardPath(target.path);
-              }
-            }}
             onClose={() => {
+              cardClicks.cancel();
               setSelectedCardPath(null);
               setQuickPanelConflictError(null);
             }}
@@ -1382,7 +1463,7 @@ export function KanbanBoardView({
           className="modal-backdrop"
           role="dialog"
           aria-modal="true"
-          aria-label="Skapa nytt kort"
+          aria-label={translate('kanban.createNewCard')}
           onClick={(e) => {
             if (e.target === e.currentTarget && !createBusy) setCreateModalCol(null);
           }}
@@ -1391,14 +1472,14 @@ export function KanbanBoardView({
             <div className="modal-header">
               <h2 className="modal-title">
                 <Plus size={16} weight="regular" />
-                <span>Nytt kort i {createModalCol}</span>
+                <span>{translate('kanban.newCardIn2')} {createModalCol}</span>
               </h2>
               <button
                 type="button"
                 className="icon-btn"
                 onClick={() => setCreateModalCol(null)}
                 disabled={createBusy}
-                aria-label="Stäng"
+                aria-label={translate('workspace.close')}
               >
                 <X size={15} weight="regular" />
               </button>
@@ -1406,12 +1487,12 @@ export function KanbanBoardView({
             <form className="modal-form-shell" onSubmit={handleCreateCardSubmit}>
               <div className="modal-body">
                 <label className="kanban-field-label">
-                  <span>Kortets titel (filnamn)</span>
+                  <span>{translate('kanban.cardTitleFilename')}</span>
                   <input
                     type="text"
                     className="text-input"
                     autoFocus
-                    placeholder="T.ex. Uppdatera onboarding…"
+                    placeholder={translate('kanban.eGUpdateOnboarding')}
                     value={createTitle}
                     disabled={createBusy}
                     onChange={(e) => setCreateTitle(e.target.value)}
@@ -1430,14 +1511,14 @@ export function KanbanBoardView({
                   disabled={createBusy}
                   onClick={() => setCreateModalCol(null)}
                 >
-                  Avbryt
+                  {translate('workspace.cancel')}
                 </button>
                 <button
                   type="submit"
                   className="btn btn-primary"
                   disabled={createBusy || !createTitle.trim()}
                 >
-                  {createBusy ? 'Skapar…' : 'Skapa kort'}
+                  {createBusy ? translate('createItemModal.creating') : translate('kanban.createCard')}
                 </button>
               </div>
             </form>
@@ -1445,16 +1526,17 @@ export function KanbanBoardView({
         </div>
       )}
 
-      {/* Customize Columns Modal */}
-      {columnsModalOpen && (
+      {/* Customize Board Modal */}
+      {columnsModalSnapshot && (
         <KanbanColumnsModal
-          columns={board.columns}
-          cards={board.cards}
+          description={columnsModalSnapshot.description}
+          columns={columnsModalSnapshot.columns}
+          cards={columnsModalSnapshot.cards}
           busy={columnsBusy}
           error={columnsModalError}
           onSave={handleSaveColumns}
           onCancel={() => {
-            if (!columnsBusy) setColumnsModalOpen(false);
+            if (!columnsBusy) setColumnsModalSnapshot(null);
           }}
         />
       )}
@@ -1465,27 +1547,26 @@ export function KanbanBoardView({
           className="modal-backdrop"
           role="dialog"
           aria-modal="true"
-          aria-label="Ta bort kort"
+          aria-label={translate('kanban.deleteCard')}
           onClick={(e) => {
             if (e.target === e.currentTarget) setTrashConfirm(null);
           }}
         >
           <div className="modal-card kanban-confirm-modal">
             <div className="modal-header">
-              <h2 className="modal-title">Flytta kort till papperskorg?</h2>
+              <h2 className="modal-title">{translate('kanban.moveCardToTrash')}</h2>
               <button
                 type="button"
                 className="icon-btn"
                 onClick={() => setTrashConfirm(null)}
-                aria-label="Stäng"
+                aria-label={translate('workspace.close')}
               >
                 <X size={15} weight="regular" />
               </button>
             </div>
             <div className="modal-body">
               <p>
-                Är du säker på att du vill flytta <strong>{trashConfirm.card.title}</strong> till
-                papperskorgen?
+                {translate('kanban.move')} <strong>{trashConfirm.card.title}</strong> {translate('kanban.toTheTrash')}
               </p>
               {trashConfirm.dependentCount > 0 && (
                 <div className="kanban-warning-banner" role="alert">
@@ -1493,10 +1574,9 @@ export function KanbanBoardView({
                   <span>
                     {trashConfirm.dependentCount}{' '}
                     {trashConfirm.dependentCount === 1
-                      ? 'annat kort refererar till det här kortet'
-                      : 'andra kort refererar till det här kortet'}
-                    . Referenserna lämnas kvar så att allt återställs om du tar tillbaka kortet
-                    från papperskorgen.
+                      ? translate('kanban.otherCardReferencesThisCard')
+                      : translate('kanban.otherCardsReferenceThisCard')}
+                    . {translate('kanban.referencesRemain')}
                   </span>
                 </div>
               )}
@@ -1507,14 +1587,14 @@ export function KanbanBoardView({
                 className="btn"
                 onClick={() => setTrashConfirm(null)}
               >
-                Avbryt
+                {translate('workspace.cancel')}
               </button>
               <button
                 type="button"
                 className="btn btn-danger"
                 onClick={() => void confirmTrashCard()}
               >
-                Flytta till papperskorg
+                {translate('desktopSidebar.moveToTrash')}
               </button>
             </div>
           </div>

@@ -98,6 +98,19 @@ describe('Mappzoom i filbläddraren (storage.ts)', () => {
     expect(validateZoomedDir(null, dirs)).toBeNull();
   });
 
+  it('flyttar den gamla zoomnyckeln och kan sedan rensa zoomningen', () => {
+    const storage = createMemoryStorage();
+    storage.setItem('simp-md:zoomed-dir', ' Notes ');
+    expect(loadZoomedDir(storage)).toBe('Notes');
+    expect(storage.getItem('fovea:zoomed-dir')).toBe('Notes');
+    expect(storage.getItem('simp-md:zoomed-dir')).toBeNull();
+
+    storage.setItem('simp-md:zoomed-dir', 'Old');
+    expect(loadZoomedDir(storage)).toBe('Notes');
+    clearZoomedDir(storage);
+    expect(loadZoomedDir(storage)).toBeNull();
+  });
+
   it('läser, sparar och rensar sessionStorage med tyst fallback vid fel', () => {
     const storage = createMemoryStorage();
     expect(loadZoomedDir(storage)).toBeNull();

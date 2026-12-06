@@ -18,7 +18,7 @@ async function main() {
   });
 
   const shutdown = async (signal: string) => {
-    app.log.info({ signal }, 'Avslutar simp-md...');
+    app.log.info({ signal }, 'Avslutar Fovea...');
     await app.close();
     process.exit(0);
   };
@@ -27,11 +27,11 @@ async function main() {
   process.on('SIGTERM', () => void shutdown('SIGTERM'));
 
   await app.listen({ port: config.port, host: config.host });
-  app.log.info({ dataDir: rootRealPath, port: config.port, host: config.host }, 'simp-md redo');
+  app.log.info({ dataDir: rootRealPath, port: config.port, host: config.host }, 'Fovea redo');
 }
 
 main().catch((err) => {
   const message = err instanceof Error ? err.message : String(err);
-  console.error(`[simp-md] Startfel: ${message}`);
+  console.error(`[Fovea] Startfel: ${message}`);
   process.exit(1);
 });

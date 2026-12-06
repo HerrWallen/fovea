@@ -67,17 +67,17 @@ export function isCodeFontTextFile(fileName: string): boolean {
   return CODE_FONT_TEXT_EXTS.has(getFileExtension(fileName).toLowerCase());
 }
 
-export function formatFileSize(bytes?: number): string | null {
+export function formatFileSize(bytes?: number, locale = 'sv-SE'): string | null {
   if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0) return null;
   if (bytes < 1024) {
     return `${bytes} B`;
   }
   const kib = bytes / 1024;
   if (kib < 1024) {
-    return `${kib.toLocaleString('sv-SE', { maximumFractionDigits: kib < 10 ? 1 : 0 })} KiB`;
+    return `${kib.toLocaleString(locale, { maximumFractionDigits: kib < 10 ? 1 : 0 })} KiB`;
   }
   const mib = kib / 1024;
-  return `${mib.toLocaleString('sv-SE', { maximumFractionDigits: 1 })} MiB`;
+  return `${mib.toLocaleString(locale, { maximumFractionDigits: 1 })} MiB`;
 }
 
 export function getMaxPreviewBytesForCategory(category: FileCategory | null): number | null {

@@ -1,6 +1,6 @@
 {
-  "name": "@simp-md/server",
-  "version": "0.1.0",
+  "name": "@fovea/server",
+  "version": "0.1.39",
   "private": true,
   "type": "module",
   "scripts": {

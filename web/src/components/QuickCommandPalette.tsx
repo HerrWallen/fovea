@@ -1,3 +1,4 @@
+import { translate } from '../i18n/translations';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   CheckSquare,
@@ -16,7 +17,7 @@ import {
   TextHTwo,
 } from '@phosphor-icons/react';
 import {
-  QUICK_COMMANDS,
+  commandForShortcut,
   QuickCommandDef,
   QuickCommandId,
   QuickCommandMode,
@@ -187,7 +188,7 @@ export function QuickCommandPalette({
       !e.altKey &&
       /^[0-9]$/.test(e.key)
     ) {
-      const match = QUICK_COMMANDS.find((c) => c.shortcutDigit === e.key);
+      const match = commandForShortcut(e.key);
       if (match) {
         onDigitShortcutTriggered?.(e.key);
         e.preventDefault();
@@ -204,7 +205,7 @@ export function QuickCommandPalette({
       className="quick-command-palette"
       style={{ left: `${pos.left}px`, top: `${pos.top}px` }}
       role="dialog"
-      aria-label="Snabbkommandon"
+      aria-label={translate('quickCommandPalette.quickCommands')}
       onMouseDown={(e) => {
         if (mode === 'at') {
           // Keep editor focus intact while clicking in @-mode
@@ -225,8 +226,8 @@ export function QuickCommandPalette({
               onActiveIndexChange(0);
             }}
             onKeyDown={handleShortcutInputKeyDown}
-            placeholder="Filtrera kommando…"
-            aria-label="Filtrera snabbkommandon"
+            placeholder={translate('quickCommandPalette.filterCommands')}
+            aria-label={translate('quickCommandPalette.filterQuickCommands')}
             autoComplete="off"
             spellCheck={false}
           />
@@ -237,10 +238,10 @@ export function QuickCommandPalette({
         ref={listRef}
         className="quick-command-list"
         role="listbox"
-        aria-label="Tillgängliga kommandon"
+        aria-label={translate('quickCommandPalette.availableCommands')}
       >
         {commands.length === 0 ? (
-          <div className="quick-command-empty">Inga kommandon matchar ”{query}”</div>
+          <div className="quick-command-empty">{translate('quickCommandPalette.noCommandsMatch')}{query}”</div>
         ) : (
           commands.map((cmd, idx) => {
             const isSelected = idx === clampedIndex;

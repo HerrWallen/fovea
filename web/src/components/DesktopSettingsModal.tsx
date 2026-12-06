@@ -1,3 +1,6 @@
+import { translate, translateError, type TranslationKey } from '../i18n/translations';
+import { useI18n } from '../i18n';
+import { LanguageSelect } from '../i18n/LanguageSelect';
 import { FormEvent, KeyboardEvent as ReactKeyboardEvent, useEffect, useRef, useState } from 'react';
 import {
   Brain,
@@ -77,10 +80,10 @@ interface DesktopSettingsModalProps {
   onClose: () => void;
 }
 
-const THEME_OPTIONS: readonly { mode: ThemeMode; label: string; Icon: typeof Monitor }[] = [
-  { mode: 'system', label: 'System', Icon: Monitor },
-  { mode: 'light', label: 'Ljust', Icon: Sun },
-  { mode: 'dark', label: 'Mörkt', Icon: Moon },
+const THEME_OPTIONS: readonly { mode: ThemeMode; label: TranslationKey; Icon: typeof Monitor }[] = [
+  { mode: 'system', label: 'settings.system', Icon: Monitor },
+  { mode: 'light', label: 'settings.light', Icon: Sun },
+  { mode: 'dark', label: 'settings.dark', Icon: Moon },
 ];
 
 export function DesktopSettingsModal({
@@ -96,6 +99,7 @@ export function DesktopSettingsModal({
   onSaveSettings,
   onClose,
 }: DesktopSettingsModalProps) {
+  const { languageError, t } = useI18n();
   const [activeTab, setActiveTab] = useState<SettingsTabId>('general');
   const [inboxDir, setInboxDir] = useState(settings.inboxDir);
   const [assetsDir, setAssetsDir] = useState(settings.assetsDir);
@@ -135,7 +139,7 @@ export function DesktopSettingsModal({
     } catch (error) {
       if (accountOperation.current === operation) {
         setChatGptError(
-          typeof error === 'string' ? error : 'Kunde inte uppdatera ChatGPT. Försök igen.',
+          translateError(error, translate('settings.couldNotUpdateChatgptTryAgain')),
         );
       }
     } finally {
@@ -359,7 +363,7 @@ export function DesktopSettingsModal({
       className={`modal-backdrop ${activeTab === 'appearance' ? 'is-appearance-preview' : ''}`}
       role="dialog"
       aria-modal="true"
-      aria-label="Lokala inställningar"
+      aria-label={translate('settings.localSettings')}
       onClick={(e) => {
         if (e.target === e.currentTarget && !busy) {
           onClose();
@@ -370,14 +374,14 @@ export function DesktopSettingsModal({
         <div className="modal-header">
           <h2 className="modal-title desktop-settings-title">
             <GearSix size={16} weight="regular" />
-            <span>Inställningar</span>
+            <span>{translate('settings.settings')}</span>
           </h2>
           <button
             type="button"
             className="icon-btn"
             onClick={onClose}
             disabled={busy}
-            aria-label="Stäng"
+            aria-label={translate('workspace.close')}
           >
             <X size={15} weight="regular" />
           </button>
@@ -386,7 +390,7 @@ export function DesktopSettingsModal({
         <div
           className="desktop-settings-tabs"
           role="tablist"
-          aria-label="Inställningsflikar"
+          aria-label={translate('settings.settingsTabs')}
           onKeyDown={handleTabKeyDown}
         >
           <button
@@ -401,7 +405,7 @@ export function DesktopSettingsModal({
             onClick={() => setActiveTab('general')}
           >
             <SlidersHorizontal size={14} weight={activeTab === 'general' ? 'duotone' : 'regular'} />
-            <span>Allmänt</span>
+            <span>{translate('settings.general')}</span>
           </button>
           <button
             ref={appearanceTabRef}
@@ -415,7 +419,7 @@ export function DesktopSettingsModal({
             onClick={() => setActiveTab('appearance')}
           >
             <Palette size={14} weight={activeTab === 'appearance' ? 'duotone' : 'regular'} />
-            <span>Utseende</span>
+            <span>{translate('settings.appearance')}</span>
           </button>
           <button
             ref={aiTabRef}
@@ -429,7 +433,7 @@ export function DesktopSettingsModal({
             onClick={() => setActiveTab('ai')}
           >
             <Brain size={14} weight={activeTab === 'ai' ? 'duotone' : 'regular'} />
-            <span>AI</span>
+            <span>{translate('settings.ai')}</span>
           </button>
         </div>
 
@@ -455,15 +459,19 @@ export function DesktopSettingsModal({
             {activeTab === 'general' && (
               <>
                 <div className="desktop-settings-section">
-                  <div className="desktop-settings-label">Huvudmapp</div>
+                  <LanguageSelect disabled={busy} />
+                  {languageError && <p role="alert">{t('errors.generic')}</p>}
+                </div>
+                <div className="desktop-settings-section">
+                  <div className="desktop-settings-label">{translate('workspace.mainFolder')}</div>
                   <div className="desktop-settings-folder-row">
                     <div
                       className={`desktop-settings-path ${
                         settings.mainFolderStatus === 'missing' ? 'is-missing' : ''
                       }`}
-                      title={settings.mainFolder ?? 'Ingen huvudmapp vald'}
+                      title={settings.mainFolder ?? translate('settings.noMainFolderSelected')}
                     >
-                      {settings.mainFolder ?? 'Ingen huvudmapp vald'}
+                      {settings.mainFolder ?? translate('settings.noMainFolderSelected')}
                     </div>
                     <button
                       type="button"
@@ -472,7 +480,7 @@ export function DesktopSettingsModal({
                       onClick={() => void onPickMainFolder()}
                     >
                       <FolderOpen size={14} weight="regular" />
-                      <span>{settings.mainFolder ? 'Byt mapp…' : 'Välj mapp…'}</span>
+                      <span>{settings.mainFolder ? translate('settings.changeFolder') : translate('settings.chooseFolder')}</span>
                     </button>
                   </div>
                   {settings.mainFolderStatus === 'missing' && settings.mainFolderError && (
@@ -481,11 +489,11 @@ export function DesktopSettingsModal({
                 </div>
 
                 <label className="desktop-settings-field">
-                  <span className="desktop-settings-label">Inkorg</span>
+                  <span className="desktop-settings-label">{translate('settings.inbox')}</span>
                   <input
                     type="text"
                     className="text-input"
-                    placeholder="Tom = huvudmappens rot (eller inbox)"
+                    placeholder={translate('settings.blankMainFolderOrInbox')}
                     value={inboxDir}
                     onChange={(e) => {
                       inboxTouchedRef.current = true;
@@ -494,13 +502,12 @@ export function DesktopSettingsModal({
                     disabled={busy}
                   />
                   <span className="desktop-settings-hint">
-                    Relativ sökväg inuti huvudmappen för nya anteckningar och snabbnoteringar. Skapas
-                    automatiskt vid behov.
+                    {translate('settings.relativePathInsideTheMainFolder')}
                   </span>
                 </label>
 
                 <label className="desktop-settings-field">
-                  <span className="desktop-settings-label">Bilagemapp</span>
+                  <span className="desktop-settings-label">{translate('settings.attachmentsFolder')}</span>
                   <input
                     type="text"
                     className="text-input"
@@ -513,14 +520,13 @@ export function DesktopSettingsModal({
                     disabled={busy}
                   />
                   <span className="desktop-settings-hint">
-                    Relativ sökväg inuti huvudmappen där inklistrade och släppta bilder sparas
-                    (standard: attachments).
+                    {translate('settings.relativePathInsideTheMainFolder2')}
                   </span>
                 </label>
 
                 <div className="desktop-settings-field">
                   <span className="desktop-settings-label" id="desktop-settings-focus-label">
-                    Fokusläge
+                    {translate('settings.focusMode')}
                   </span>
                   <div
                     className="desktop-settings-segmented"
@@ -540,7 +546,7 @@ export function DesktopSettingsModal({
                       onClick={() => setFocusWithTypewriter(false)}
                       disabled={busy}
                     >
-                      Utan skrivmaskinsrullning
+                      {translate('settings.withoutTypewriterScrolling')}
                     </button>
                     <button
                       ref={withTypewriterBtnRef}
@@ -554,18 +560,17 @@ export function DesktopSettingsModal({
                       onClick={() => setFocusWithTypewriter(true)}
                       disabled={busy}
                     >
-                      Med skrivmaskinsrullning
+                      {translate('settings.withTypewriterScrolling')}
                     </button>
                   </div>
                   <span className="desktop-settings-hint">
-                    Välj om skrivmaskinsrullning ska slås på automatiskt i fokusläge. Föregående läge
-                    återställs när fokusläge avslutas.
+                    {translate('settings.chooseWhetherToEnableTypewriterScrolling')}
                   </span>
                 </div>
 
                 <div className="desktop-settings-field">
                   <span className="desktop-settings-label" id="desktop-settings-sketch-label">
-                    Skisser (.excalidraw.svg)
+                    {translate('settings.sketchesExcalidrawSvg')}
                   </span>
                   <div
                     className="desktop-settings-segmented"
@@ -582,7 +587,7 @@ export function DesktopSettingsModal({
                       onClick={() => setExcalidrawOpenMode('modal')}
                       disabled={busy}
                     >
-                      Modal (standard)
+                      {translate('settings.dialogDefault')}
                     </button>
                     <button
                       type="button"
@@ -594,11 +599,11 @@ export function DesktopSettingsModal({
                       onClick={() => setExcalidrawOpenMode('tab')}
                       disabled={busy}
                     >
-                      Ny flik
+                      {translate('bigSearchModal.newTab')}
                     </button>
                   </div>
                   <span className="desktop-settings-hint">
-                    Välj hur skisser öppnas vid klick på skisslänk eller bild i en anteckning.
+                    {translate('settings.chooseHowSketchesOpenWhenYou')}
                   </span>
                 </div>
               </>
@@ -608,7 +613,7 @@ export function DesktopSettingsModal({
               <>
                 <div className="desktop-settings-field">
                   <span className="desktop-settings-label" id="desktop-settings-mode-label">
-                    Ljust/mörkt
+                    {translate('settings.lightDark')}
                   </span>
                   <div
                     className="desktop-settings-segmented is-three"
@@ -633,7 +638,7 @@ export function DesktopSettingsModal({
                           disabled={busy}
                         >
                           <Icon size={14} weight={active ? 'duotone' : 'regular'} />
-                          <span>{label}</span>
+                          <span>{translate(label)}</span>
                         </button>
                       );
                     })}
@@ -642,7 +647,7 @@ export function DesktopSettingsModal({
 
                 <div className="desktop-settings-field">
                   <span className="desktop-settings-label" id="desktop-settings-palette-label">
-                    Palett
+                    {translate('settings.palette')}
                   </span>
                   <div
                     className="palette-grid"
@@ -675,7 +680,8 @@ export function DesktopSettingsModal({
                           disabled={busy}
                         >
                           <div className="palette-card-header">
-                            <span className="palette-card-name">{palette.name}</span>
+                            <span className="palette-card-name">{palette.name === 'Salvia' ? translate('settings.sage')
+                              : palette.name === 'Papper & Bläck' ? translate('settings.paperInk') : palette.name}</span>
                             {active && (
                               <span className="palette-card-check" aria-hidden="true">
                                 <Check size={11} weight="bold" />
@@ -696,8 +702,7 @@ export function DesktopSettingsModal({
                     })}
                   </div>
                   <span className="desktop-settings-hint">
-                    Förhandsvisningen uppdateras direkt. Klicka på Spara för att behålla valet,
-                    eller Avbryt för att återgå.
+                    {translate('settings.thePreviewUpdatesImmediatelySaveTo')}
                   </span>
                 </div>
               </>
@@ -706,25 +711,25 @@ export function DesktopSettingsModal({
             {activeTab === 'ai' && (
               <>
                 <span className="desktop-settings-hint">
-                  API-nycklar sparas separat i datorappens inställningar.
+                  {translate('settings.apiKeysAreStoredSeparatelyIn')}
                 </span>
                 <div className="ai-settings-list">
                   <div className="ai-provider-card">
                     <div className="ai-provider-card-head">
-                      <span className="desktop-settings-label">ChatGPT (abonnemang)</span>
-                      {chatGpt?.configured && <span className="ai-provider-badge">Kopplad</span>}
+                      <span className="desktop-settings-label">{translate('settings.chatgptSubscription')}</span>
+                      {chatGpt?.configured && <span className="ai-provider-badge">{translate('settings.connected')}</span>}
                     </div>
                     <span className="desktop-settings-hint">
-                      Följer datainställningarna i ditt ChatGPT-konto
+                      {translate('settings.usesTheDataSettingsInYour')}
                     </span>
                     {chatGpt?.configured && (
                       <span className="ai-provider-account">
-                        {chatGpt.accountLabel ?? 'Inloggad med ChatGPT'}
+                        {chatGpt.accountLabel ?? translate('settings.signedInWithChatgpt')}
                       </span>
                     )}
                     {chatGptAction === 'start' && (
                       <span className="desktop-settings-hint" role="status">
-                        Fortsätt inloggningen i webbläsaren.
+                        {translate('settings.continueSigningInInYourBrowser')}
                       </span>
                     )}
                     <div className="ai-provider-account-actions">
@@ -732,7 +737,7 @@ export function DesktopSettingsModal({
                         <button type="button" className="btn"
                           onClick={() => void handleChatGptAction('cancel')}
                         >
-                          Avbryt
+                          {translate('workspace.cancel')}
                         </button>
                       ) : (
                         <>
@@ -740,14 +745,14 @@ export function DesktopSettingsModal({
                             disabled={busy || chatGptAction !== null}
                             onClick={() => void handleChatGptAction('start')}
                           >
-                            {chatGpt?.configured ? 'Logga in igen' : 'Logga in med ChatGPT'}
+                            {chatGpt?.configured ? translate('workspace.signInAgain') : translate('settings.signInWithChatgpt')}
                           </button>
                           {chatGpt?.configured && (
                             <button type="button" className="btn"
                               disabled={busy || chatGptAction !== null}
                               onClick={() => void handleChatGptAction('disconnect')}
                             >
-                              Koppla från
+                              {translate('settings.disconnect')}
                             </button>
                           )}
                         </>
@@ -755,7 +760,7 @@ export function DesktopSettingsModal({
                     </div>
                     {chatGptError && <div className="error-inline" role="alert">{chatGptError}</div>}
                     <label className="ai-provider-field">
-                      <span className="ai-provider-sublabel">Valfri egen modell</span>
+                      <span className="ai-provider-sublabel">{translate('settings.optionalCustomModel')}</span>
                       <input
                         className="text-input"
                         placeholder={chatGpt?.fallbackModels.find((model) => model !== chatGpt.customModel)}
@@ -777,13 +782,13 @@ export function DesktopSettingsModal({
                     return (
                       <div key={id} className="ai-provider-card">
                         <div className="ai-provider-card-head">
-                          <span className="desktop-settings-label">{id === 'openai' ? 'OpenAI (API-nyckel)' : preset.label}</span>
-                          {isActive && <span className="ai-provider-badge">Aktiv</span>}
+                          <span className="desktop-settings-label">{id === 'openai' ? translate('settings.openAiApiKeyProvider') : preset.label}</span>
+                          {isActive && <span className="ai-provider-badge">{translate('settings.enabled')}</span>}
                         </div>
 
                         {preset.requiresApiKey && (
                           <div className="ai-provider-field">
-                            <span className="ai-provider-sublabel">API-nyckel</span>
+                            <span className="ai-provider-sublabel">{translate('settings.apiKey')}</span>
                             <div className="ai-provider-key-row">
                               <input
                                 type="password"
@@ -791,8 +796,8 @@ export function DesktopSettingsModal({
                                 autoComplete="off"
                                 placeholder={
                                   hasStoredKey
-                                    ? 'Sparad nyckel (lämna tom för att behålla)'
-                                    : 'Klistra in API-nyckel…'
+                                    ? translate('settings.savedKeyLeaveBlankToKeep')
+                                    : translate('settings.pasteApiKey')
                                 }
                                 value={draft.apiKey}
                                 disabled={busy}
@@ -816,7 +821,7 @@ export function DesktopSettingsModal({
                                     }))
                                   }
                                 >
-                                  Ta bort
+                                  {translate('settings.remove')}
                                 </button>
                               )}
                             </div>
@@ -825,7 +830,7 @@ export function DesktopSettingsModal({
 
                         <label className="ai-provider-field">
                           <span className="ai-provider-sublabel">
-                            {preset.requiresApiKey ? 'Bas-URL' : 'Bas-URL (krävs för lokal Ollama)'}
+                            {preset.requiresApiKey ? translate('settings.baseUrl') : translate('settings.baseUrlRequiredForLocalOllama')}
                           </span>
                           <input
                             type="text"
@@ -844,7 +849,7 @@ export function DesktopSettingsModal({
                         </label>
 
                         <label className="ai-provider-field">
-                          <span className="ai-provider-sublabel">Valfri egen modell</span>
+                          <span className="ai-provider-sublabel">{translate('settings.optionalCustomModel')}</span>
                           <input
                             type="text"
                             className="text-input"
@@ -872,10 +877,10 @@ export function DesktopSettingsModal({
 
           <div className="modal-footer">
             <button type="button" className="btn" onClick={onClose} disabled={busy}>
-              Avbryt
+              {translate('workspace.cancel')}
             </button>
             <button type="submit" className="btn btn-primary" disabled={busy || chatGptAction !== null}>
-              {busy ? 'Sparar…' : 'Spara'}
+              {busy ? translate('comparison.saving') : translate('settings.save')}
             </button>
           </div>
         </form>

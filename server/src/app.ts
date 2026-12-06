@@ -149,6 +149,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
 
     if (pathname.startsWith('/api/')) {
       return reply.status(401).send({
+        errorCode: 'unauthorized',
         error: 'unauthorized',
         message: 'Inloggning krävs.',
       });
@@ -160,9 +161,10 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   app.setErrorHandler((err, _request, reply) => {
     if (err instanceof HttpError) {
       return reply.status(err.statusCode).send({
+        ...(err.details ?? {}),
+        errorCode: err.code,
         error: err.code,
         message: err.message,
-        ...(err.details ?? {}),
       });
     }
 
@@ -175,8 +177,13 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
         : typeof rawStatus === 'number'
           ? rawStatus
           : 500;
+    const errorCode =
+      statusCode === 413 ? 'payload_too_large' :
+      statusCode === 415 ? 'unsupported_media_type' :
+      statusCode >= 500 ? 'internal_error' : 'bad_request';
     return reply.status(statusCode).send({
-      error: statusCode === 413 ? 'payload_too_large' : statusCode >= 500 ? 'internal_error' : 'bad_request',
+      errorCode,
+      error: errorCode,
       message:
         statusCode === 413
           ? 'Bilden är för stor (max 10 MiB).'
@@ -205,6 +212,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
       if (!limit.allowed) {
         reply.header('Retry-After', String(limit.retryAfterSeconds));
         return reply.status(429).send({
+          errorCode: 'too_many_requests',
           error: 'too_many_requests',
           message:
             'För många misslyckade inloggningsförsök. Vänta en stund innan du försöker igen.',
@@ -220,6 +228,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
       if (!valid) {
         rateLimiter.recordFailure(clientIp);
         return reply.status(401).send({
+          errorCode: 'invalid_credentials',
           error: 'invalid_credentials',
           message: 'Felaktigt användarnamn eller lösenord.',
         });
@@ -297,9 +306,9 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     return fsService.deleteEmptyFolder(body.path ?? '');
   });
 
-  app.post<{ Body: { trashPath?: string } }>('/api/trash/restore', async (request) => {
+  app.post<{ Body: { trashPath?: string; language?: string } }>('/api/trash/restore', async (request) => {
     const body = request.body ?? {};
-    return fsService.restoreTrashFile(body.trashPath ?? '');
+    return fsService.restoreTrashFile(body.trashPath ?? '', body.language);
   });
 
   app.post<{ Body: { content?: string } }>('/api/inbox', async (request, reply) => {
@@ -311,16 +320,19 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     return reply.status(201).send(created);
   });
 
-  app.post<{ Body: { dir?: string; baseName?: string; content?: string } }>(
+  app.post<{ Body: { dir?: string; name?: string; baseName?: string; content?: string } }>(
     '/api/excalidraw',
     async (request, reply) => {
       const body = request.body ?? {};
+      if (body.name !== undefined && typeof body.name !== 'string') {
+        throw new HttpError(400, 'invalid_body', 'Fältet name måste vara en textsträng.');
+      }
       if (body.content !== undefined && typeof body.content !== 'string') {
         throw new HttpError(400, 'invalid_body', 'Fältet content måste vara en textsträng.');
       }
       const created = await fsService.createExcalidraw(
         body.dir ?? '',
-        body.baseName ?? '',
+        { name: body.name, baseName: body.baseName },
         body.content,
         normalizedInboxDir,
       );
@@ -441,13 +453,14 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   });
 
   app.post<{
-    Body: { path?: string; createFolder?: boolean };
+    Body: { path?: string; createFolder?: boolean; language?: string };
   }>('/api/board', async (request, reply) => {
     const body = request.body ?? {};
     const board = await fsService.createOrConvertKanbanBoard(
       body.path ?? '',
       Boolean(body.createFolder),
       normalizedAssetsDir,
+      body.language,
     );
     return reply.status(201).send(board);
   });
@@ -463,6 +476,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     Body: {
       path?: string;
       expectedEtag?: string;
+      description?: string | null;
       columns?: KanbanColumn[];
       order?: Record<string, string[]>;
       renameColumns?: Array<{ from: string; to: string }>;
@@ -472,6 +486,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     return fsService.updateKanbanConfig({
       path: body.path ?? '',
       expectedEtag: body.expectedEtag ?? '',
+      description: body.description,
       columns: body.columns,
       order: body.order,
       renameColumns: body.renameColumns,
@@ -572,7 +587,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
         signal: abortController.signal,
         onDelta: (delta) => writeEvent({ delta }),
         onDone: (finishReason) => writeEvent({ done: true, finishReason }),
-        onError: (message) => writeEvent({ error: message }),
+        onError: (message) => writeEvent({ errorCode: 'ai_stream_error', error: message }),
       });
     } finally {
       clearInterval(pingInterval);
@@ -586,6 +601,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   // Unknown /api/* routes always return JSON 404 (never SPA HTML fallback)
   app.all('/api/*', async (_request, reply) => {
     return reply.status(404).send({
+      errorCode: 'not_found',
       error: 'not_found',
       message: 'API-slutpunkten finns inte.',
     });
@@ -601,6 +617,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     app.setNotFoundHandler((request, reply) => {
       if (request.url.startsWith('/api/')) {
         return reply.status(404).send({
+          errorCode: 'not_found',
           error: 'not_found',
           message: 'API-slutpunkten finns inte.',
         });

@@ -93,20 +93,20 @@ function buildAiChatMessages(params: {
   if (params.mode === 'ask') {
     const scopeDescription =
       params.scope === 'selection'
-        ? 'Användaren ställer en fråga om en markerad textdel.'
-        : 'Användaren ställer en fråga om hela dokumentet.';
+        ? 'The user is asking about selected text.'
+        : 'The user is asking about the whole document.';
     return [
       {
         role: 'system',
         content:
-          `Du är en hjälpsam, koncis skrivassistent i en Markdown-editor. ${scopeDescription} ` +
-          'Svara på användarens språk (oftast svenska) och grunda svaret på den givna texten.',
+          `You are a helpful, concise writing assistant in a Markdown editor. ${scopeDescription} ` +
+          'Answer in the user\'s language and base your answer on the provided text.',
       },
       {
         role: 'user',
         content:
-          `Instruktion/fråga:\n${userPrompt}\n\n` +
-          `Text (${params.scope === 'selection' ? 'markering' : 'hela dokumentet'}):\n` +
+          `Instruction or question:\n${userPrompt}\n\n` +
+          `Text (${params.scope === 'selection' ? 'selection' : 'whole document'}):\n` +
           `<<<TEXT>>>\n${targetText}\n<<<END_TEXT>>>`,
       },
     ];
@@ -114,22 +114,22 @@ function buildAiChatMessages(params: {
 
   const editScopeHint =
     params.scope === 'selection'
-      ? 'Returnera ENBART den uppdaterade text som ska ersätta den markerade texten.'
-      : 'Returnera ENBART hela det uppdaterade dokumentet.';
+      ? 'Return only the updated text that replaces the selection.'
+      : 'Return only the full updated document.';
 
   return [
     {
       role: 'system',
       content:
-        `Du är en exakt Markdown-redigeringsassistent. ${editScopeHint} ` +
-        'Lägg inte till några förklaringar före eller efter, och omslut inte svaret med extra ```markdown-kodblock. ' +
-        'Bevara befintlig Markdown- och Obsidian-syntax (rubriker, listor, tabeller, länkar, frontmatter) som inte berörs av instruktionen.',
+        `You are a precise Markdown editing assistant. ${editScopeHint} ` +
+        'Answer in the user\'s language. Do not add explanations or wrap the answer in an extra Markdown code fence. ' +
+        'Preserve existing Markdown and Obsidian syntax (headings, lists, tables, links, frontmatter) that the instruction does not change.',
     },
     {
       role: 'user',
       content:
-        `Redigeringsinstruktion:\n${userPrompt}\n\n` +
-        `Text att ändra (${params.scope === 'selection' ? 'markering' : 'hela dokumentet'}):\n` +
+        `Editing instruction:\n${userPrompt}\n\n` +
+        `Text to edit (${params.scope === 'selection' ? 'selection' : 'whole document'}):\n` +
         `<<<TEXT>>>\n${targetText}\n<<<END_TEXT>>>`,
     },
   ];

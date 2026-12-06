@@ -385,7 +385,7 @@ impl ChatGptOAuth {
             ]);
             if saved_client_id.is_none() {
                 url.query_pairs_mut()
-                    .append_pair("agent_name_hint", "simp-md");
+                    .append_pair("agent_name_hint", "fovea");
             }
             open(url).await?;
             (wait_for_callback(listener, &state).await?, redirect_uri)
@@ -813,9 +813,7 @@ impl ChatGptOAuth {
             Err(error) => Err(error),
         };
         if let Err(message) = result {
-            emit(AiStreamEvent::Error {
-                message: message.to_string(),
-            });
+            emit(AiStreamEvent::error(message));
         }
     }
 }
@@ -929,7 +927,7 @@ async fn wait_for_callback(listener: TcpListener, state: &str) -> ChatGptResult<
             }
             Some(callback) if callback.code.as_ref().is_some_and(|code| !code.is_empty()) => {
                 drop(listener);
-                callback_page(&mut socket, "200 OK", "Tillbaka till simp-md för att slutföra inloggningen. Du kan stänga den här fliken.").await;
+                callback_page(&mut socket, "200 OK", "Tillbaka till Fovea för att slutföra inloggningen. Du kan stänga den här fliken.").await;
                 return Ok(callback);
             }
             _ => {
@@ -973,7 +971,7 @@ async fn read_callback(
 }
 
 async fn callback_page(socket: &mut TcpStream, status: &str, message: &str) {
-    let html = format!("<!doctype html><html lang=\"sv\"><meta charset=\"utf-8\"><title>simp-md</title><p>{message}</p></html>");
+    let html = format!("<!doctype html><html lang=\"sv\"><meta charset=\"utf-8\"><title>Fovea</title><p>{message}</p></html>");
     let response = format!(
         "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; frame-ancestors 'none'\r\n\r\n{html}",
         html.len()

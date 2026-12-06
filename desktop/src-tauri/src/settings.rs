@@ -1,9 +1,10 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::ai::{ai_settings_file_path, write_private_ai_file};
 use crate::fs_service::{validate_relative_dir_path, ApiError};
 
 pub const DEFAULT_ASSETS_DIR: &str = "attachments";
@@ -27,9 +28,21 @@ pub fn is_valid_palette_id(id: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Language {
+    #[default]
+    En,
+    Sv,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct StoredSettings {
+    #[serde(default)]
+    pub language: Language,
+    #[serde(default)]
+    pub(crate) settings_migrated: bool,
     #[serde(default)]
     pub main_folder: Option<String>,
     /// `None` = auto-detect ("inbox" if `<mainFolder>/inbox` exists, else "").
@@ -56,6 +69,7 @@ pub struct StoredSettings {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopSettingsResponse {
+    pub language: Language,
     pub main_folder: Option<String>,
     pub main_folder_status: String, // "unset" | "ok" | "missing"
     pub main_folder_error: Option<String>,
@@ -74,6 +88,7 @@ pub struct DesktopSettingsResponse {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateSettingsInput {
+    pub language: Option<Language>,
     pub main_folder: Option<String>,
     pub inbox_dir: Option<String>,
     pub assets_dir: Option<String>,
@@ -126,6 +141,7 @@ impl ResolvedFolderState {
             .unwrap_or(DEFAULT_EXCALIDRAW_OPEN_MODE)
             .to_string();
         DesktopSettingsResponse {
+            language: self.stored.language,
             main_folder: self.stored.main_folder.clone(),
             main_folder_status: self.main_folder_status.clone(),
             main_folder_error: self.main_folder_error.clone(),
@@ -190,7 +206,8 @@ pub fn load_stored_settings_with_status(config_dir: &Path) -> LoadedStoredSettin
         }
     };
 
-    let Ok(serde_json::Value::Object(map)) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+    let Ok(serde_json::Value::Object(map)) = serde_json::from_slice::<serde_json::Value>(&bytes)
+    else {
         let _ = backup_corrupt_settings(config_dir, &path);
         return LoadedStoredSettings {
             stored: StoredSettings::default(),
@@ -201,6 +218,14 @@ pub fn load_stored_settings_with_status(config_dir: &Path) -> LoadedStoredSettin
 
     let theme_mode_present = map.contains_key("themeMode");
     let stored = StoredSettings {
+        language: map
+            .get("language")
+            .and_then(|value| serde_json::from_value(value.clone()).ok())
+            .unwrap_or_default(),
+        settings_migrated: map
+            .get("settingsMigrated")
+            .and_then(|value| value.as_bool())
+            == Some(true),
         main_folder: map
             .get("mainFolder")
             .and_then(|v| v.as_str())
@@ -245,9 +270,8 @@ pub fn load_stored_settings(config_dir: &Path) -> StoredSettings {
 }
 
 pub fn save_stored_settings(config_dir: &Path, settings: &StoredSettings) -> Result<(), ApiError> {
-    fs::create_dir_all(config_dir).map_err(|e| {
-        ApiError::internal(format!("Kunde inte skapa konfigurationsmapp: {e}"))
-    })?;
+    fs::create_dir_all(config_dir)
+        .map_err(|e| ApiError::internal(format!("Kunde inte skapa konfigurationsmapp: {e}")))?;
     let path = settings_file_path(config_dir);
     if path.exists() {
         let needs_backup = match fs::read(&path) {
@@ -265,17 +289,102 @@ pub fn save_stored_settings(config_dir: &Path, settings: &StoredSettings) -> Res
     let json = serde_json::to_string_pretty(settings)
         .map_err(|e| ApiError::internal(format!("Kunde inte serialisera inställningar: {e}")))?;
 
-    // Atomic write for settings.json
+    write_settings_atomically(config_dir, &json)
+}
+
+pub fn migrate_legacy_settings(config_dir: &Path) -> io::Result<()> {
+    let legacy_dir = config_dir.with_file_name("se.dingus.simp-md");
+    let settings = migrate_legacy_general_settings(&legacy_dir, config_dir);
+    let ai_settings = migrate_legacy_ai_settings(&legacy_dir, config_dir);
+    settings.and(ai_settings)
+}
+
+fn migrate_legacy_general_settings(legacy_dir: &Path, config_dir: &Path) -> io::Result<()> {
+    let path = settings_file_path(config_dir);
+    let mut current = match fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&bytes)?,
+        Err(err) if err.kind() == ErrorKind::NotFound => serde_json::Map::new(),
+        Err(err) => return Err(err),
+    };
+    if current
+        .get("settingsMigrated")
+        .and_then(|value| value.as_bool())
+        == Some(true)
+    {
+        return Ok(());
+    }
+
+    let legacy_path = settings_file_path(legacy_dir);
+    let bytes = match fs::read(legacy_path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err),
+    };
+    let mut legacy: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(&bytes)?;
+    legacy.insert("language".into(), serde_json::json!(Language::Sv));
+    for (key, value) in legacy {
+        current.entry(key).or_insert(value);
+    }
+
+    // Commit the migration marker and the merged settings in the same atomic write.
+    current.insert("settingsMigrated".into(), serde_json::Value::Bool(true));
+    fs::create_dir_all(config_dir)?;
+    let json = serde_json::to_string_pretty(&current)?;
+    write_settings_atomically(config_dir, &json).map_err(|err| io::Error::other(err.message))
+}
+
+fn migrate_legacy_ai_settings(legacy_dir: &Path, config_dir: &Path) -> io::Result<()> {
+    let source = ai_settings_file_path(legacy_dir);
+    let target = ai_settings_file_path(config_dir);
+    match fs::symlink_metadata(&target) {
+        Ok(_) => return Ok(()),
+        Err(err) if err.kind() == ErrorKind::NotFound => {}
+        Err(err) => return Err(err),
+    }
+    let bytes = match fs::read(&source) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err),
+    };
+
+    fs::create_dir_all(config_dir)?;
+    let tmp_path = config_dir.join(format!(
+        ".fovea-ai-migration-tmp-{}-{:016x}",
+        std::process::id(),
+        rand::random::<u64>()
+    ));
+    write_private_ai_file(&tmp_path, &bytes)?;
+    // Publish the complete file without replacing settings created concurrently.
+    let publish = fs::hard_link(&tmp_path, &target);
+    let cleanup = fs::remove_file(&tmp_path);
+    match publish {
+        Ok(()) => fs::remove_file(source).and(cleanup),
+        Err(err) if err.kind() == ErrorKind::AlreadyExists => cleanup,
+        Err(err) => Err(err),
+    }
+}
+
+fn write_settings_atomically(config_dir: &Path, json: &str) -> Result<(), ApiError> {
+    let path = settings_file_path(config_dir);
     let tmp_name = format!(
-        ".settings-tmp-{}-{:012x}",
+        ".fovea-settings-tmp-{}-{:012x}",
         std::process::id(),
         rand::random::<u64>() & 0xffff_ffff_ffff
     );
     let tmp_path = config_dir.join(tmp_name);
-    fs::write(&tmp_path, json.as_bytes()).map_err(|e| {
-        ApiError::internal(format!("Kunde inte spara inställningar: {e}"))
-    })?;
-    if let Err(e) = fs::rename(&tmp_path, &path) {
+    let mut temporary = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp_path)
+        .map_err(|e| {
+            ApiError::internal(format!("Kunde inte skapa temporär inställningsfil: {e}"))
+        })?;
+    let result = temporary
+        .write_all(json.as_bytes())
+        .and_then(|_| temporary.sync_all());
+    drop(temporary);
+
+    if let Err(e) = result.and_then(|_| fs::rename(&tmp_path, &path)) {
         let _ = fs::remove_file(&tmp_path);
         return Err(ApiError::internal(format!(
             "Kunde inte uppdatera inställningsfilen: {e}"
@@ -294,16 +403,14 @@ pub fn validate_main_folder_path(folder: &str) -> Result<PathBuf, String> {
     let real = fs::canonicalize(&candidate).map_err(|e| {
         format!("Huvudmappen \"{trimmed}\" hittades inte eller går inte att läsa ({e}).")
     })?;
-    let meta = fs::metadata(&real).map_err(|e| {
-        format!("Kunde inte läsa metadata för huvudmappen \"{trimmed}\" ({e}).")
-    })?;
+    let meta = fs::metadata(&real)
+        .map_err(|e| format!("Kunde inte läsa metadata för huvudmappen \"{trimmed}\" ({e})."))?;
     if !meta.is_dir() {
         return Err(format!("Sökvägen \"{trimmed}\" är inte en mapp."));
     }
     // Verify readability
-    fs::read_dir(&real).map_err(|e| {
-        format!("Saknar läsrättigheter till huvudmappen \"{trimmed}\" ({e}).")
-    })?;
+    fs::read_dir(&real)
+        .map_err(|e| format!("Saknar läsrättigheter till huvudmappen \"{trimmed}\" ({e})."))?;
     Ok(real)
 }
 
@@ -391,6 +498,9 @@ pub fn apply_settings_update(
     input: UpdateSettingsInput,
 ) -> Result<ResolvedFolderState, ApiError> {
     let mut next = current.clone();
+    if let Some(language) = input.language {
+        next.language = language;
+    }
 
     if let Some(raw_main) = input.main_folder {
         let trimmed = raw_main.trim();
@@ -470,6 +580,87 @@ mod tests {
     use tempfile::TempDir;
 
     #[test]
+    fn migration_moves_private_ai_settings_even_after_general_settings_migrated() {
+        let dir = TempDir::new().unwrap();
+        let legacy = dir.path().join("se.dingus.simp-md");
+        let fovea = dir.path().join("se.dingus.fovea");
+        fs::create_dir(&legacy).unwrap();
+        fs::create_dir(&fovea).unwrap();
+        fs::write(settings_file_path(&fovea), r#"{"settingsMigrated":true}"#).unwrap();
+
+        let source = ai_settings_file_path(&legacy);
+        let target = ai_settings_file_path(&fovea);
+        let payload = br#"{"sample":"legacy"}"#;
+        fs::write(&source, payload).unwrap();
+
+        migrate_legacy_settings(&fovea).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), payload);
+        assert!(!source.exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+
+        fs::write(&source, b"another legacy copy").unwrap();
+        migrate_legacy_settings(&fovea).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), payload);
+        assert_eq!(fs::read(&source).unwrap(), b"another legacy copy");
+    }
+
+    #[test]
+    fn migration_retries_and_defaults_legacy_installations_to_swedish() {
+        let dir = TempDir::new().unwrap();
+        let legacy = dir.path().join("se.dingus.simp-md");
+        let fovea = dir.path().join("se.dingus.fovea");
+        fs::create_dir(&legacy).unwrap();
+        fs::create_dir(&fovea).unwrap();
+        fs::write(fovea.join(".fovea-settings-tmp-interrupted"), "{").unwrap();
+
+        fs::write(settings_file_path(&legacy), "{").unwrap();
+        assert!(migrate_legacy_settings(&fovea).is_err());
+        assert!(!settings_file_path(&fovea).exists());
+
+        fs::write(settings_file_path(&legacy), r#"{"assetsDir":"media"}"#).unwrap();
+        migrate_legacy_settings(&fovea).unwrap();
+        let stored = load_stored_settings(&fovea);
+        assert_eq!(stored.language, Language::Sv);
+        assert_eq!(stored.assets_dir.as_deref(), Some("media"));
+    }
+
+    #[test]
+    fn migration_fills_missing_fields_once_and_preserves_fovea_values() {
+        let dir = TempDir::new().unwrap();
+        let legacy = dir.path().join("se.dingus.simp-md");
+        let fovea = dir.path().join("se.dingus.fovea");
+        fs::create_dir(&legacy).unwrap();
+        fs::create_dir(&fovea).unwrap();
+        fs::write(
+            settings_file_path(&legacy),
+            r#"{"assetsDir":"old","inboxDir":"Inbox","mainFolder":"/legacy"}"#,
+        )
+        .unwrap();
+        fs::write(
+            settings_file_path(&fovea),
+            r#"{"assetsDir":"new","language":"en","mainFolder":null}"#,
+        )
+        .unwrap();
+
+        migrate_legacy_settings(&fovea).unwrap();
+        let mut stored = load_stored_settings(&fovea);
+        assert_eq!(stored.language, Language::En);
+        assert_eq!(stored.assets_dir.as_deref(), Some("new"));
+        assert_eq!(stored.inbox_dir.as_deref(), Some("Inbox"));
+        assert_eq!(stored.main_folder, None);
+
+        stored.inbox_dir = None;
+        save_stored_settings(&fovea, &stored).unwrap();
+        let before_retry = fs::read(settings_file_path(&fovea)).unwrap();
+        migrate_legacy_settings(&fovea).unwrap();
+        assert_eq!(fs::read(settings_file_path(&fovea)).unwrap(), before_retry);
+    }
+
+    #[test]
     fn unset_settings_default_state() {
         let dir = TempDir::new().unwrap();
         let stored = load_stored_settings(dir.path());
@@ -481,6 +672,7 @@ mod tests {
         assert!(!resolved.stored.focus_with_typewriter);
         let resp = resolved.to_response();
         assert!(!resp.focus_with_typewriter);
+        assert_eq!(resp.language, Language::En);
         assert_eq!(resp.theme_mode, "system");
         assert!(!resp.theme_mode_configured);
         assert_eq!(resp.palette_id, "salvia");
@@ -565,19 +757,24 @@ mod tests {
     #[test]
     fn loads_legacy_settings_json_without_focus_or_appearance() {
         let cfg_dir = TempDir::new().unwrap();
-        let legacy_json = r#"{"mainFolder":"/tmp/anteckningar","inboxDir":"inbox","assetsDir":"attachments"}"#;
+        let legacy_json =
+            r#"{"mainFolder":"/tmp/anteckningar","inboxDir":"inbox","assetsDir":"attachments"}"#;
         fs::write(settings_file_path(cfg_dir.path()), legacy_json).unwrap();
 
         let loaded = load_stored_settings_with_status(cfg_dir.path());
         assert!(!loaded.corrupt_reset);
         assert!(!loaded.theme_mode_present);
-        assert_eq!(loaded.stored.main_folder.as_deref(), Some("/tmp/anteckningar"));
+        assert_eq!(
+            loaded.stored.main_folder.as_deref(),
+            Some("/tmp/anteckningar")
+        );
         assert_eq!(loaded.stored.inbox_dir.as_deref(), Some("inbox"));
         assert_eq!(loaded.stored.assets_dir.as_deref(), Some("attachments"));
         assert!(!loaded.stored.focus_with_typewriter);
         assert!(loaded.stored.theme_mode.is_none());
         assert!(loaded.stored.palette_id.is_none());
         let resp = resolve_settings(loaded.stored).to_response();
+        assert_eq!(resp.language, Language::En);
         assert_eq!(resp.theme_mode, "system");
         assert!(!resp.theme_mode_configured);
         assert!(!resp.theme_mode_present);
@@ -630,7 +827,10 @@ mod tests {
         let loaded = load_stored_settings_with_status(cfg_dir.path());
         assert!(!loaded.corrupt_reset);
         assert!(loaded.theme_mode_present);
-        assert_eq!(loaded.stored.main_folder.as_deref(), Some("/tmp/anteckningar"));
+        assert_eq!(
+            loaded.stored.main_folder.as_deref(),
+            Some("/tmp/anteckningar")
+        );
         assert_eq!(loaded.stored.inbox_dir.as_deref(), Some("inbox"));
         assert_eq!(loaded.stored.assets_dir.as_deref(), Some("bilder"));
         assert!(loaded.stored.focus_with_typewriter);
@@ -640,6 +840,7 @@ mod tests {
         let mut resolved = resolve_settings(loaded.stored);
         resolved.theme_mode_present = loaded.theme_mode_present;
         let resp = resolved.to_response();
+        assert_eq!(resp.language, Language::En);
         assert_eq!(resp.theme_mode, "system");
         assert!(!resp.theme_mode_configured);
         assert!(resp.theme_mode_present);
@@ -658,6 +859,7 @@ mod tests {
             theme_mode: None,
             palette_id: None,
             excalidraw_open_mode: None,
+            ..Default::default()
         };
         let updated = apply_settings_update(
             &initial,
@@ -762,7 +964,8 @@ mod tests {
             ro_perms.set_mode(0o555);
             fs::set_permissions(locked_dir.path(), ro_perms).unwrap();
 
-            let err = save_stored_settings(locked_dir.path(), &StoredSettings::default()).unwrap_err();
+            let err =
+                save_stored_settings(locked_dir.path(), &StoredSettings::default()).unwrap_err();
             fs::set_permissions(locked_dir.path(), orig_perms).unwrap();
             assert_eq!(err.status, 500);
             assert_eq!(fs::read(&corrupt_path).unwrap(), b"not-json");

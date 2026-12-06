@@ -202,6 +202,6 @@ describe('Sparningskö vid tappad anslutning (save-queue.ts)', () => {
       throwingStorage,
     );
     expect(res.ok).toBe(false);
-    expect(res.error).toContain('Kunde inte spara ändringen lokalt');
+    expect(res.error).toContain('Could not save the change locally');
   });
 });

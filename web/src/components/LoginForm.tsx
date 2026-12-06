@@ -1,6 +1,7 @@
+import { useI18n } from '../i18n';
 import { FormEvent, useState } from 'react';
-import { login } from '../api';
-import { SimpLogo } from './SimpLogo';
+import { ApiError, login } from '../api';
+import { FoveaLogo } from './FoveaLogo';
 
 interface LoginFormProps {
   title?: string;
@@ -10,11 +11,13 @@ interface LoginFormProps {
 }
 
 export function LoginForm({
-  title = 'Logga in',
-  subtitle = 'Logga in för att komma åt dina anteckningar.',
+  title,
+  subtitle,
   onSuccess,
   onCancel,
 }: LoginFormProps) {
+  const { t, translateErrorCode } = useI18n();
+  const description = subtitle ?? t('loginForm.signInToAccessYourNotes');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -29,7 +32,7 @@ export function LoginForm({
       setPassword('');
       onSuccess(res.username);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Inloggningen misslyckades.');
+      setError(err instanceof ApiError ? err.code : 'request_failed');
     } finally {
       setSubmitting(false);
     }
@@ -38,14 +41,14 @@ export function LoginForm({
   return (
     <div className="login-card">
       <div className="login-header">
-        <SimpLogo size={36} />
-        <h1 className="login-title">{title}</h1>
-        {subtitle && <p className="login-subtitle">{subtitle}</p>}
+        <FoveaLogo />
+        <h1 className="login-title">{title ?? t('login.title', { appName: t('app.name') })}</h1>
+        {description && <p className="login-subtitle">{description}</p>}
       </div>
 
       <form className="login-form" onSubmit={(e) => void handleSubmit(e)}>
         <label className="login-field">
-          <span>Användarnamn</span>
+          <span>{t('login.username')}</span>
           <input
             type="text"
             name="username"
@@ -60,7 +63,7 @@ export function LoginForm({
         </label>
 
         <label className="login-field">
-          <span>Lösenord</span>
+          <span>{t('login.password')}</span>
           <input
             type="password"
             name="password"
@@ -75,17 +78,17 @@ export function LoginForm({
 
         {error && (
           <div className="login-error" role="alert">
-            {error}
+            {translateErrorCode(error)}
           </div>
         )}
 
         <div className="login-actions">
           <button type="submit" className="btn btn-primary login-submit" disabled={submitting}>
-            {submitting ? 'Loggar in…' : 'Logga in'}
+            {submitting ? t('login.submitting') : t('login.submit')}
           </button>
           {onCancel && (
             <button type="button" className="btn" onClick={onCancel} disabled={submitting}>
-              Avbryt
+              {t('workspace.cancel')}
             </button>
           )}
         </div>

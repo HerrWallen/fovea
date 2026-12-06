@@ -195,7 +195,7 @@ async fn oauth_rejects_bad_callbacks_exchanges_pkce_and_migrates_settings() {
     let (authorize, task) = start_sign_in(&mock.ai, LOGIN_TIMEOUT).await;
     let params: HashMap<_, _> = authorize.query_pairs().collect();
     assert_eq!(params["client_id"], DYNAMIC_CLIENT);
-    assert_eq!(params["agent_name_hint"], "simp-md");
+    assert_eq!(params["agent_name_hint"], "fovea");
     assert_eq!(params["scope"], SCOPES);
     assert_eq!(params["resource"], RESOURCE);
     assert_eq!(params["response_type"], "code");
@@ -278,7 +278,7 @@ async fn oauth_rejects_bad_callbacks_exchanges_pkce_and_migrates_settings() {
     assert_eq!(returning["client_id"], DYNAMIC_CLIENT);
     assert_eq!(returning["ext_agent_host_id"], params["ext_agent_host_id"]);
     assert_ne!(returning["state"], params["state"]);
-    assert_eq!(returning["agent_name_hint"], "simp-md");
+    assert_eq!(returning["agent_name_hint"], "fovea");
     assert_eq!(
         client
             .get(callback_url(&authorize_again, true))
@@ -657,11 +657,11 @@ async fn responses_stream_maps_delta_all_terminal_events_and_premature_eof() {
         (COMPLETE, json!({"type":"done","finishReason":"stop"})),
         ("event: response.incomplete\ndata: {}\n\n", json!({"type":"done","finishReason":"length"})),
         ("event: response.failed\ndata: {\"response\":{\"error\":{\"code\":\"subscription_sharing_usage_limit_exceeded\",\"message\":\"private-test-access-token\"}}}\n\n",
-            json!({"type":"error","message":USAGE_ERROR})),
+            json!({"type":"error","errorCode":"ai_stream_error","message":USAGE_ERROR})),
         ("event: error\ndata: {\"code\":\"subscription_sharing_invalid_user\"}\n\n",
-            json!({"type":"error","message":SESSION_ERROR})),
-        ("data: [DONE]\n\n", json!({"type":"error","message":STREAM_ERROR})),
-        ("event: response.completed\ndata: {}\n", json!({"type":"error","message":STREAM_ERROR})),
+            json!({"type":"error","errorCode":"ai_stream_error","message":SESSION_ERROR})),
+        ("data: [DONE]\n\n", json!({"type":"error","errorCode":"ai_stream_error","message":STREAM_ERROR})),
+        ("event: response.completed\ndata: {}\n", json!({"type":"error","errorCode":"ai_stream_error","message":STREAM_ERROR})),
     ];
     for (terminal, expected) in streams {
         let mock = Mock::start(Router::new().route("/v1/responses", post(move || async move {
@@ -686,9 +686,9 @@ async fn responses_stream_maps_delta_all_terminal_events_and_premature_eof() {
 async fn responses_retry_one_401_and_map_definitive_http_errors_without_secrets() {
     for (first, retry, expected) in [
         (401, 200, json!({"type":"done","finishReason":"stop"})),
-        (401, 401, json!({"type":"error","message":SESSION_ERROR})),
-        (403, 403, json!({"type":"error","message":PERMISSION_ERROR})),
-        (429, 429, json!({"type":"error","message":USAGE_ERROR})),
+        (401, 401, json!({"type":"error","errorCode":"ai_stream_error","message":SESSION_ERROR})),
+        (403, 403, json!({"type":"error","errorCode":"ai_stream_error","message":PERMISSION_ERROR})),
+        (429, 429, json!({"type":"error","errorCode":"ai_stream_error","message":USAGE_ERROR})),
     ] {
         let requests = Arc::new(AtomicUsize::new(0));
         let refreshes = Arc::new(AtomicUsize::new(0));

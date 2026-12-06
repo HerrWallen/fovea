@@ -361,6 +361,7 @@ describe('AI-promptrad backend och säkerhet', () => {
     const res401 = await sendChat();
     expect(res401.statusCode).toBe(200);
     expect(res401.body).not.toContain(secretKey);
+    expect(res401.body).toContain('"errorCode":"ai_stream_error"');
     expect(res401.body).toContain('"error":"Autentisering mot AI-leverantören misslyckades (HTTP 401)');
 
     mode = 'sseError';

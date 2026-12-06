@@ -994,6 +994,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "fovea-desktop"
+version = "0.1.39"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "futures-util",
+ "http-body-util",
+ "httparse",
+ "rand 0.8.8",
+ "reqwest 0.12.28",
+ "ring",
+ "serde",
+ "serde_json",
+ "serde_urlencoded",
+ "sha2 0.10.9",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
+ "tempfile",
+ "tokio",
+ "tower",
+ "tower-http",
+ "unicode-normalization",
+ "url",
+ "yaml-rust2",
+]
+
+[[package]]
 name = "futures-channel"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3485,35 +3514,6 @@ name = "simdutf8"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
-
-[[package]]
-name = "simp-md-desktop"
-version = "0.1.0"
-dependencies = [
- "axum",
- "base64 0.22.1",
- "chrono",
- "futures-util",
- "http-body-util",
- "httparse",
- "rand 0.8.8",
- "reqwest 0.12.28",
- "ring",
- "serde",
- "serde_json",
- "serde_urlencoded",
- "sha2 0.10.9",
- "tauri",
- "tauri-build",
- "tauri-plugin-dialog",
- "tempfile",
- "tokio",
- "tower",
- "tower-http",
- "unicode-normalization",
- "url",
- "yaml-rust2",
-]
 
 [[package]]
 name = "siphasher"

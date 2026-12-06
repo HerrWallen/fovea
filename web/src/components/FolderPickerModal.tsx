@@ -1,3 +1,4 @@
+import { translate } from '../i18n/translations';
 import { useCallback, useEffect, useState } from 'react';
 import { Folders, X } from '@phosphor-icons/react';
 import { FolderPicker } from './FolderPicker';
@@ -66,7 +67,7 @@ export function FolderPickerModal({
       className="modal-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="Flytta till mapp"
+      aria-label={translate('folderPickerModal.moveToFolder')}
       onClick={(e) => {
         if (e.target === e.currentTarget && !busy) {
           onCancel();
@@ -79,7 +80,7 @@ export function FolderPickerModal({
             <h2 className="modal-title">
               <Folders size={16} weight="regular" />
               <span className="modal-title-truncate" title={fileName}>
-                Flytta ”{fileName}”
+                {translate('folderPickerModal.move')}{fileName}”
               </span>
             </h2>
             <button
@@ -87,13 +88,14 @@ export function FolderPickerModal({
               className="icon-btn"
               onClick={onCancel}
               disabled={busy}
-              aria-label="Stäng"
+              aria-label={translate('workspace.close')}
             >
               <X size={15} weight="regular" />
             </button>
           </div>
           <div className="modal-header-sub" title={currentLocationLabel}>
-            Nuvarande plats: <span>{currentLocationLabel}</span>
+            {translate('folderPickerModal.currentLocation')} <span>{currentLocationLabel}
+          </span>
           </div>
         </div>
 
@@ -123,11 +125,11 @@ export function FolderPickerModal({
 
         <div className="modal-footer modal-footer-between">
           <span className="modal-footer-status">
-            {isSameAsCurrent ? 'Nuvarande mapp' : ''}
+            {isSameAsCurrent ? translate('folderPickerModal.currentFolder') : ''}
           </span>
           <div className="modal-actions">
             <button type="button" className="btn" onClick={onCancel} disabled={busy}>
-              Avbryt
+              {translate('workspace.cancel')}
             </button>
             <button
               type="button"
@@ -135,7 +137,7 @@ export function FolderPickerModal({
               disabled={!canConfirm}
               onClick={handleConfirm}
             >
-              {busy ? 'Flyttar…' : 'Flytta hit'}
+              {busy ? translate('folderPickerModal.moving') : translate('folderPickerModal.moveHere')}
             </button>
           </div>
         </div>

@@ -534,10 +534,11 @@ describe('Klienthjälpare för smart bildinklistring (image-paste & CodeMirror i
       },
     };
 
+    const placeholder = '![Uploading image…]()';
     // Infoga två platshållare vid slutet av "Före\n" (position 5)
     target.dispatch(buildInsertPlaceholdersTransaction(5, 5, ['t1', 't2']));
     expect(state.doc.toString()).toBe(
-      `Före\n${IMAGE_UPLOAD_PLACEHOLDER}\n${IMAGE_UPLOAD_PLACEHOLDER}`,
+      `Före\n${placeholder}\n${placeholder}`,
     );
 
     // Användaren skriver "Ny rad\n" FÖRE platshållarna (pos 0) medan uppladdning pågår
@@ -571,6 +572,6 @@ describe('Klienthjälpare för smart bildinklistring (image-paste & CodeMirror i
       },
     });
     expect(state.doc.toString()).toBe('Ny rad\nFöre\n');
-    expect(state.doc.toString()).not.toContain(IMAGE_UPLOAD_PLACEHOLDER);
+    expect(state.doc.toString()).not.toContain(placeholder);
   });
 });

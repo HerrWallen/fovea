@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import bcrypt from 'bcryptjs';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from './app.js';
 import { LoginRateLimiter } from './auth.js';
 import { createEmptyExcalidrawSvg, MAX_EXCALIDRAW_FILE_BYTES } from './fs-service.js';
@@ -38,6 +38,75 @@ afterEach(async () => {
   while (tempDirs.length > 0) {
     await fs.rm(tempDirs.pop()!, { recursive: true, force: true });
   }
+});
+
+describe('POST /api/excalidraw från Skapa ny', () => {
+  let app: Awaited<ReturnType<typeof buildApp>>;
+  let dataDir: string;
+  let cookie: string;
+
+  beforeEach(async () => {
+    dataDir = await makeTempDir();
+    await fs.mkdir(path.join(dataDir, 'Projekt', 'Kartor'), { recursive: true });
+    app = await buildApp({
+      rootRealPath: dataDir,
+      inboxDir: 'Inkorg',
+      auth: {
+        username: 'admin',
+        passwordHash: await bcrypt.hash('secret-password', 4),
+        sessionSecret: TEST_SECRET,
+        cookieSecure: false,
+      },
+      logLevel: 'silent',
+      rateLimiter: new LoginRateLimiter(10, 60_000),
+    });
+    cookie = await loginCookie(app);
+  });
+
+  afterEach(async () => {
+    await app.close();
+  });
+
+  function createSketch(payload: { dir: string; name?: string }) {
+    return app.inject({ method: 'POST', url: '/api/excalidraw', headers: { cookie }, payload });
+  }
+
+  it.each([undefined, '', '  '])('skapar en tom tidsstämplad skiss i Inkorg för namn %j', async (name) => {
+    const res = await createSketch({ dir: 'Inkorg', name });
+    expect(res.statusCode).toBe(201);
+    const created = res.json();
+    expect(created.name).toMatch(/^Skiss-\d{4}-\d{2}-\d{2}-\d{4}\.excalidraw\.svg$/);
+    expect(created.path).toBe(`Inkorg/${created.name}`);
+    expect(inspectExcalidrawSvg(created.content).ok).toBe(true);
+    expect(await fs.readFile(path.join(dataDir, created.path), 'utf8')).toBe(created.content);
+  });
+
+  it.each([
+    ['Arkitektur', 'Arkitektur.excalidraw.svg'],
+    ['Arkitektur.EXCALIDRAW.SVG', 'Arkitektur.excalidraw.svg'],
+    ['År/Plan: v2?\\skiss\0', 'År-Plan- v2--skiss-.excalidraw.svg'],
+  ])('skapar skiss med namn %j i vald undermapp', async (name, expectedName) => {
+    const res = await createSketch({ dir: 'Projekt/Kartor', name });
+    expect(res.statusCode).toBe(201);
+    const created = res.json();
+    expect(created.path).toBe(`Projekt/Kartor/${expectedName}`);
+    expect(created.name).toBe(expectedName);
+    expect(await fs.readdir(path.join(dataDir, 'Projekt', 'Kartor'))).toEqual([expectedName]);
+  });
+
+  it('ger samma 409-fel som Ny fil efter sanering av ett namn som redan finns', async () => {
+    const dir = 'Projekt/Kartor';
+    const first = await createSketch({ dir, name: 'Plan-v2' });
+    expect(first.statusCode).toBe(201);
+    const conflict = await createSketch({ dir, name: 'Plan:v2.excalidraw.svg' });
+    expect(conflict.statusCode).toBe(409);
+    expect(conflict.json()).toMatchObject({
+      error: 'already_exists',
+      message: 'Filen "Plan-v2.excalidraw.svg" finns redan.',
+    });
+    expect(await fs.readdir(path.join(dataDir, dir))).toEqual(['Plan-v2.excalidraw.svg']);
+    expect(await fs.readFile(path.join(dataDir, first.json().path), 'utf8')).toBe(first.json().content);
+  });
 });
 
 describe('Excalidraw-integration domänlogik och backend', () => {

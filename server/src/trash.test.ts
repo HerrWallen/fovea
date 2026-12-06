@@ -252,7 +252,7 @@ describe('Papperskorg (.trash/) med ångra API', () => {
       method: 'POST',
       url: '/api/trash/restore',
       cookies,
-      payload: { trashPath: 'Gammal.md' },
+      payload: { trashPath: 'Gammal.md', language: 'sv' },
     });
     expect(restoreCollision.statusCode).toBe(200);
     expect(restoreCollision.json()).toEqual({

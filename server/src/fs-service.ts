@@ -4,6 +4,7 @@ import { constants as fsConstants } from 'node:fs';
 import path from 'node:path';
 import {
   KANBAN_FILE_NAME,
+  defaultKanbanColumns,
   type KanbanCardMetadata,
   type KanbanCardMetadataPatch,
   type KanbanColumn,
@@ -124,6 +125,7 @@ export interface KanbanBoardResponse {
   folderPath: string;
   etag: string;
   version: number;
+  description?: string;
   columns: KanbanColumn[];
   order: Record<string, string[]>;
   boardError: string | null;
@@ -132,6 +134,7 @@ export interface KanbanBoardResponse {
 
 export interface KanbanConfigUpdateResponse {
   etag: string;
+  description?: string;
   columns: KanbanColumn[];
   order: Record<string, string[]>;
   updatedCards: string[];
@@ -386,7 +389,7 @@ export function createEmptyExcalidrawSvg(): string {
   const payload = JSON.stringify({
     type: 'excalidraw',
     version: 2,
-    source: 'simp-md',
+    source: 'fovea',
     elements: [],
     appState: { viewBackgroundColor: '#ffffff' },
     files: {},
@@ -490,7 +493,7 @@ export async function validateDataDir(dataDir: string): Promise<string> {
 
   const probePath = path.join(
     realRoot,
-    `.simp-md-probe-${process.pid}-${crypto.randomBytes(6).toString('hex')}`,
+    `.fovea-probe-${process.pid}-${crypto.randomBytes(6).toString('hex')}`,
   );
   try {
     const handle = await fs.open(probePath, 'wx');
@@ -1031,7 +1034,7 @@ export class FsService {
 
     // Atomic write: hidden temp file in the SAME directory + rename
     const dir = path.dirname(realPath);
-    const tmpName = `.simp-md-tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+    const tmpName = `.fovea-tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
     const tmpPath = path.join(dir, tmpName);
     const mode = Number(existingStat.mode & 0o777n);
 
@@ -1476,7 +1479,7 @@ export class FsService {
 
   async createExcalidraw(
     rawDir = '',
-    rawBaseName = '',
+    { name, baseName }: { name?: string; baseName?: string } = {},
     content?: string,
     autoCreateInboxDir = '',
     now = new Date(),
@@ -1488,8 +1491,18 @@ export class FsService {
       throw new HttpError(400, 'not_a_directory', 'Målmappen är inte en giltig mapp.');
     }
 
-    let stem = (rawBaseName ?? '').trim();
-    if (stem) {
+    let stem = (name ?? baseName ?? '').trim();
+    // The creation dialog supplies name; copies still use baseName and can get a numbered suffix.
+    const hasExactName = name !== undefined && stem.length > 0;
+    if (hasExactName) {
+      if (stem.toLowerCase().endsWith(EXCALIDRAW_EXT)) {
+        stem = stem.slice(0, -EXCALIDRAW_EXT.length);
+      }
+      stem = stem.replace(/[\/\\:*?"<>|\p{Cc}]/gu, '-').replace(/^[.\s]+/u, '').trimEnd();
+      if (!stem) {
+        throw new HttpError(400, 'invalid_filename', 'Filnamnet får inte vara tomt.');
+      }
+    } else if (stem) {
       if (
         stem.includes('/') ||
         stem.includes('\\') ||
@@ -1549,12 +1562,15 @@ export class FsService {
           if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
             // File already existed before we opened it exclusively
           } else {
-            await fs.unlink(targetPath).catch(() => {});
+            if (handle) await fs.unlink(targetPath).catch(() => {});
             throw err;
           }
         }
       }
 
+      if (hasExactName) {
+        throw new HttpError(409, 'already_exists', `Filen "${fileName}" finns redan.`);
+      }
       suffix += 1;
       if (suffix > 999) {
         throw new HttpError(500, 'excalidraw_collision', 'Kunde inte hitta ledigt skissnamn.');
@@ -1803,7 +1819,7 @@ export class FsService {
     return trashAbs;
   }
 
-  private async pickUniquePath(dirReal: string, desiredName: string, style: 'trash' | 'restore'): Promise<{ fileName: string; fullPath: string; renamed: boolean }> {
+  private async pickUniquePath(dirReal: string, desiredName: string, style: 'trash' | 'restore', language = 'en'): Promise<{ fileName: string; fullPath: string; renamed: boolean }> {
     const ext = path.extname(desiredName);
     const base = ext ? desiredName.slice(0, -ext.length) : desiredName;
 
@@ -1822,13 +1838,14 @@ export class FsService {
       return { fileName: desiredName, fullPath: firstPath, renamed: false };
     }
 
+    const suffix = language === 'sv' ? 'återställd' : 'restored';
     for (let i = 2; i <= 9999; i++) {
       const candidateName =
         style === 'trash'
           ? `${base}-${i}${ext}`
           : i === 2
-            ? `${base} (återställd)${ext}`
-            : `${base} (återställd ${i - 1})${ext}`;
+            ? `${base} (${suffix})${ext}`
+            : `${base} (${suffix} ${i - 1})${ext}`;
       const candidatePath = path.join(dirReal, candidateName);
       if (!(await exists(candidatePath))) {
         return { fileName: candidateName, fullPath: candidatePath, renamed: true };
@@ -1984,7 +2001,7 @@ export class FsService {
     };
   }
 
-  async restoreTrashFile(rawTrashPath: string): Promise<TrashRestoreResponse> {
+  async restoreTrashFile(rawTrashPath: string, language = 'en'): Promise<TrashRestoreResponse> {
     const segments = this.parseRelativePath(rawTrashPath, false);
     const fileName = segments[segments.length - 1];
     if (!isAllowedFile(fileName)) {
@@ -2034,6 +2051,7 @@ export class FsService {
       destDirReal,
       fileName,
       'restore',
+      language,
     );
 
     await fs.rename(sourceReal, destPath);
@@ -2438,7 +2456,7 @@ export class FsService {
 
   private async writeAtomicUtf8(realPath: string, content: string, mode?: number): Promise<void> {
     const dir = path.dirname(realPath);
-    const tmpName = `.simp-md-tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+    const tmpName = `.fovea-tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
     const tmpPath = path.join(dir, tmpName);
     try {
       await fs.writeFile(
@@ -2721,6 +2739,7 @@ export class FsService {
       folderPath: relPath,
       etag: formatEtag(markerStat),
       version: parsedBoard.version,
+      ...(parsedBoard.description !== undefined ? { description: parsedBoard.description } : {}),
       columns: parsedBoard.columns,
       order: parsedBoard.order,
       boardError: markerEncodingError ?? parsedBoard.boardError,
@@ -2732,6 +2751,7 @@ export class FsService {
     rawPath: string,
     createFolder: boolean,
     assetsDir = 'attachments',
+    language = 'en',
   ): Promise<KanbanBoardResponse> {
     const { segments, relPath, normalizedAssetsDir } = this.validateBoardDirSegments(
       rawPath,
@@ -2790,7 +2810,7 @@ export class FsService {
     }
 
     const markerAbs = path.join(dirRealPath, KANBAN_FILE_NAME);
-    const initialContent = serializeNewKanbanBoardFile();
+    const initialContent = serializeNewKanbanBoardFile(defaultKanbanColumns(language));
     let handle;
     try {
       handle = await fs.open(markerAbs, 'wx');
@@ -2828,11 +2848,38 @@ export class FsService {
   async updateKanbanConfig(params: {
     path: string;
     expectedEtag: string;
+    description?: string | null;
     columns?: KanbanColumn[];
     order?: Record<string, string[]>;
     renameColumns?: Array<{ from: string; to: string }>;
     assetsDir?: string;
   }): Promise<KanbanConfigUpdateResponse> {
+    if (
+      params.description !== undefined &&
+      params.description !== null &&
+      typeof params.description !== 'string'
+    ) {
+      throw new HttpError(400, 'invalid_board_config', 'Brädans beskrivning måste vara text.');
+    }
+    if (params.columns !== undefined) {
+      if (!Array.isArray(params.columns)) {
+        throw new HttpError(400, 'invalid_board_config', 'Kolumner måste vara en lista.');
+      }
+      for (const col of params.columns) {
+        if (
+          col &&
+          col.description !== undefined &&
+          col.description !== null &&
+          typeof col.description !== 'string'
+        ) {
+          throw new HttpError(
+            400,
+            'invalid_board_config',
+            'Kolumnens beskrivning måste vara text.',
+          );
+        }
+      }
+    }
     const assetsDir = params.assetsDir ?? 'attachments';
     const { segments, normalizedAssetsDir } = this.validateBoardDirSegments(params.path, assetsDir);
     const { realPath: dirRealPath } = await this.resolveExistingPath(segments);
@@ -2871,6 +2918,8 @@ export class FsService {
       try {
         nextRaw = updateKanbanBoardFile(markerRaw, nextColumns, nextOrder, {
           updateColumns: params.columns !== undefined,
+          description: params.description,
+          renameColumns: params.renameColumns,
         });
       } catch (err) {
         throw new HttpError(
@@ -2944,6 +2993,7 @@ export class FsService {
     const reparsed = parseKanbanBoardFile(nextRaw);
     return {
       etag: formatEtag(newMarkerStat),
+      ...(reparsed.description !== undefined ? { description: reparsed.description } : {}),
       columns: reparsed.columns,
       order: reparsed.order,
       updatedCards,

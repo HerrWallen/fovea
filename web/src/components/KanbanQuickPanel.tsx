@@ -1,4 +1,5 @@
-import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { translate } from '../i18n/translations';
+import { FormEvent, type Ref, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   ArrowSquareOut,
@@ -22,8 +23,19 @@ import {
   wouldCreateBlockedByCycle,
   wouldCreateParentCycle,
 } from '../lib/kanban';
+import {
+  resolveKanbanLeave,
+  type KanbanCardAction,
+  type KanbanLeaveAction,
+  type KanbanLeaveChoice,
+} from '../lib/kanban-card-actions';
+
+export interface KanbanQuickPanelHandle {
+  requestCardAction: (action: KanbanCardAction) => void;
+}
 
 interface KanbanQuickPanelProps {
+  ref: Ref<KanbanQuickPanelHandle>;
   board: KanbanBoardResponse;
   card: KanbanCardItem;
   relations: KanbanCardRelationSummary | undefined;
@@ -37,15 +49,16 @@ interface KanbanQuickPanelProps {
     card: KanbanCardItem,
     nextTitle: string,
     nextBody: string,
-  ) => Promise<boolean>;
-  onOpenInEditor: (card: KanbanCardItem, unsavedTitle: string, unsavedBody: string) => Promise<void>;
+  ) => Promise<{ ok: boolean; nextPath: string }>;
+  onOpenInEditor: (targetPath: string) => Promise<void>;
+  onNavigateToCard: (action: KanbanCardAction, fromDialog?: boolean) => Promise<void>;
   onOpenConflictCompare: (card: KanbanCardItem, draftBody: string) => Promise<void>;
   onTrashCard: (card: KanbanCardItem) => Promise<void>;
-  onSelectCardByName: (cardName: string) => void;
   onClose: () => void;
 }
 
 export function KanbanQuickPanel({
+  ref,
   board,
   card,
   relations,
@@ -57,9 +70,9 @@ export function KanbanQuickPanel({
   onPatchMetadata,
   onSaveTitleAndBody,
   onOpenInEditor,
+  onNavigateToCard,
   onOpenConflictCompare,
   onTrashCard,
-  onSelectCardByName,
   onClose,
 }: KanbanQuickPanelProps) {
   const [titleDraft, setTitleDraft] = useState(card.title);
@@ -67,6 +80,9 @@ export function KanbanQuickPanel({
   const [tagInput, setTagInput] = useState('');
   const [blockerSelect, setBlockerSelect] = useState('');
   const [localError, setLocalError] = useState<string | null>(null);
+  const [pendingLeave, setPendingLeave] = useState<KanbanLeaveAction | null>(null);
+  const [resolvingLeave, setResolvingLeave] = useState(false);
+  const navigationBusyRef = useRef(false);
   const lastSyncedCardRef = useRef({
     path: card.path,
     title: card.title,
@@ -107,31 +123,6 @@ export function KanbanQuickPanel({
     card.readOnly ||
     isOpenDirtyInTab;
   const trashDisabled = !isOnline || boardReadOnly || busyAction;
-
-  const requestClose = useCallback(() => {
-    if (
-      hasUnsavedText &&
-      typeof window !== 'undefined' &&
-      !window.confirm(
-        'Det finns osparade ändringar i kortets titel eller brödtext. Stäng utan att spara?',
-      )
-    ) {
-      return;
-    }
-    onClose();
-  }, [hasUnsavedText, onClose]);
-
-  // Esc closes quick panel cleanly (confirming if text drafts exist)
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        requestClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [requestClose]);
 
   const allBoardTags = useMemo(() => {
     const seen = new Set<string>();
@@ -208,7 +199,7 @@ export function KanbanQuickPanel({
     const targetCard = board.cards.find((c) => c.name === candName);
     if (!targetCard) return;
     if (wouldCreateBlockedByCycle(card.name, targetCard.name, board.cards)) {
-      setLocalError('Kan inte lägga till beroende: det skulle skapa en cykel.');
+      setLocalError(translate('kanbanCard.cannotAddDependencyBecauseItWould'));
       return;
     }
     await onPatchMetadata(card, {
@@ -223,17 +214,17 @@ export function KanbanQuickPanel({
     });
   };
 
-  const handleSaveText = async () => {
+  const handleSaveText = async (trimmedTitle = titleDraft.trim()) => {
     setLocalError(null);
-    const trimmedTitle = titleDraft.trim();
     if (!trimmedTitle) {
-      setLocalError('Kortets titel får inte vara tom.');
-      return;
+      setLocalError(translate('kanbanCard.theCardTitleCannotBeEmpty'));
+      return { ok: false, nextPath: card.path };
     }
-    const ok = await onSaveTitleAndBody(card, trimmedTitle, bodyDraft);
-    if (ok) {
+    const result = await onSaveTitleAndBody(card, trimmedTitle, bodyDraft);
+    if (result.ok) {
       setTitleDraft(trimmedTitle);
     }
+    return result;
   };
 
   const handleCancelText = () => {
@@ -241,6 +232,81 @@ export function KanbanQuickPanel({
     setBodyDraft(card.body);
     setLocalError(null);
   };
+
+  const handleOpenInEditor = async () => {
+    if (busyAction || navigationBusyRef.current || pendingLeave) return;
+    navigationBusyRef.current = true;
+    try {
+      const nextTitle = titleDraft.trim() || card.title;
+      let targetPath = card.path;
+      if (nextTitle !== card.title || bodyChanged) {
+        const result = await handleSaveText(nextTitle);
+        if (!result.ok) return;
+        targetPath = result.nextPath;
+      }
+      await onOpenInEditor(targetPath);
+    } finally {
+      navigationBusyRef.current = false;
+    }
+  };
+
+  const requestCardAction = (action: KanbanCardAction) => {
+    if (busyAction || navigationBusyRef.current || pendingLeave) return;
+    if (action.targetPath === card.path) {
+      if (action.destination === 'editor') void handleOpenInEditor();
+    } else if (hasUnsavedText) {
+      setPendingLeave(action);
+    } else {
+      void onNavigateToCard(action);
+    }
+  };
+
+  useImperativeHandle(ref, () => ({ requestCardAction }));
+
+  const requestClose = () => {
+    if (busyAction || navigationBusyRef.current || pendingLeave) return;
+    if (hasUnsavedText) {
+      setPendingLeave({ destination: 'close' });
+    } else {
+      onClose();
+    }
+  };
+
+  const handleLeaveChoice = async (choice: KanbanLeaveChoice) => {
+    if (busyAction || navigationBusyRef.current || !pendingLeave) return;
+    navigationBusyRef.current = true;
+    setResolvingLeave(true);
+    try {
+      await resolveKanbanLeave(pendingLeave, choice, {
+        save: async () => (await handleSaveText()).ok,
+        discard: handleCancelText,
+        navigate: (action) => {
+          if (action.destination === 'close') onClose();
+          else return onNavigateToCard(action, true);
+        },
+      });
+    } finally {
+      navigationBusyRef.current = false;
+      setPendingLeave(null);
+      setResolvingLeave(false);
+    }
+  };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.repeat) return;
+      if (pendingLeave) {
+        e.preventDefault();
+        e.stopPropagation();
+        void handleLeaveChoice('cancel');
+      } else if (!document.querySelector('.modal-backdrop')) {
+        e.preventDefault();
+        requestClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
 
   const currentParentCard = relations?.parentRef.resolvedCard ?? null;
   const currentParentInEligible = currentParentCard
@@ -255,7 +321,7 @@ export function KanbanQuickPanel({
   return (
     <aside
       className="kanban-quick-panel"
-      aria-label={`Kortdetaljer för ${card.title}`}
+      aria-label={translate('kanbanCard.cardDetailsFor', { value1: card.title })}
     >
       <div className="kanban-quick-header">
         <span className="kanban-quick-header-title" title={card.path}>
@@ -266,18 +332,18 @@ export function KanbanQuickPanel({
             type="button"
             className="btn kanban-open-editor-btn"
             disabled={busyAction}
-            onClick={() => void onOpenInEditor(card, titleDraft, bodyDraft)}
-            title="Sparar ändringar här först och öppnar i full editor"
+            onClick={() => void handleOpenInEditor()}
+            title={translate('kanbanCard.saveChangesHereBeforeOpeningThe')}
           >
             <ArrowSquareOut size={14} weight="regular" />
-            <span>Öppna i editor</span>
+            <span>{translate('kanbanCard.openInEditor')}</span>
           </button>
           <button
             type="button"
             className="icon-btn"
             onClick={requestClose}
-            aria-label="Stäng kortpanel"
-            title="Stäng (Esc)"
+            aria-label={translate('kanbanCard.closeCardPanel')}
+            title={translate('aiPromptBar.closeEsc')}
           >
             <X size={15} weight="regular" />
           </button>
@@ -288,7 +354,7 @@ export function KanbanQuickPanel({
         {!isOnline && (
           <div className="kanban-warning-banner" role="status">
             <Warning size={15} weight="regular" />
-            <span>Du är offline. Kortredigering är spärrad tills anslutningen är tillbaka.</span>
+            <span>{translate('kanbanCard.youAreOfflineReconnectToEdit')}</span>
           </div>
         )}
 
@@ -296,7 +362,7 @@ export function KanbanQuickPanel({
           <div className="kanban-warning-banner kanban-warning-danger" role="alert">
             <Warning size={15} weight="regular" />
             <span>
-              Ogiltig YAML frontmatter: {card.yamlError}. Öppna i editor för att rätta filen.
+              {translate('kanbanCard.invalidYamlFrontMatter')} {card.yamlError}. {translate('kanbanCard.fixInvalidYaml')}
             </span>
           </div>
         )}
@@ -304,9 +370,7 @@ export function KanbanQuickPanel({
         {isOpenDirtyInTab && (
           <div className="kanban-info-banner" role="status">
             <span>
-              <strong>Öppen i flik:</strong> brödtexten har osparade ändringar i en flik och är
-              låst här. Metadata kan fortfarande ändras.
-            </span>
+              <strong>{translate('kanbanCard.openInATab')}</strong> {translate('kanbanCard.theBodyHasUnsavedEditsIn')}</span>
           </div>
         )}
 
@@ -320,7 +384,7 @@ export function KanbanQuickPanel({
                 className="btn btn-compact"
                 onClick={() => void onOpenConflictCompare(card, bodyDraft)}
               >
-                Öppna i Jämförelsevy
+                {translate('kanbanCard.openInComparisonView')}
               </button>
             </div>
           </div>
@@ -335,7 +399,7 @@ export function KanbanQuickPanel({
         {/* Title & Body (explicit Spara / Avbryt) */}
         <section className="kanban-quick-section">
           <label className="kanban-field-label">
-            <span>Titel</span>
+            <span>{translate('kanbanCard.title')}</span>
             <input
               type="text"
               className="text-input"
@@ -346,14 +410,14 @@ export function KanbanQuickPanel({
           </label>
 
           <label className="kanban-field-label">
-            <span>Innehåll (Markdown)</span>
+            <span>{translate('kanbanCard.contentMarkdown')}</span>
             <textarea
               className="text-input kanban-body-textarea"
               rows={7}
               value={bodyDraft}
               disabled={bodyDisabled}
               onChange={(e) => setBodyDraft(e.target.value)}
-              placeholder="Skriv anteckningar för kortet…"
+              placeholder={translate('kanbanCard.enterNotesForTheCard')}
             />
           </label>
 
@@ -365,7 +429,7 @@ export function KanbanQuickPanel({
                 disabled={busyAction}
                 onClick={handleCancelText}
               >
-                Avbryt
+                {translate('workspace.cancel')}
               </button>
               <button
                 type="button"
@@ -374,7 +438,7 @@ export function KanbanQuickPanel({
                 onClick={() => void handleSaveText()}
               >
                 <Check size={14} weight="bold" />
-                <span>Spara</span>
+                <span>{translate('settings.save')}</span>
               </button>
             </div>
           )}
@@ -385,7 +449,7 @@ export function KanbanQuickPanel({
         {/* Metadata fields (save immediately) */}
         <section className="kanban-quick-section kanban-meta-grid">
           <label className="kanban-field-label">
-            <span>Status</span>
+            <span>{translate('kanbanCard.status')}</span>
             <select
               className="text-input kanban-select"
               value={matchedStatusCol}
@@ -398,7 +462,7 @@ export function KanbanQuickPanel({
             >
               {matchedStatusCol.startsWith('__unknown__:') && (
                 <option value={matchedStatusCol} disabled>
-                  Okänd status ({card.metadata.status})
+                  {translate('kanbanCard.unknownStatus')}{card.metadata.status})
                 </option>
               )}
               {board.columns.map((col) => (
@@ -411,7 +475,7 @@ export function KanbanQuickPanel({
           </label>
 
           <label className="kanban-field-label">
-            <span>Prioritet</span>
+            <span>{translate('kanbanCard.priority')}</span>
             <select
               className="text-input kanban-select"
               value={card.metadata.priority ?? ''}
@@ -423,7 +487,7 @@ export function KanbanQuickPanel({
             >
               {KANBAN_PRIORITY_OPTIONS.map((opt) => (
                 <option key={opt.value || 'none'} value={opt.value}>
-                  {opt.label}
+                  {translate(opt.label)}
                 </option>
               ))}
             </select>
@@ -432,7 +496,7 @@ export function KanbanQuickPanel({
 
         {/* Tags */}
         <section className="kanban-quick-section">
-          <span className="kanban-field-title">Taggar</span>
+          <span className="kanban-field-title">{translate('kanbanCard.tags')}</span>
           <div className="kanban-tag-list">
             {card.metadata.tags.map((tag) => (
               <span key={tag} className="kanban-tag-pill">
@@ -441,7 +505,7 @@ export function KanbanQuickPanel({
                   <button
                     type="button"
                     className="kanban-tag-remove"
-                    aria-label={`Ta bort tagg ${tag}`}
+                    aria-label={translate('kanbanCard.removeTag', { value1: tag })}
                     onClick={() => void handleRemoveTag(tag)}
                   >
                     <X size={10} weight="bold" />
@@ -455,7 +519,7 @@ export function KanbanQuickPanel({
               type="text"
               className="text-input"
               list="kanban-board-tags-datalist"
-              placeholder="Lägg till tagg…"
+              placeholder={translate('kanbanCard.addTag')}
               value={tagInput}
               disabled={metadataDisabled}
               onChange={(e) => setTagInput(e.target.value)}
@@ -471,7 +535,7 @@ export function KanbanQuickPanel({
               disabled={metadataDisabled || !tagInput.trim()}
             >
               <Plus size={13} weight="regular" />
-              <span>Lägg till</span>
+              <span>{translate('kanbanColumnsModal.add')}</span>
             </button>
           </form>
         </section>
@@ -481,7 +545,7 @@ export function KanbanQuickPanel({
           <label className="kanban-field-label">
             <span className="kanban-label-with-icon">
               <GitBranch size={13} weight="regular" />
-              <span>Föräldrakort</span>
+              <span>{translate('kanbanCard.parentCard')}</span>
             </span>
             <select
               className="text-input kanban-select"
@@ -497,21 +561,20 @@ export function KanbanQuickPanel({
                 const target = board.cards.find((c) => c.name === chosenName);
                 if (!target) return;
                 if (wouldCreateParentCycle(card.name, target.name, board.cards)) {
-                  setLocalError('Kan inte välja förälder: det skulle skapa en cykel.');
+                  setLocalError(translate('kanbanCard.cannotSelectParentBecauseItWould'));
                   return;
                 }
                 void onPatchMetadata(card, { parent: target.title });
               }}
             >
-              <option value="">Inget föräldrakort</option>
+              <option value="">{translate('kanbanCard.noParentCard')}</option>
               {currentParentCard && !currentParentInEligible && (
                 <option value={currentParentCard.name}>
-                  {currentParentCard.title} (cykel)
-                </option>
+                  {currentParentCard.title} {translate('kanbanCard.cycle')}</option>
               )}
               {!currentParentCard && card.metadata.parent && (
                 <option value={`__broken__:${card.metadata.parent}`} disabled>
-                  Bruten referens ({card.metadata.parent})
+                  {translate('kanbanCard.brokenReference')}{card.metadata.parent})
                 </option>
               )}
               {eligibleParents.map((cand) => (
@@ -525,14 +588,14 @@ export function KanbanQuickPanel({
           {relations?.parentRef.isBroken && card.metadata.parent && (
             <div className="kanban-rel-warning">
               <LinkBreak size={13} weight="regular" />
-              <span>Bruten referens: ”{card.metadata.parent}” saknas på brädan.</span>
+              <span>{translate('kanbanCard.brokenReference2')}{card.metadata.parent}{translate('kanbanCard.isMissingFromTheBoard')}</span>
               <button
                 type="button"
                 className="btn-link"
                 disabled={metadataDisabled}
                 onClick={() => void onPatchMetadata(card, { parent: null })}
               >
-                Rensa
+                {translate('aiPromptBar.clear')}
               </button>
             </div>
           )}
@@ -540,20 +603,20 @@ export function KanbanQuickPanel({
           {relations?.hasParentCycle && (
             <div className="kanban-rel-warning">
               <Warning size={13} weight="regular" />
-              <span>Cirkulär föräldrarelation upptäckt i YAML.</span>
+              <span>{translate('kanbanCard.circularParentRelationshipDetectedInYaml')}</span>
             </div>
           )}
 
           {relations && relations.childrenTotal > 0 && (
             <div className="kanban-children-summary">
-              Direkta delkort: <strong>{relations.childrenDone}/{relations.childrenTotal} klara</strong>
+              {translate('kanbanCard.directChildCards')} <strong>{relations.childrenDone}/{relations.childrenTotal} {translate('kanban.done')}</strong>
             </div>
           )}
 
           <div className="kanban-field-label" style={{ marginTop: 8 }}>
             <span className="kanban-label-with-icon">
               <Prohibit size={13} weight="regular" />
-              <span>Blockerad av</span>
+              <span>{translate('kanbanCard.blockedBy')}</span>
             </span>
             {(relations?.blockers.length ?? 0) > 0 && (
               <ul className="kanban-blocker-list">
@@ -563,24 +626,27 @@ export function KanbanQuickPanel({
                       <button
                         type="button"
                         className={`kanban-blocker-link ${b.isUnsolved ? 'is-unsolved' : 'is-solved'}`}
-                        onClick={() => onSelectCardByName(b.resolvedCard!.name)}
+                        onClick={() => requestCardAction({
+                          destination: 'quick-panel',
+                          targetPath: b.resolvedCard!.path,
+                        })}
                       >
                         <span>{b.resolvedCard.title}</span>
                         <span className="kanban-blocker-state">
-                          {b.isUnsolved ? 'Ofärdig' : 'Klar'}
+                          {b.isUnsolved ? translate('kanbanCard.incomplete') : translate('kanbanCard.done')}
                         </span>
                       </button>
                     ) : (
                       <span className="kanban-blocker-broken">
                         <LinkBreak size={12} weight="regular" />
-                        <span>{b.raw} (saknas)</span>
+                        <span>{b.raw} {translate('kanbanCard.missing')}</span>
                       </span>
                     )}
                     <button
                       type="button"
                       className="icon-btn"
                       disabled={metadataDisabled}
-                      aria-label={`Ta bort blockering ${b.raw}`}
+                      aria-label={translate('kanbanCard.removeBlocker', { value1: b.raw })}
                       onClick={() => void handleRemoveBlocker(b.raw)}
                     >
                       <X size={12} weight="bold" />
@@ -593,7 +659,7 @@ export function KanbanQuickPanel({
             {relations?.hasBlockedByCycle && (
               <div className="kanban-rel-warning">
                 <Warning size={13} weight="regular" />
-                <span>Cirkulärt beroende upptäckt mellan korten.</span>
+                <span>{translate('kanbanCard.circularDependencyDetectedBetweenCards')}</span>
               </div>
             )}
 
@@ -605,8 +671,8 @@ export function KanbanQuickPanel({
             >
               <option value="">
                 {eligibleBlockers.length === 0
-                  ? 'Inga fler tillgängliga kort…'
-                  : 'Lägg till blockerande kort…'}
+                  ? translate('kanbanCard.noMoreCardsAvailable')
+                  : translate('kanbanCard.addBlockingCard')}
               </option>
               {eligibleBlockers.map((cand) => (
                 <option key={cand.name} value={cand.name}>
@@ -630,7 +696,7 @@ export function KanbanQuickPanel({
             }
           >
             <Archive size={14} weight="regular" />
-            <span>{card.metadata.archived ? 'Avarkivera' : 'Arkivera'}</span>
+            <span>{card.metadata.archived ? translate('kanbanCard.unarchive') : translate('kanbanCard.archive')}</span>
           </button>
 
           <button
@@ -640,10 +706,72 @@ export function KanbanQuickPanel({
             onClick={() => void onTrashCard(card)}
           >
             <Trash size={14} weight="regular" />
-            <span>Ta bort</span>
+            <span>{translate('settings.remove')}</span>
           </button>
         </section>
       </div>
+
+      {pendingLeave && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={translate('kanbanCard.unsavedCardChanges')}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) void handleLeaveChoice('cancel');
+          }}
+        >
+          <div className="modal-card kanban-confirm-modal kanban-unsaved-modal">
+            <div className="modal-header">
+              <h2 className="modal-title">{translate('kanbanCard.unsavedChanges')}</h2>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => void handleLeaveChoice('cancel')}
+                disabled={busyAction || resolvingLeave}
+                aria-label={translate('workspace.close')}
+              >
+                <X size={15} weight="regular" />
+              </button>
+            </div>
+            <div className="modal-body">
+              <p>
+                {translate('kanbanCard.unsavedConfirm', {
+                  title: card.title,
+                  action: translate(pendingLeave.destination === 'close' ? 'kanbanCard.close' : 'kanbanCard.switchCards'),
+                })}
+              </p>
+            </div>
+            <div className="modal-footer">
+              <button
+                type="button"
+                className="btn"
+                disabled={busyAction || resolvingLeave}
+                onClick={() => void handleLeaveChoice('cancel')}
+              >
+                {translate('workspace.cancel')}
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger"
+                disabled={busyAction || resolvingLeave}
+                onClick={() => void handleLeaveChoice('discard')}
+              >
+                {translate('kanbanCard.discardChanges')}
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={!isOnline || boardReadOnly || busyAction || resolvingLeave || Boolean(card.yamlError)}
+                onClick={() => void handleLeaveChoice('save')}
+                autoFocus
+              >
+                {pendingLeave.destination === 'close' ? translate('kanbanCard.saveAndClose') : translate('kanbanCard.saveAndSwitch')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </aside>
   );
 }

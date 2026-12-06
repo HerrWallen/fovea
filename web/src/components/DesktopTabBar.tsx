@@ -1,3 +1,4 @@
+import { translate } from '../i18n/translations';
 import { useEffect, useRef, useState } from 'react';
 import { Check, Kanban, Plus, Tabs, X } from '@phosphor-icons/react';
 import { isMarkdownFileName } from '../lib/file-types';
@@ -128,7 +129,7 @@ export function DesktopTabBar({
 
   return (
     <div className="desktop-titlebar" data-tauri-drag-region>
-      <div className="desktop-tabstrip" ref={tabstripRef} role="tablist" aria-label="Öppna flikar">
+      <div className="desktop-tabstrip" ref={tabstripRef} role="tablist" aria-label={translate('desktopTabBar.openTabs')}>
         {tabs.map((tab) => {
           const isActive = tab.id === activeTabId;
           const needsAttention = isTabAttentionNeeded(tab);
@@ -183,20 +184,20 @@ export function DesktopTabBar({
                     className="desktop-tab-dot"
                     title={
                       tab.hasConflict
-                        ? 'Osparat – konflikt mot fil på disk'
+                        ? translate('desktopTabBar.unsavedConflictWithFileOnDisk')
                         : tab.missingOnDisk
-                          ? 'Filen saknas på disk'
-                          : tab.saveError ?? 'Kunde inte spara'
+                          ? translate('desktopTabBar.fileMissingFromDisk')
+                          : tab.saveError ?? translate('workspace.couldNotSave')
                     }
-                    aria-label="Sparningskonflikt eller fel"
+                    aria-label={translate('desktopTabBar.saveConflictOrError')}
                   />
                 )}
               </button>
               <button
                 type="button"
                 className="desktop-tab-close"
-                aria-label={`Stäng ${title}`}
-                title="Stäng flik (⌘W)"
+                aria-label={translate('desktopTabBar.close', { value1: title })}
+                title={translate('desktopTabBar.closeTabW')}
                 onClick={(e) => {
                   e.stopPropagation();
                   onCloseTab(tab.id);
@@ -222,8 +223,8 @@ export function DesktopTabBar({
         type="button"
         className="sm-icon-btn"
         disabled={!hasMainFolder}
-        title={hasMainFolder ? 'Ny anteckning i inkorgen (⌘T)' : 'Välj huvudmapp först'}
-        aria-label="Ny anteckning i inkorgen"
+        title={hasMainFolder ? translate('desktopTabBar.newNoteInInboxT') : translate('desktopTabBar.selectMainFolderFirst')}
+        aria-label={translate('desktopTabBar.newNoteInInbox')}
         onClick={onNewDraftTab}
       >
         <Plus size={15} weight="regular" />
@@ -234,8 +235,8 @@ export function DesktopTabBar({
           type="button"
           className={`sm-icon-btn is-boxed ${overviewOpen ? 'is-active' : ''}`}
           disabled={!hasMainFolder}
-          title={hasMainFolder ? 'Fliköversikt' : 'Välj huvudmapp först'}
-          aria-label="Fliköversikt"
+          title={hasMainFolder ? translate('desktopTabBar.tabOverview') : translate('desktopTabBar.selectMainFolderFirst')}
+          aria-label={translate('desktopTabBar.tabOverview')}
           aria-expanded={overviewOpen}
           onClick={() => setOverviewOpen((v) => !v)}
         >
@@ -243,11 +244,11 @@ export function DesktopTabBar({
         </button>
 
         {overviewOpen && (
-          <div className="tab-overview-popover" role="menu" aria-label="Fliköversikt">
+          <div className="tab-overview-popover" role="menu" aria-label={translate('desktopTabBar.tabOverview')}>
             <div className="tab-overview-section">
-              <div className="dropdown-section-label">Öppna flikar</div>
+              <div className="dropdown-section-label">{translate('desktopTabBar.openTabs')}</div>
               {tabs.length === 0 ? (
-                <div className="tab-overview-empty">Inga öppna flikar</div>
+                <div className="tab-overview-empty">{translate('desktopTabBar.noOpenTabs')}</div>
               ) : (
                 <ul className="tab-overview-list">
                   {tabs.map((tab) => {
@@ -276,7 +277,7 @@ export function DesktopTabBar({
                               {needsAttention && (
                                 <span
                                   className="desktop-tab-dot"
-                                  aria-label="Konflikt eller fel"
+                                  aria-label={translate('desktopTabBar.conflictOrError')}
                                 />
                               )}
                               <span>{title}</span>
@@ -288,8 +289,8 @@ export function DesktopTabBar({
                         <button
                           type="button"
                           className="tab-overview-close-btn"
-                          title={`Stäng ${title}`}
-                          aria-label={`Stäng ${title}`}
+                          title={translate('desktopTabBar.close', { value1: title })}
+                          aria-label={translate('desktopTabBar.close', { value1: title })}
                           onClick={(e) => {
                             e.stopPropagation();
                             onCloseTab(tab.id);
@@ -307,15 +308,15 @@ export function DesktopTabBar({
             <div className="dropdown-separator" />
 
             <div className="tab-overview-section">
-              <div className="dropdown-section-label">Nyligen stängda</div>
+              <div className="dropdown-section-label">{translate('desktopTabBar.recentlyClosed')}</div>
               {recentlyClosed.length === 0 ? (
-                <div className="tab-overview-empty">Inga nyligen stängda flikar</div>
+                <div className="tab-overview-empty">{translate('desktopTabBar.noRecentlyClosedTabs')}</div>
               ) : (
                 <ul className="tab-overview-list">
                   {recentlyClosed.map((item) => {
                     const isBoardItem = item.kind === 'board';
                     const title = isBoardItem
-                      ? item.name || 'Kanbanbräda'
+                      ? item.name || translate('desktopTabBar.kanbanBoard')
                       : item.name.replace(/\.md$/i, '') || item.name;
                     const parent = getParentDir(item.path);
                     return (

@@ -106,6 +106,7 @@ describe('Åtkomst, inloggning, glidande session och rate limiting', () => {
 
     const treeRes = await app.inject({ method: 'GET', url: '/api/tree' });
     expect(treeRes.statusCode).toBe(401);
+    expect(treeRes.json().errorCode).toBe('unauthorized');
     expect(treeRes.body).not.toContain('Privat.md');
 
     const fileRes = await app.inject({ method: 'GET', url: '/api/file?path=Privat.md' });
@@ -166,7 +167,8 @@ describe('Åtkomst, inloggning, glidande session och rate limiting', () => {
     });
     expect(badUser.statusCode).toBe(401);
     expect(badPass.statusCode).toBe(401);
-    expect(badUser.json().message).toBe(badPass.json().message);
+    expect(badUser.json().errorCode).toBe('invalid_credentials');
+    expect(badPass.json()).toEqual(badUser.json());
 
     // 3 fler misslyckade försök (totalt 5)
     for (let i = 0; i < 3; i++) {
@@ -187,6 +189,7 @@ describe('Åtkomst, inloggning, glidande session och rate limiting', () => {
       payload: { username: 'jorgen', password: PASSWORD },
     });
     expect(blocked.statusCode).toBe(429);
+    expect(blocked.json().errorCode).toBe('too_many_requests');
     expect(blocked.headers['retry-after']).toBeTruthy();
 
     // Annan IP är inte blockerad

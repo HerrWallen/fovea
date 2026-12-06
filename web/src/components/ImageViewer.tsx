@@ -1,3 +1,4 @@
+import { translate } from '../i18n/translations';
 import { useEffect, useRef, useState } from 'react';
 import { ArrowsIn, MagnifyingGlassMinus, MagnifyingGlassPlus } from '@phosphor-icons/react';
 import { buildAssetUrl } from '../api';
@@ -106,9 +107,9 @@ export function ImageViewer({
         fileName={fileName}
         filePath={filePath}
         size={size}
-        reason="Bilden kunde inte läsas eller är skadad."
+        reason={translate('imageViewer.theImageCouldNotBeRead')}
         isError
-        primaryLabel={isDesktopApp ? 'Öppna i standardapp' : 'Ladda ned'}
+        primaryLabel={isDesktopApp ? translate('workspace.openInDefaultApp') : translate('workspace.download')}
         primaryKind={isDesktopApp ? 'open' : 'download'}
         primaryHref={isDesktopApp ? undefined : buildAssetUrl(filePath, '', { download: true })}
         onPrimaryAction={isDesktopApp ? onOpenInDefaultApp : undefined}
@@ -117,7 +118,7 @@ export function ImageViewer({
   }
 
   const zoomPercentLabel =
-    zoomMode === 'fit' ? 'Anpassa' : `${Math.round(scale * 100)} %`;
+    zoomMode === 'fit' ? translate('imageViewer.fit') : `${Math.round(scale * 100)} %`;
 
   const imgStyle: React.CSSProperties | undefined =
     zoomMode === 'scale' && naturalSize && naturalSize.width > 0
@@ -136,12 +137,12 @@ export function ImageViewer({
 
   return (
     <div className="image-viewer-root">
-      <div className="image-viewer-controls" role="toolbar" aria-label="Bildzoom">
+      <div className="image-viewer-controls" role="toolbar" aria-label={translate('imageViewer.imageZoom')}>
         <button
           type="button"
           className="sm-icon-btn"
-          title="Zooma ut"
-          aria-label="Zooma ut"
+          title={translate('imageViewer.zoomOut')}
+          aria-label={translate('imageViewer.zoomOut')}
           onClick={() => stepZoom(-1)}
         >
           <MagnifyingGlassMinus size={15} weight="regular" />
@@ -150,20 +151,20 @@ export function ImageViewer({
           type="button"
           className={`image-zoom-btn ${zoomMode === 'fit' ? 'is-active' : ''}`}
           aria-pressed={zoomMode === 'fit'}
-          title="Anpassa till fönstret"
+          title={translate('imageViewer.fitToWindow')}
           onClick={() => {
             setZoomMode('fit');
             setScale(1);
           }}
         >
           <ArrowsIn size={13} weight="regular" />
-          <span>Anpassa</span>
+          <span>{translate('imageViewer.fit')}</span>
         </button>
         <button
           type="button"
           className={`image-zoom-btn ${zoomMode === 'scale' && Math.abs(scale - 1) < 0.01 ? 'is-active' : ''}`}
           aria-pressed={zoomMode === 'scale' && Math.abs(scale - 1) < 0.01}
-          title="Visa i 100 %"
+          title={translate('imageViewer.actualSize')}
           onClick={() => {
             setZoomMode('scale');
             setScale(1);
@@ -174,8 +175,8 @@ export function ImageViewer({
         <button
           type="button"
           className="sm-icon-btn"
-          title="Zooma in"
-          aria-label="Zooma in"
+          title={translate('desktopSidebar.zoomIntoFolder')}
+          aria-label={translate('desktopSidebar.zoomIntoFolder')}
           onClick={() => stepZoom(1)}
         >
           <MagnifyingGlassPlus size={15} weight="regular" />

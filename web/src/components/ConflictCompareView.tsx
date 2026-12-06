@@ -1,3 +1,4 @@
+import { translate } from '../i18n/translations';
 import { useEffect, useMemo, useState } from 'react';
 import {
   buildDefaultChoices,
@@ -23,12 +24,12 @@ const CONTEXT_LINES = 2;
 
 function getHunkLabel(hunk: DiffHunk): string {
   if (hunk.kind === 'added-on-disk') {
-    return `Tillagt på disk · rad ${hunk.diskStartLine}`;
+    return translate('comparison.addedOnDiskLine', { value1: hunk.diskStartLine });
   }
   if (hunk.kind === 'added-locally') {
-    return `Tillagt av dig · rad ${hunk.mineStartLine}`;
+    return translate('comparison.addedByYouLine', { value1: hunk.mineStartLine });
   }
-  return `Ändrat block · rad ${hunk.mineStartLine}`;
+  return translate('comparison.changedBlockLine', { value1: hunk.mineStartLine });
 }
 
 export function ConflictCompareView({
@@ -86,17 +87,17 @@ export function ConflictCompareView({
   const hunkCount = diff.hunks.length;
 
   return (
-    <section className="compare-view" aria-label={`Jämförelsevy för ${fileName}`}>
+    <section className="compare-view" aria-label={translate('comparison.comparisonViewFor', { value1: fileName })}>
       <header className="compare-header">
         <div className="compare-title-group">
-          <h2 className="compare-title">Jämförelsevy</h2>
+          <h2 className="compare-title">{translate('comparison.comparisonView')}</h2>
           <span className="compare-badge">
-            {hunkCount === 1 ? '1 ändrat block' : `${hunkCount} ändrade block`}
+            {hunkCount === 1 ? translate('comparison.1ChangedBlock') : translate('comparison.changedBlocks', { value1: hunkCount })}
           </span>
         </div>
         <div className="compare-actions">
           <button type="button" className="btn" onClick={onCancel} disabled={busy}>
-            Avbryt
+            {translate('workspace.cancel')}
           </button>
           <button
             type="button"
@@ -104,21 +105,21 @@ export function ConflictCompareView({
             disabled={busy}
             onClick={() => onApply(mergeHunks(diff, choices))}
           >
-            {busy ? 'Sparar…' : 'Använd valda'}
+            {busy ? translate('comparison.saving') : translate('comparison.applySelections')}
           </button>
         </div>
       </header>
 
       {diskChangedAgain && (
         <div className="compare-stale-bar" role="status">
-          <span>Filen ändrades igen på disk</span>
+          <span>{translate('comparison.theFileChangedOnDiskAgain')}</span>
           <button
             type="button"
             className="btn"
             onClick={onRefreshDisk}
             disabled={busy}
           >
-            Uppdatera jämförelse
+            {translate('comparison.refreshComparison')}
           </button>
         </div>
       )}
@@ -212,8 +213,8 @@ export function ConflictCompareView({
                     onClick={() => toggleExpandedEqual(segIdx)}
                   >
                     {hiddenCount === 1
-                      ? '1 oförändrad rad'
-                      : `${hiddenCount} oförändrade rader`}
+                      ? translate('comparison.1UnchangedLine')
+                      : translate('comparison.unchangedLines', { value1: hiddenCount })}
                   </button>
                 )}
                 {bottomLines.map((item) => (
@@ -235,7 +236,7 @@ export function ConflictCompareView({
             <div key={hunk.id} className="compare-hunk-card">
               <div className="compare-hunk-header">
                 <span className="compare-hunk-label">{getHunkLabel(hunk)}</span>
-                <div className="compare-hunk-choices" role="group" aria-label="Val för block">
+                <div className="compare-hunk-choices" role="group" aria-label={translate('comparison.blockChoices')}>
                   <button
                     type="button"
                     className={`compare-choice-btn${choice === 'mine' ? ' is-active' : ''}`}
@@ -243,7 +244,7 @@ export function ConflictCompareView({
                     disabled={busy}
                     onClick={() => setHunkChoice(hunk.id, 'mine')}
                   >
-                    Behåll min
+                    {translate('comparison.keepMine')}
                   </button>
                   <button
                     type="button"
@@ -252,7 +253,7 @@ export function ConflictCompareView({
                     disabled={busy}
                     onClick={() => setHunkChoice(hunk.id, 'disk')}
                   >
-                    Ta från disk
+                    {translate('comparison.useDiskVersion')}
                   </button>
                   {hunk.canKeepBoth && (
                     <button
@@ -262,7 +263,7 @@ export function ConflictCompareView({
                       disabled={busy}
                       onClick={() => setHunkChoice(hunk.id, 'both')}
                     >
-                      Behåll båda
+                      {translate('comparison.keepBoth')}
                     </button>
                   )}
                 </div>
@@ -274,7 +275,7 @@ export function ConflictCompareView({
                     mineSelected ? 'is-selected' : 'is-dimmed'
                   }`}
                 >
-                  <div className="compare-side-title">Din version</div>
+                  <div className="compare-side-title">{translate('comparison.yourVersion')}</div>
                   {hunk.mineLines.length > 0 ? (
                     <div className="compare-side-lines">
                       {hunk.mineLines.map((line, i) => (
@@ -285,7 +286,7 @@ export function ConflictCompareView({
                       ))}
                     </div>
                   ) : (
-                    <div className="compare-empty-side">Tomt (saknas i din version)</div>
+                    <div className="compare-empty-side">{translate('comparison.emptyInYourVersion')}</div>
                   )}
                 </div>
 
@@ -294,7 +295,7 @@ export function ConflictCompareView({
                     diskSelected ? 'is-selected' : 'is-dimmed'
                   }`}
                 >
-                  <div className="compare-side-title">På disk</div>
+                  <div className="compare-side-title">{translate('comparison.onDisk')}</div>
                   {hunk.diskLines.length > 0 ? (
                     <div className="compare-side-lines">
                       {hunk.diskLines.map((line, i) => (
@@ -305,7 +306,7 @@ export function ConflictCompareView({
                       ))}
                     </div>
                   ) : (
-                    <div className="compare-empty-side">Tomt (saknas på disk)</div>
+                    <div className="compare-empty-side">{translate('comparison.emptyOnDisk')}</div>
                   )}
                 </div>
               </div>

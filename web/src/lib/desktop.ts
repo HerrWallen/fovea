@@ -17,6 +17,7 @@ export interface DesktopBackendConfig {
 }
 
 export interface DesktopSettings {
+  language?: 'en' | 'sv';
   mainFolder: string | null;
   mainFolderStatus: 'unset' | 'ok' | 'missing';
   mainFolderError: string | null;
@@ -33,6 +34,7 @@ export interface DesktopSettings {
 }
 
 export interface UpdateDesktopSettingsInput {
+  language?: 'en' | 'sv';
   mainFolder?: string;
   inboxDir?: string;
   assetsDir?: string;
@@ -99,9 +101,20 @@ async function invokeTauri<T>(
 ): Promise<T> {
   const fn = window.__TAURI__?.core?.invoke ?? window.__TAURI_INTERNALS__?.invoke;
   if (!fn) {
-    throw new Error('Tauri IPC är inte tillgängligt.');
+    throw Object.assign(new Error('Tauri IPC unavailable'), { errorCode: 'tauri_unavailable' });
   }
-  return fn<T>(cmd, args, options);
+  try {
+    return await fn<T>(cmd, args, options);
+  } catch (error) {
+    if (
+      error && typeof error === 'object' &&
+      'errorCode' in error && typeof error.errorCode === 'string' &&
+      'message' in error && typeof error.message === 'string'
+    ) {
+      throw Object.assign(new Error(error.message), { errorCode: error.errorCode });
+    }
+    throw error;
+  }
 }
 
 export function desktopApiRequest(
@@ -175,7 +188,7 @@ export async function listenDesktopCloseRequested(handler: () => void): Promise<
   if (!listenFn) {
     return () => {};
   }
-  return listenFn('simp-md:close-requested', () => handler());
+  return listenFn('fovea:close-requested', () => handler());
 }
 
 export async function listenDesktopMenuAction(
@@ -185,7 +198,7 @@ export async function listenDesktopMenuAction(
   if (!listenFn) {
     return () => {};
   }
-  return listenFn<DesktopMenuAction>('simp-md:menu-action', (evt) => {
+  return listenFn<DesktopMenuAction>('fovea:menu-action', (evt) => {
     if (
       evt.payload === 'create-item' ||
       evt.payload === 'new-tab' ||
@@ -213,7 +226,7 @@ export interface DesktopAiConfigResponse {
   providers: DesktopAiProviderSummary[];
 }
 
-const DESKTOP_AI_MODEL_KEY = 'simp-md:desktop-ai-model';
+const DESKTOP_AI_MODEL_KEY = 'fovea:desktop-ai-model';
 
 function isDesktopAiProviderId(value: string): value is DesktopAiProviderId {
   return value === 'chatgpt' || isAiProviderId(value);
@@ -259,7 +272,7 @@ export interface DesktopAiModelsResponse {
 export type DesktopAiStreamEvent =
   | { type: 'delta'; delta: string }
   | { type: 'done'; finishReason?: string | null }
-  | { type: 'error'; message: string };
+  | { type: 'error'; message: string; errorCode?: string };
 
 export interface DesktopStartAiChatInput {
   requestId: string;
@@ -297,7 +310,7 @@ export async function changeChatGptAccount(
   }
 
   const ChannelCtor = window.__TAURI__?.core?.Channel;
-  if (!ChannelCtor) throw new Error('Tauri Channel är inte tillgängligt.');
+  if (!ChannelCtor) throw Object.assign(new Error('Tauri channel unavailable'), { errorCode: 'tauri_unavailable' });
   const channel = new ChannelCtor<ChatGptLoginResult>();
   return new Promise((resolve, reject) => {
     channel.onmessage = (result) => {
@@ -326,7 +339,7 @@ export function startDesktopAiChat(
 ): Promise<void> {
   const ChannelCtor = window.__TAURI__?.core?.Channel;
   if (!ChannelCtor) {
-    return Promise.reject(new Error('Tauri Channel är inte tillgängligt.'));
+    return Promise.reject(Object.assign(new Error('Tauri channel unavailable'), { errorCode: 'tauri_unavailable' }));
   }
   const channel = new ChannelCtor<DesktopAiStreamEvent>();
   channel.onmessage = onEvent;

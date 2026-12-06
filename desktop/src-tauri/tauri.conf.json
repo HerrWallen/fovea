@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "simp-md",
-  "version": "0.1.0",
-  "identifier": "se.dingus.simp-md",
+  "productName": "Fovea",
+  "version": "0.1.39",
+  "identifier": "se.dingus.fovea",
   "build": {
     "beforeDevCommand": "cd .. && npm --workspace web run dev",
     "devUrl": "http://localhost:5173",
@@ -15,7 +15,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "simp-md",
+        "title": "Fovea",
         "width": 1160,
         "height": 780,
         "minWidth": 760,

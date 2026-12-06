@@ -1,13 +1,14 @@
 import { DEFAULT_PALETTE_ID, normalizePaletteId, type PaletteId } from './palettes';
 
-const RECENT_FILES_KEY = 'simp-md:recent-files';
-const SIDEBAR_OPEN_KEY = 'simp-md:sidebar-open';
-const EXPANDED_DIRS_KEY = 'simp-md:expanded-dirs';
-const THEME_MODE_KEY = 'simp-md:theme-mode';
-const PALETTE_ID_KEY = 'simp-md:palette';
-const LINE_WIDTH_KEY = 'simp-md:line-width';
-const LAST_OPEN_FILE_KEY = 'simp-md:last-open-file';
-const ZOOMED_DIR_KEY = 'simp-md:zoomed-dir';
+const RECENT_FILES_KEY = 'fovea:recent-files';
+const SIDEBAR_OPEN_KEY = 'fovea:sidebar-open';
+const EXPANDED_DIRS_KEY = 'fovea:expanded-dirs';
+const THEME_MODE_KEY = 'fovea:theme-mode';
+const PALETTE_ID_KEY = 'fovea:palette';
+const LINE_WIDTH_KEY = 'fovea:line-width';
+const LAST_OPEN_FILE_KEY = 'fovea:last-open-file';
+const ZOOMED_DIR_KEY = 'fovea:zoomed-dir';
+const LEGACY_ZOOMED_DIR_KEY = 'simp-md:zoomed-dir';
 const MAX_RECENT_FILES = 8;
 
 function getDefaultSessionStorage(): Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null {
@@ -22,12 +23,22 @@ function getDefaultSessionStorage(): Pick<Storage, 'getItem' | 'setItem' | 'remo
 }
 
 export function loadZoomedDir(
-  storage: Pick<Storage, 'getItem'> | null = getDefaultSessionStorage(),
+  storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null = getDefaultSessionStorage(),
 ): string | null {
   if (!storage) return null;
   try {
     const raw = storage.getItem(ZOOMED_DIR_KEY);
-    return raw && raw.trim() ? raw.trim() : null;
+    if (raw !== null) return raw.trim() || null;
+    const legacy = storage.getItem(LEGACY_ZOOMED_DIR_KEY);
+    if (legacy === null) return null;
+    const zoomedDir = legacy.trim();
+    try {
+      if (zoomedDir) storage.setItem(ZOOMED_DIR_KEY, zoomedDir);
+      storage.removeItem(LEGACY_ZOOMED_DIR_KEY);
+    } catch {
+      // The legacy value is still usable if storage cannot be updated.
+    }
+    return zoomedDir || null;
   } catch {
     return null;
   }
@@ -39,11 +50,13 @@ export function saveZoomedDir(
 ): void {
   if (!storage) return;
   try {
-    if (!dirPath || !dirPath.trim()) {
-      storage.removeItem(ZOOMED_DIR_KEY);
-    } else {
-      storage.setItem(ZOOMED_DIR_KEY, dirPath.trim());
+    const zoomedDir = dirPath?.trim();
+    if (!zoomedDir) {
+      clearZoomedDir(storage);
+      return;
     }
+    storage.setItem(ZOOMED_DIR_KEY, zoomedDir);
+    storage.removeItem(LEGACY_ZOOMED_DIR_KEY);
   } catch {
     // Ignore
   }
@@ -54,6 +67,7 @@ export function clearZoomedDir(
 ): void {
   if (!storage) return;
   try {
+    storage.removeItem(LEGACY_ZOOMED_DIR_KEY);
     storage.removeItem(ZOOMED_DIR_KEY);
   } catch {
     // Ignore

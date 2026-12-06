@@ -1,10 +1,11 @@
+import { translate } from '../i18n/translations';
 import { EXCALIDRAW_EXTENSION, MAX_EXCALIDRAW_FILE_BYTES, isExcalidrawFileName } from './file-types';
 import { getBaseName, getParentDir } from './storage';
 
 export type ExcalidrawOpenMode = 'modal' | 'tab';
 
-const WEB_OPEN_MODE_KEY = 'simp-md:excalidraw-open-mode';
-const LIBRARY_STORAGE_KEY = 'simp-md:excalidraw-library';
+const WEB_OPEN_MODE_KEY = 'fovea:excalidraw-open-mode';
+const LIBRARY_STORAGE_KEY = 'fovea:excalidraw-library';
 const MAX_PAYLOAD_BASE64_CHARS = 12 * 1024 * 1024;
 export const MAX_EXCALIDRAW_DECOMPRESSED_JSON_BYTES = 16 * 1024 * 1024;
 const MAX_LIBRARY_STORAGE_CHARS = 2 * 1024 * 1024;
@@ -62,7 +63,7 @@ export function inspectExcalidrawSvg(svgText: string): SvgSceneInspection {
     return {
       ok: false,
       reason: 'too_large',
-      message: 'Skissfilen är större än 8 MiB och kan inte öppnas i editorn.',
+      message: translate('excalidraw.theSketchIsLargerThan8'),
     };
   }
   if (!svgText.includes('payload-type:application/vnd.excalidraw+json')) {
@@ -70,7 +71,7 @@ export function inspectExcalidrawSvg(svgText: string): SvgSceneInspection {
       ok: false,
       reason: 'missing_scene',
       message:
-        'Den här .excalidraw.svg-filen saknar läsbar Excalidraw-scendata och öppnas i skrivskyddat bildläge.',
+        translate('excalidraw.thisExcalidrawSvgFileHasNo'),
     };
   }
   const startMarker = '<!-- payload-start -->';
@@ -82,7 +83,7 @@ export function inspectExcalidrawSvg(svgText: string): SvgSceneInspection {
       ok: false,
       reason: 'corrupt_payload',
       message:
-        'Skissens inbäddade Excalidraw-scendata är skadad. Filen öppnas i skrivskyddat bildläge.',
+        translate('excalidraw.theEmbeddedExcalidrawDataIsDamaged'),
     };
   }
   const payloadSlice = svgText.slice(startIdx + startMarker.length, endIdx).trim();
@@ -91,7 +92,7 @@ export function inspectExcalidrawSvg(svgText: string): SvgSceneInspection {
       ok: false,
       reason: 'corrupt_payload',
       message:
-        'Skissens inbäddade Excalidraw-scendata är ogiltig eller för stor. Filen öppnas i skrivskyddat bildläge.',
+        translate('excalidraw.theEmbeddedExcalidrawDataIsInvalid'),
     };
   }
   return { ok: true };

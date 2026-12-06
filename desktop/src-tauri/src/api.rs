@@ -16,7 +16,7 @@ use tower_http::cors::{Any, CorsLayer};
 
 use crate::fs_service::{ApiError, FsService, KanbanColumnRenamePair, MAX_UPLOAD_IMAGE_BYTES};
 use crate::kanban::{KanbanCardMetadataPatch, KanbanColumn};
-use crate::settings::ResolvedFolderState;
+use crate::settings::{Language, ResolvedFolderState};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -25,6 +25,15 @@ pub struct AppState {
 }
 
 impl AppState {
+    fn request_language(&self, language: Option<Language>) -> Result<Language, ApiError> {
+        if let Some(language) = language {
+            return Ok(language);
+        }
+        let guard = self.settings.read()
+            .map_err(|_| ApiError::internal("Kunde inte läsa inställningar."))?;
+        Ok(guard.stored.language)
+    }
+
     fn get_service_and_dirs(&self) -> Result<(FsService, String, String), ApiError> {
         let guard = self
             .settings
@@ -47,7 +56,7 @@ impl AppState {
 
 fn error_response(err: ApiError) -> Response {
     let status = StatusCode::from_u16(err.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    (status, Json(err.to_json_value())).into_response()
+    (status, Json(err)).into_response()
 }
 
 type ApiResult<T> = Result<T, Response>;
@@ -97,6 +106,29 @@ async fn token_auth_middleware(
     }
 
     next.run(req).await
+}
+
+async fn json_api_errors(req: Request, next: Next) -> Response {
+    let response = next.run(req).await;
+    let status = response.status();
+    if !(status.is_client_error() || status.is_server_error())
+        || response.headers().get(header::CONTENT_TYPE).is_some_and(|value| value == "application/json")
+    {
+        return response;
+    }
+
+    let code = match status {
+        StatusCode::PAYLOAD_TOO_LARGE => "payload_too_large",
+        StatusCode::METHOD_NOT_ALLOWED => "method_not_allowed",
+        StatusCode::UNSUPPORTED_MEDIA_TYPE => "unsupported_media_type",
+        _ if status.is_server_error() => "internal_error",
+        _ => "bad_request",
+    };
+    let (mut parts, _) = response.into_parts();
+    let encoded = error_response(ApiError::new(status.as_u16(), code, status.canonical_reason().unwrap_or(code)));
+    parts.headers.remove(header::CONTENT_LENGTH);
+    parts.headers.insert(header::CONTENT_TYPE, axum::http::HeaderValue::from_static("application/json"));
+    Response::from_parts(parts, encoded.into_body())
 }
 
 pub fn build_router(state: AppState) -> Router {
@@ -150,6 +182,7 @@ pub fn build_router(state: AppState) -> Router {
         )
         .fallback(not_found_handler)
         .layer(DefaultBodyLimit::max(body_limit))
+        .layer(middleware::from_fn(json_api_errors))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             token_auth_middleware,
@@ -194,6 +227,7 @@ pub async fn dispatch_ipc_request(
             return ApiProxyResponse {
                 status: 400,
                 body: serde_json::json!({
+                    "errorCode": "bad_request",
                     "error": "bad_request",
                     "message": format!("Ogiltig förfrågan: {err}")
                 })
@@ -208,6 +242,7 @@ pub async fn dispatch_ipc_request(
             return ApiProxyResponse {
                 status: 500,
                 body: serde_json::json!({
+                    "errorCode": "internal_error",
                     "error": "internal_error",
                     "message": format!("Internt fel: {err}")
                 })
@@ -266,6 +301,7 @@ pub async fn dispatch_uri_scheme_request(
         Ok(r) => r,
         Err(err) => {
             let err_bytes = serde_json::json!({
+                "errorCode": "bad_request",
                 "error": "bad_request",
                 "message": format!("Ogiltig förfrågan: {err}")
             })
@@ -285,6 +321,7 @@ pub async fn dispatch_uri_scheme_request(
         Ok(r) => r,
         Err(err) => {
             let err_bytes = serde_json::json!({
+                "errorCode": "internal_error",
                 "error": "internal_error",
                 "message": format!("Internt fel: {err}")
             })
@@ -588,6 +625,7 @@ async fn delete_folder_handler(
 #[serde(rename_all = "camelCase")]
 struct RestoreTrashBody {
     trash_path: Option<String>,
+    language: Option<Language>,
 }
 
 async fn restore_trash_handler(
@@ -595,7 +633,8 @@ async fn restore_trash_handler(
     Json(body): Json<RestoreTrashBody>,
 ) -> ApiResult<impl IntoResponse> {
     let (svc, _, _) = to_api_result(state.get_service_and_dirs())?;
-    let res = to_api_result(svc.restore_trash_file(body.trash_path.as_deref().unwrap_or("")))?;
+    let language = to_api_result(state.request_language(body.language))?;
+    let res = to_api_result(svc.restore_trash_file(body.trash_path.as_deref().unwrap_or(""), language))?;
     Ok(Json(res))
 }
 
@@ -627,6 +666,7 @@ async fn create_inbox_handler(
 #[serde(rename_all = "camelCase")]
 struct CreateExcalidrawBody {
     dir: Option<String>,
+    name: Option<String>,
     base_name: Option<String>,
     content: Option<serde_json::Value>,
 }
@@ -649,6 +689,7 @@ async fn create_excalidraw_handler(
     let (svc, inbox_dir, _) = to_api_result(state.get_service_and_dirs())?;
     let res = to_api_result(svc.create_excalidraw(
         body.dir.as_deref().unwrap_or(""),
+        body.name.as_deref(),
         body.base_name.as_deref().unwrap_or(""),
         content.as_deref(),
         &inbox_dir,
@@ -772,6 +813,7 @@ async fn get_board_handler(
 struct CreateBoardBody {
     path: Option<String>,
     create_folder: Option<bool>,
+    language: Option<Language>,
 }
 
 async fn create_board_handler(
@@ -781,9 +823,10 @@ async fn create_board_handler(
     let (svc, _, assets_dir) = to_api_result(state.get_service_and_dirs())?;
     let path = body.path.unwrap_or_default();
     let create_folder = body.create_folder.unwrap_or(false);
+    let language = to_api_result(state.request_language(body.language))?;
     let res = to_api_result(
         tokio::task::spawn_blocking(move || {
-            svc.create_or_convert_kanban_board(&path, create_folder, &assets_dir)
+            svc.create_or_convert_kanban_board(&path, create_folder, &assets_dir, language)
         })
         .await
         .map_err(|e| ApiError::internal(format!("Brädfel: {e}")))
@@ -812,6 +855,8 @@ async fn deactivate_board_handler(
 struct UpdateBoardConfigBody {
     path: Option<String>,
     expected_etag: Option<String>,
+    #[serde(default, deserialize_with = "crate::kanban::deserialize_double_option")]
+    description: Option<Option<String>>,
     columns: Option<Vec<KanbanColumn>>,
     order: Option<HashMap<String, Vec<String>>>,
     rename_columns: Option<Vec<KanbanColumnRenamePair>>,
@@ -827,6 +872,7 @@ async fn update_board_config_handler(
             svc.update_kanban_config(
                 body.path.as_deref().unwrap_or(""),
                 body.expected_etag.as_deref().unwrap_or(""),
+                body.description,
                 body.columns,
                 body.order,
                 body.rename_columns,
@@ -943,6 +989,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn creates_named_and_automatic_sketches() {
+        let (dir, app, token) = make_test_app();
+
+        for (payload, expected_status, expected_name) in [
+            (r#"{"dir":"inbox"}"#, StatusCode::CREATED, None),
+            (
+                r#"{"dir":"inbox","name":"Flöde/Plan.EXCALIDRAW.SVG"}"#,
+                StatusCode::CREATED,
+                Some("Flöde-Plan.excalidraw.svg"),
+            ),
+            (
+                r#"{"dir":"inbox","name":"Flöde-Plan"}"#,
+                StatusCode::CONFLICT,
+                None,
+            ),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(Method::POST)
+                        .uri("/api/excalidraw")
+                        .header("x-simp-token", &token)
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(payload))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected_status);
+            let body = read_json(response).await;
+            if expected_status == StatusCode::CONFLICT {
+                assert_eq!(body["error"], "already_exists");
+                assert_eq!(
+                    body["message"],
+                    "Filen \"Flöde-Plan.excalidraw.svg\" finns redan."
+                );
+                continue;
+            }
+            let name = body["name"].as_str().unwrap();
+            if let Some(expected_name) = expected_name {
+                assert_eq!(name, expected_name);
+            } else {
+                assert!(name.starts_with("Skiss-") && name.ends_with(".excalidraw.svg"));
+            }
+            assert_eq!(body["path"], format!("inbox/{name}"));
+            assert!(dir.path().join("inbox").join(name).is_file());
+        }
+        assert_eq!(std::fs::read_dir(dir.path().join("inbox")).unwrap().count(), 2);
+    }
+
+    #[tokio::test]
     async fn enforces_session_token_on_all_endpoints() {
         let (_dir, app, token) = make_test_app();
 
@@ -953,6 +1051,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(read_json(unauth).await["errorCode"], "unauthorized");
 
         // With valid token -> 200
         let ok = app
@@ -968,6 +1067,25 @@ mod tests {
             .unwrap();
         assert_eq!(ok.status(), StatusCode::OK);
         assert_eq!(read_json(ok).await["status"], "ok");
+    }
+
+    #[tokio::test]
+    async fn malformed_requests_have_error_codes() {
+        let (_dir, app, token) = make_test_app();
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/board")
+                    .header("x-simp-token", token)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from("{"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(read_json(response).await["errorCode"], "bad_request");
     }
 
     #[tokio::test]
@@ -1057,7 +1175,7 @@ mod tests {
             .unwrap();
         assert_eq!(resp.status(), StatusCode::CONFLICT);
         let conflict_json = read_json(resp).await;
-        assert_eq!(conflict_json["error"], "conflict");
+        assert_eq!(conflict_json["errorCode"], "conflict");
         assert_eq!(conflict_json["currentEtag"], etag);
 
         // 5. GET /api/search
@@ -1429,6 +1547,12 @@ mod tests {
         assert_eq!(conv.status, 201);
         let board_json: serde_json::Value = serde_json::from_str(&conv.body).unwrap();
         assert_eq!(board_json["folderPath"], "Projekt");
+        let columns = board_json["columns"].as_array().unwrap();
+        assert_eq!(columns.len(), 4);
+        for (index, name) in ["Unprocessed", "New", "In progress", "Done"].into_iter().enumerate() {
+            assert_eq!(columns[index]["name"], name);
+            assert_eq!(columns[index]["done"], index == 3);
+        }
         assert_eq!(board_json["cards"].as_array().unwrap().len(), 2);
 
         // .kanban.md remains blocked (403) on /api/file
@@ -1491,6 +1615,93 @@ mod tests {
         assert!(b_after.contains("parent: \"[[Alpha]]\""));
         assert!(b_after.contains("  - \"[[Alpha]]\""));
 
+        // Board & column descriptions: save, order-only preserve, and clear
+        let get_board = dispatch_ipc_request(
+            app.clone(),
+            &token,
+            "GET",
+            "/api/board?path=Projekt",
+            Vec::new(),
+            None,
+        )
+        .await;
+        assert_eq!(get_board.status, 200);
+        let board_before: serde_json::Value = serde_json::from_str(&get_board.body).unwrap();
+        let etag0 = board_before["etag"].as_str().unwrap().to_string();
+
+        let put_desc = dispatch_ipc_request(
+            app.clone(),
+            &token,
+            "PUT",
+            "/api/board/config",
+            serde_json::to_vec(&serde_json::json!({
+                "path": "Projekt",
+                "expectedEtag": etag0,
+                "description": "  Idébräda  ",
+                "columns": [
+                    { "name": "Obearbetad", "done": false, "description": "  Ingen info för AI  " },
+                    { "name": "Färdig", "done": true, "description": "" }
+                ],
+                "order": {}
+            }))
+            .unwrap(),
+            json_hdrs(),
+        )
+        .await;
+        assert_eq!(put_desc.status, 200);
+        let desc_json: serde_json::Value = serde_json::from_str(&put_desc.body).unwrap();
+        assert_eq!(desc_json["description"], "Idébräda");
+        assert_eq!(desc_json["columns"][0]["description"], "Ingen info för AI");
+        assert!(desc_json["columns"][1].get("description").is_none());
+
+        // Non-string column description is rejected without modifying .kanban.md
+        let etag1 = desc_json["etag"].as_str().unwrap().to_string();
+        let bad_col_desc = dispatch_ipc_request(
+            app.clone(),
+            &token,
+            "PUT",
+            "/api/board/config",
+            serde_json::to_vec(&serde_json::json!({
+                "path": "Projekt",
+                "expectedEtag": etag1,
+                "columns": [
+                    { "name": "Obearbetad", "done": false, "description": 123 },
+                    { "name": "Färdig", "done": true }
+                ],
+                "order": {}
+            }))
+            .unwrap(),
+            json_hdrs(),
+        )
+        .await;
+        assert!(bad_col_desc.status >= 400);
+
+        let clear_desc = dispatch_ipc_request(
+            app.clone(),
+            &token,
+            "PUT",
+            "/api/board/config",
+            serde_json::to_vec(&serde_json::json!({
+                "path": "Projekt",
+                "expectedEtag": etag1,
+                "description": "   ",
+                "columns": [
+                    { "name": "Obearbetad", "done": false, "description": "   " },
+                    { "name": "Färdig", "done": true }
+                ],
+                "order": {}
+            }))
+            .unwrap(),
+            json_hdrs(),
+        )
+        .await;
+        assert_eq!(clear_desc.status, 200);
+        let cleared_json: serde_json::Value = serde_json::from_str(&clear_desc.body).unwrap();
+        assert!(cleared_json.get("description").is_none());
+        assert!(cleared_json["columns"][0].get("description").is_none());
+        let marker_disk = std::fs::read_to_string(dir.path().join("Projekt/.kanban.md")).unwrap();
+        assert!(!marker_disk.contains("description:"));
+
         // Deactivate removes .kanban.md cleanly
         let deact = dispatch_ipc_request(
             app.clone(),
@@ -1504,6 +1715,23 @@ mod tests {
         assert_eq!(deact.status, 200);
         assert!(!dir.path().join("Projekt/.kanban.md").exists());
         assert!(dir.path().join("Projekt/Alpha.md").exists());
+
+        let reactivated = dispatch_ipc_request(
+            app.clone(),
+            &token,
+            "POST",
+            "/api/board",
+            serde_json::to_vec(&serde_json::json!({ "path": "Projekt", "language": "sv" })).unwrap(),
+            json_hdrs(),
+        ).await;
+        assert_eq!(reactivated.status, 201);
+        let board: serde_json::Value = serde_json::from_str(&reactivated.body).unwrap();
+        let columns = board["columns"].as_array().unwrap();
+        assert_eq!(columns.len(), 4);
+        for (index, name) in ["Obearbetad", "Ny", "Pågår", "Färdig"].into_iter().enumerate() {
+            assert_eq!(columns[index]["name"], name);
+            assert_eq!(columns[index]["done"], index == 3);
+        }
 
         // Symlink folder pointing to root must be rejected (403)
         #[cfg(unix)]
