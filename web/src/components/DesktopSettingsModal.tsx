@@ -103,6 +103,7 @@ export function DesktopSettingsModal({
   const [activeTab, setActiveTab] = useState<SettingsTabId>('general');
   const [inboxDir, setInboxDir] = useState(settings.inboxDir);
   const [assetsDir, setAssetsDir] = useState(settings.assetsDir);
+  const [templatesDir, setTemplatesDir] = useState(settings.templatesDir);
   const [focusWithTypewriter, setFocusWithTypewriter] = useState(settings.focusWithTypewriter);
   const [excalidrawOpenMode, setExcalidrawOpenMode] = useState<'modal' | 'tab'>(
     settings.excalidrawOpenMode ?? 'modal',
@@ -231,6 +232,9 @@ export function DesktopSettingsModal({
     }
     if (assetsDir !== settings.assetsDir) {
       payload.assetsDir = assetsDir;
+    }
+    if (templatesDir !== settings.templatesDir) {
+      payload.templatesDir = templatesDir;
     }
     if (focusWithTypewriter !== settings.focusWithTypewriter) {
       payload.focusWithTypewriter = focusWithTypewriter;
@@ -521,6 +525,21 @@ export function DesktopSettingsModal({
                   />
                   <span className="desktop-settings-hint">
                     {translate('settings.relativePathInsideTheMainFolder2')}
+                  </span>
+                </label>
+
+                <label className="desktop-settings-field">
+                  <span className="desktop-settings-label">{translate('settings.templatesFolder')}</span>
+                  <input
+                    type="text"
+                    className="text-input"
+                    placeholder="Templates"
+                    value={templatesDir}
+                    onChange={(e) => setTemplatesDir(e.target.value)}
+                    disabled={busy}
+                  />
+                  <span className="desktop-settings-hint">
+                    {translate('settings.templatesFolderHint')}
                   </span>
                 </label>
 

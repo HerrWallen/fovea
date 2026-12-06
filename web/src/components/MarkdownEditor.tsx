@@ -58,6 +58,7 @@ import {
   QuickCommandMode,
   remapQuickSessionRange,
 } from '../lib/quick-commands';
+import { buildTemplateInsertion } from '../lib/templates';
 import { isRetryableNetworkError } from '../lib/save-queue';
 import type { LineWidthMode } from '../lib/storage';
 import { DocumentLinkPickerModal } from './DocumentLinkPickerModal';
@@ -89,7 +90,10 @@ export interface SketchInsertContext {
   selectedText: string;
 }
 
+export type TemplateInsertion = (template: string) => boolean;
+
 export interface MarkdownEditorHandle {
+  captureTemplateInsertion: () => TemplateInsertion | null;
   runFormat: (command: FormatCommand) => void;
   indentList: (direction: 'indent' | 'outdent') => void;
   undo: () => void;
@@ -120,6 +124,7 @@ export interface MarkdownEditorHandle {
   ) => { total: number; activeIndex: number };
   replaceDocSearchAll: (query: string, replacement: string) => number;
   jumpToLine: (line: number, query?: string) => void;
+  hasPendingImageUploads: () => boolean;
   uploadImageFiles: (files: File[], coords?: { x: number; y: number }) => void;
   captureSketchInsertContext: () => SketchInsertContext | null;
   insertSketchLink: (params: {
@@ -150,6 +155,7 @@ interface MarkdownEditorProps {
   desktopHelpers: boolean;
   /** True only in the desktop editor surface (disables quick commands and internal link clicks on mobile/tablet/PWA). */
   quickCommandsEnabled?: boolean;
+  onRequestTemplateInsert?: (insert: TemplateInsertion) => void;
   missingOnDisk?: boolean;
   pendingJump?: PendingJumpTarget | null;
   onJumpHandled?: () => void;
@@ -262,6 +268,7 @@ export function MarkdownEditor({
   typewriterMode,
   desktopHelpers,
   quickCommandsEnabled = false,
+  onRequestTemplateInsert,
   missingOnDisk = false,
   pendingJump,
   onJumpHandled,
@@ -344,6 +351,7 @@ export function MarkdownEditor({
   const readOnlyRef = useRef(readOnly);
   const desktopHelpersRef = useRef(desktopHelpers);
   const quickCommandsEnabledRef = useRef(quickCommandsEnabled);
+  const onRequestTemplateInsertRef = useRef(onRequestTemplateInsert);
   const missingOnDiskRef = useRef(missingOnDisk);
   const filesRef = useRef(files);
   const onChangeRef = useRef(onChange);
@@ -374,6 +382,7 @@ export function MarkdownEditor({
   readOnlyRef.current = readOnly;
   desktopHelpersRef.current = desktopHelpers;
   quickCommandsEnabledRef.current = quickCommandsEnabled;
+  onRequestTemplateInsertRef.current = onRequestTemplateInsert;
   missingOnDiskRef.current = missingOnDisk;
   filesRef.current = files;
   onChangeRef.current = onChange;
@@ -444,6 +453,45 @@ export function MarkdownEditor({
     [],
   );
 
+  const captureTemplateInsertion = useCallback((session?: PaletteSession): TemplateInsertion | null => {
+    const view = viewRef.current;
+    if (!view || !onRequestTemplateInsertRef.current) return null;
+    const { from, to } = session ?? view.state.selection.main;
+    const doc = view.state.doc;
+    const path = filePathRef.current;
+    const version = docVersionRef.current;
+    const reloadCount = externalReloadCountRef.current;
+    const mutationCount = docMutationCountRef.current;
+    const title = isDraftRef.current ? '' : path;
+
+    return (template) => {
+      if (
+        viewRef.current !== view ||
+        !view.dom.isConnected ||
+        !onRequestTemplateInsertRef.current ||
+        filePathRef.current !== path ||
+        docVersionRef.current !== version ||
+        externalReloadCountRef.current !== reloadCount ||
+        docMutationCountRef.current !== mutationCount ||
+        view.state.doc !== doc ||
+        readOnlyRef.current ||
+        missingOnDiskRef.current
+      ) {
+        return false;
+      }
+      const edit = buildTemplateInsertion(
+        doc.toString(), from, to, template, title, new Date(), session?.mode === 'at',
+      );
+      view.dispatch({
+        ...edit,
+        annotations: isolateHistory.of('full'),
+        scrollIntoView: true,
+      });
+      view.focus();
+      return true;
+    };
+  }, []);
+
   const executeQuickCommand = useCallback(
     (commandId: QuickCommandId) => {
       const session = paletteSessionRef.current;
@@ -455,6 +503,12 @@ export function MarkdownEditor({
       }
 
       const view = viewRef.current!;
+      if (commandId === 'insertTemplate') {
+        const insert = captureTemplateInsertion(session);
+        setPaletteSessionSync(null);
+        if (insert) onRequestTemplateInsertRef.current?.(insert);
+        return;
+      }
       if (commandId === 'link') {
         const selectedText =
           session.mode === 'shortcut' ? view.state.doc.sliceString(session.from, session.to) : '';
@@ -515,7 +569,7 @@ export function MarkdownEditor({
       });
       view.focus();
     },
-    [isQuickSessionValid, setLinkPickerSessionSync, setPaletteSessionSync],
+    [captureTemplateInsertion, isQuickSessionValid, setLinkPickerSessionSync, setPaletteSessionSync],
   );
 
   const handleClosePalette = useCallback(() => {
@@ -671,6 +725,7 @@ export function MarkdownEditor({
 
       const commands = filterQuickCommands(session.query, {
         includeSketches: quickCommandsEnabledRef.current,
+        includeTemplates: Boolean(onRequestTemplateInsertRef.current),
       });
 
       if (e.key === 'Escape') {
@@ -1096,6 +1151,7 @@ export function MarkdownEditor({
                   !filter.active ||
                   filterQuickCommands(filter.query, {
                     includeSketches: quickCommandsEnabledRef.current,
+                    includeTemplates: Boolean(onRequestTemplateInsertRef.current),
                   }).length === 0
                 ) {
                   setPaletteSessionSync(null);
@@ -1120,7 +1176,10 @@ export function MarkdownEditor({
               quickCommandsEnabledRef.current &&
               !missingOnDiskRef.current &&
               modeRef.current === 'markdown' &&
-              !readOnlyRef.current
+              !readOnlyRef.current &&
+              !update.transactions.some(
+                (transaction) => transaction.isUserEvent('undo') || transaction.isUserEvent('redo'),
+              )
             ) {
               let changeCount = 0;
               let insertedAtPos: number | null = null;
@@ -1370,6 +1429,8 @@ export function MarkdownEditor({
           if (!v) return;
           v.dispatch(computeJumpToLineTransaction(v.state, line, query));
         },
+        hasPendingImageUploads: () =>
+          Boolean(viewRef.current?.state.field(uploadPlaceholderField, false)?.size),
         uploadImageFiles: (files, coords) => {
           const v = viewRef.current;
           if (!v || files.length === 0) return;
@@ -1445,6 +1506,7 @@ export function MarkdownEditor({
           v.focus();
           return true;
         },
+        captureTemplateInsertion,
         getViewState: () => {
           const v = viewRef.current;
           if (!v) return null;
@@ -1573,9 +1635,12 @@ export function MarkdownEditor({
   const paletteCommands = useMemo(
     () =>
       paletteSession
-        ? filterQuickCommands(paletteSession.query, { includeSketches: quickCommandsEnabled })
+        ? filterQuickCommands(paletteSession.query, {
+            includeSketches: quickCommandsEnabled,
+            includeTemplates: Boolean(onRequestTemplateInsert),
+          })
         : [],
-    [paletteSession, quickCommandsEnabled],
+    [paletteSession, quickCommandsEnabled, onRequestTemplateInsert],
   );
 
   return (

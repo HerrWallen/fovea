@@ -62,6 +62,8 @@ export interface IndexResponse {
   kanbanDirs: string[];
   inboxDir: string;
   assetsDir: string;
+  templatesDir: string;
+  templatesDirStatus: 'configured' | 'autodetected' | 'missing' | 'none';
 }
 
 export interface FolderResponse {

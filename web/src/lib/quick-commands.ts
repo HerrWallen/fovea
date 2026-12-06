@@ -19,7 +19,8 @@ export type QuickCommandId =
   | 'bullet'
   | 'ordered'
   | 'newSketch'
-  | 'existingSketch';
+  | 'existingSketch'
+  | 'insertTemplate';
 
 export type QuickCommandMode = 'at' | 'shortcut';
 
@@ -187,11 +188,19 @@ export function commandForShortcut(digit: string): QuickCommandDef | undefined {
 /** Filters commands by label, syntax hint, and keywords. */
 export function filterQuickCommands(
   query: string,
-  options?: { includeSketches?: boolean },
+  options?: { includeSketches?: boolean; includeTemplates?: boolean },
 ): QuickCommandDef[] {
-  const pool = options?.includeSketches
-    ? [...quickCommands(), ...sketchQuickCommands()]
-    : quickCommands();
+  const pool = quickCommands();
+  if (options?.includeSketches) pool.push(...sketchQuickCommands());
+  if (options?.includeTemplates) {
+    pool.push({
+      id: 'insertTemplate',
+      shortcutDigit: null,
+      label: translate('templates.insert'),
+      syntaxHint: '',
+      keywords: ['template', 'mall'],
+    });
+  }
   const q = query.trim().toLowerCase();
   if (!q) return pool;
   return pool.filter(

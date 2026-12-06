@@ -25,6 +25,7 @@ export interface BuildAppOptions {
   rootRealPath: string;
   inboxDir?: string;
   assetsDir?: string;
+  templatesDir?: string;
   auth: AuthConfig;
   ai?: ServerAiConfig;
   aiFetch?: AiFetchFn;
@@ -100,6 +101,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   const normalizedAssetsDir =
     validateRelativeDirPath(options.assetsDir?.trim() || 'attachments', 'ASSETS_DIR').join('/') ||
     'attachments';
+  const templatesDir = validateRelativeDirPath(options.templatesDir, 'TEMPLATES_DIR').join('/');
   const rateLimiter = options.rateLimiter ?? new LoginRateLimiter();
   const aiService = new ServerAiService(options.ai ?? { providers: {} }, options.aiFetch);
 
@@ -248,7 +250,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   // --- Protected File API routes ---
 
   app.get('/api/index', async () => {
-    return fsService.listIndex(normalizedInboxDir, normalizedAssetsDir);
+    return fsService.listIndex(normalizedInboxDir, normalizedAssetsDir, templatesDir);
   });
 
   app.get<{

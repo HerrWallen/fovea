@@ -4,6 +4,7 @@ import {
   CheckSquare,
   Code,
   CodeBlock,
+  FileText,
   LinkSimple,
   ListBullets,
   ListNumbers,
@@ -68,6 +69,8 @@ function CommandIcon({ id }: { id: QuickCommandId }) {
       return <ListNumbers size={15} weight="regular" />;
     case 'newSketch':
       return <ScribbleLoop size={15} weight="regular" />;
+    case 'insertTemplate':
+      return <FileText size={15} weight="regular" />;
     case 'existingSketch':
       return <Shapes size={15} weight="regular" />;
   }

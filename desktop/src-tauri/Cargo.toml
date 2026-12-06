@@ -3,6 +3,7 @@ name = "fovea-desktop"
 version = "0.1.39"
 description = "Lokal macOS-datorapp för Fovea"
 authors = ["Fovea"]
+license = "MIT"
 edition = "2021"
 rust-version = "1.77"
 

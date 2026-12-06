@@ -47,7 +47,8 @@ impl AppState {
             ));
         };
         Ok((
-            FsService::new(root.clone()),
+            FsService::new(root.clone())
+                .with_templates_dir(guard.stored.templates_dir.clone().unwrap_or_default()),
             guard.effective_inbox_dir.clone(),
             guard.effective_assets_dir.clone(),
         ))
@@ -986,6 +987,41 @@ mod tests {
     async fn read_json(resp: Response) -> serde_json::Value {
         let bytes = resp.into_body().collect().await.unwrap().to_bytes();
         serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn templates_index_and_create_file_content_use_the_desktop_api() {
+        let (dir, app, token) = make_test_app();
+        std::fs::create_dir(dir.path().join("Templates")).unwrap();
+        let index = app.clone().oneshot(
+            Request::builder()
+                .uri("/api/index")
+                .header("x-simp-token", &token)
+                .body(Body::empty())
+                .unwrap(),
+        ).await.unwrap();
+        assert_eq!(index.status(), StatusCode::OK);
+        let index = read_json(index).await;
+        assert_eq!(index["templatesDir"], "Templates");
+        assert_eq!(index["templatesDirStatus"], "autodetected");
+
+        let content = "\u{feff}---\r\ntitle: Teammöte\r\n---\r\n# Agenda\r\n";
+        let request = || Request::builder()
+            .method(Method::POST)
+            .uri("/api/file")
+            .header("x-simp-token", &token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(serde_json::json!({ "name": "Teammöte", "content": content }).to_string()))
+            .unwrap();
+        let created = app.clone().oneshot(request()).await.unwrap();
+        assert_eq!(created.status(), StatusCode::CREATED);
+        assert_eq!(read_json(created).await["content"], content);
+        assert_eq!(app.oneshot(request()).await.unwrap().status(), StatusCode::CONFLICT);
+        assert_eq!(std::fs::read_to_string(dir.path().join("Teammöte.md")).unwrap(), content);
+        assert!(std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .all(|entry| !entry.file_name().to_string_lossy().starts_with(".fovea-tmp-")));
     }
 
     #[tokio::test]

@@ -35,6 +35,8 @@ services:
       # INBOX_DIR: Inbox
       # Valfri relativ mapp inom /data för inklistrade bilder (standard: "attachments"):
       # ASSETS_DIR: attachments
+      # Relativ Mallmapp inom /data. Tomt autodetekterar Templates.
+      TEMPLATES_DIR: "${TEMPLATES_DIR:-}"
       PORT: "3000"
       # Sätt till "true" när appen körs bakom Nginx Proxy Manager
       TRUST_PROXY: "${TRUST_PROXY:-true}"

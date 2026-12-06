@@ -1,9 +1,14 @@
+import fs from 'node:fs';
 import { defineConfig } from 'vite';
 import rootPackage from '../package.json';
+
+const changelogPath = new URL('../CHANGELOG.md', import.meta.url);
+const appChangelog = fs.existsSync(changelogPath) ? fs.readFileSync(changelogPath, 'utf8') : '';
 
 export default defineConfig({
   define: {
     __APP_VERSION__: JSON.stringify(rootPackage.version),
+    __APP_CHANGELOG__: JSON.stringify(appChangelog),
   },
   esbuild: {
     jsx: 'automatic',

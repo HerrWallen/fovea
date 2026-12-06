@@ -9,6 +9,7 @@ COPY web/package.json ./web/
 
 RUN npm ci
 
+COPY CHANGELOG.md ./
 COPY server ./server
 COPY web ./web
 
@@ -31,6 +32,7 @@ COPY web/package.json ./web/
 
 RUN npm ci --omit=dev --workspace server && npm cache clean --force
 
+COPY LICENSE THIRD-PARTY-NOTICES ./
 COPY --from=builder /app/server/dist ./server/dist
 COPY --from=builder /app/web/dist ./web/dist
 

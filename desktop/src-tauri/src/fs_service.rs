@@ -185,6 +185,8 @@ pub struct IndexResponse {
     pub kanban_dirs: Vec<String>,
     pub inbox_dir: String,
     pub assets_dir: String,
+    pub templates_dir: String,
+    pub templates_dir_status: &'static str,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -834,11 +836,20 @@ fn split_ext(file_name: &str) -> (&str, &str) {
 #[derive(Debug, Clone)]
 pub struct FsService {
     pub root_real_path: PathBuf,
+    templates_dir: String,
 }
 
 impl FsService {
     pub fn new(root_real_path: PathBuf) -> Self {
-        Self { root_real_path }
+        Self {
+            root_real_path,
+            templates_dir: String::new(),
+        }
+    }
+
+    pub fn with_templates_dir(mut self, templates_dir: String) -> Self {
+        self.templates_dir = templates_dir;
+        self
     }
 
     fn parse_relative_path(&self, raw_path: &str, allow_empty: bool) -> Result<Vec<String>, ApiError> {
@@ -1364,25 +1375,40 @@ impl FsService {
             ));
         }
 
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&target_path)
-            .map_err(|e| {
-                if e.kind() == std::io::ErrorKind::AlreadyExists {
-                    ApiError::new(
-                        409,
-                        "already_exists",
-                        format!("Filen \"{file_name}\" finns redan."),
-                    )
-                } else {
-                    ApiError::internal(format!("Kunde inte skapa filen: {e}"))
+        let open_new = |path: &Path| OpenOptions::new().write(true).create_new(true).open(path);
+        let create = || -> std::io::Result<()> {
+            if content.is_empty() {
+                open_new(&target_path)?;
+                return Ok(());
+            }
+
+            let tmp_path = parent_real.join(format!(
+                ".fovea-tmp-{}-{:012x}",
+                std::process::id(),
+                rand::random::<u64>() & 0xffff_ffff_ffff
+            ));
+            let mut temporary = open_new(&tmp_path)?;
+            let written = temporary.write_all(content.as_bytes()).and_then(|_| temporary.flush());
+            drop(temporary);
+
+            // Publish the complete file without replacing a concurrent create.
+            let published = written.and_then(|_| fs::hard_link(&tmp_path, &target_path));
+            let _ = fs::remove_file(&tmp_path);
+            match published {
+                Err(error) if error.kind() == std::io::ErrorKind::Unsupported => {
+                    let mut file = open_new(&target_path)?;
+                    file.write_all(content.as_bytes()).and_then(|_| file.flush())
                 }
-            })?;
-        file.write_all(content.as_bytes())
-            .and_then(|_| file.flush())
-            .map_err(|e| ApiError::internal(format!("Kunde inte skriva filen: {e}")))?;
-        drop(file);
+                result => result,
+            }
+        };
+        create().map_err(|error| {
+            if error.kind() == std::io::ErrorKind::AlreadyExists {
+                ApiError::new(409, "already_exists", format!("Filen \"{file_name}\" finns redan."))
+            } else {
+                ApiError::internal(format!("Kunde inte skapa filen: {error}"))
+            }
+        })?;
 
         let meta = fs::metadata(&target_path)
             .map_err(|e| ApiError::internal(format!("Kunde inte läsa filmetadata: {e}")))?;
@@ -1535,7 +1561,51 @@ impl FsService {
         })
     }
 
+    fn resolve_templates_dir(&self) -> Result<(String, &'static str), ApiError> {
+        let segments = validate_relative_dir_path(&self.templates_dir, "Mallmapp")?;
+        if !segments.is_empty() {
+            let configured = segments.join("/");
+            let Ok(real) = self.resolve_existing_path(&segments) else {
+                return Ok((configured, "missing"));
+            };
+            if real == self.root_real_path || !real.is_dir() {
+                return Ok((configured, "missing"));
+            }
+            let disk_path = real
+                .strip_prefix(&self.root_real_path)
+                .unwrap_or(&real)
+                .to_string_lossy()
+                .replace(std::path::MAIN_SEPARATOR, "/");
+            return Ok((
+                if disk_path.to_lowercase() == configured.to_lowercase() { disk_path } else { configured },
+                "configured",
+            ));
+        }
+
+        let mut candidates: Vec<String> = fs::read_dir(&self.root_real_path)
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter(|name| name.eq_ignore_ascii_case("templates"))
+            .collect();
+        candidates.sort_by(|a, b| {
+            let priority = |name: &str| match name {
+                "Templates" => 0,
+                "templates" => 1,
+                _ => 2,
+            };
+            priority(a).cmp(&priority(b)).then_with(|| a.cmp(b))
+        });
+        Ok(match candidates.into_iter().next() {
+            Some(name) => (name, "autodetected"),
+            None => (String::new(), "none"),
+        })
+    }
+
     pub fn list_index(&self, inbox_dir: &str, assets_dir: &str) -> Result<IndexResponse, ApiError> {
+        let (templates_dir, templates_dir_status) = self.resolve_templates_dir()?;
         let normalized_assets_dir = validate_relative_dir_path(
             if assets_dir.trim().is_empty() {
                 "attachments"
@@ -1584,6 +1654,8 @@ impl FsService {
             kanban_dirs: visible_kanban_dirs,
             inbox_dir: inbox_dir.to_string(),
             assets_dir: normalized_assets_dir,
+            templates_dir,
+            templates_dir_status,
         })
     }
 
@@ -4208,6 +4280,47 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let real = fs::canonicalize(dir.path()).unwrap();
         (dir, FsService::new(real))
+    }
+
+    #[test]
+    fn templates_autodetect_on_each_index_read_with_deterministic_precedence() {
+        let (tmp, svc) = make_service();
+        let index = svc.list_index("", "attachments").unwrap();
+        assert_eq!((index.templates_dir.as_str(), index.templates_dir_status), ("", "none"));
+        fs::create_dir_all(tmp.path().join("Nested/Templates")).unwrap();
+        assert_eq!(svc.list_index("", "attachments").unwrap().templates_dir_status, "none");
+
+        fs::create_dir_all(tmp.path().join("tEMPLATES/Möten")).unwrap();
+        fs::write(tmp.path().join("tEMPLATES/Möten/Vecka.md"), "# Möte").unwrap();
+        let index = svc.list_index("", "attachments").unwrap();
+        assert_eq!((index.templates_dir.as_str(), index.templates_dir_status), ("tEMPLATES", "autodetected"));
+        assert!(index.files.contains(&"tEMPLATES/Möten/Vecka.md".into()));
+
+        if !tmp.path().join("TEMPLATES").exists() {
+            fs::create_dir(tmp.path().join("TEMPLATES")).unwrap();
+            assert_eq!(svc.list_index("", "attachments").unwrap().templates_dir, "TEMPLATES");
+            fs::create_dir(tmp.path().join("templates")).unwrap();
+            assert_eq!(svc.list_index("", "attachments").unwrap().templates_dir, "templates");
+            fs::create_dir(tmp.path().join("Templates")).unwrap();
+        } else {
+            fs::rename(tmp.path().join("tEMPLATES"), tmp.path().join("Templates")).unwrap();
+        }
+        assert_eq!(svc.list_index("", "attachments").unwrap().templates_dir, "Templates");
+    }
+
+    #[test]
+    fn templates_explicit_missing_directory_does_not_fall_back() {
+        let (tmp, svc) = make_service();
+        fs::create_dir(tmp.path().join("Templates")).unwrap();
+        let svc = svc.with_templates_dir("Möten/Mina mallar".into());
+        let index = svc.list_index("", "attachments").unwrap();
+        assert_eq!(index.templates_dir, "Möten/Mina mallar");
+        assert_eq!(index.templates_dir_status, "missing");
+        fs::create_dir_all(tmp.path().join("Möten/Mina mallar")).unwrap();
+        assert_eq!(svc.list_index("", "attachments").unwrap().templates_dir_status, "configured");
+        for invalid in [".templates", "../x"] {
+            assert!(svc.clone().with_templates_dir(invalid.into()).list_index("", "attachments").is_err());
+        }
     }
 
     #[test]

@@ -10,6 +10,7 @@ async function main() {
     rootRealPath,
     inboxDir: config.inboxDir,
     assetsDir: config.assetsDir,
+    templatesDir: config.templatesDir,
     auth: config.auth,
     ai: config.ai,
     trustProxy: config.trustProxy,

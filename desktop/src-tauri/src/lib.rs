@@ -456,12 +456,13 @@ fn build_app_menu(app: &AppHandle, language: Language) -> tauri::Result<Menu<tau
     let reopen_tab_item = MenuItemBuilder::with_id("tab:reopen", label("menu.reopenTab"))
         .accelerator("CmdOrCtrl+Shift+T")
         .build(app)?;
+    let about_item = MenuItemBuilder::with_id("app:about", label("menu.about")).build(app)?;
     let big_search_item = MenuItemBuilder::with_id("search:big", label("menu.search"))
         .accelerator("CmdOrCtrl+Shift+F")
         .build(app)?;
 
     let app_submenu = SubmenuBuilder::new(app, label("menu.app"))
-        .item(&PredefinedMenuItem::about(app, Some(label("menu.about")), None)?)
+        .item(&about_item)
         .separator()
         .item(&PredefinedMenuItem::services(app, Some(label("menu.services")))?)
         .separator()
@@ -507,6 +508,29 @@ fn build_app_menu(app: &AppHandle, language: Language) -> tauri::Result<Menu<tau
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let parsed = url::Url::parse(&url).map_err(|_| "Ogiltig URL.".to_string())?;
+    if parsed.scheme() != "https" {
+        return Err("Endast HTTPS-länkar kan öppnas.".to_string());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let status = std::process::Command::new("/usr/bin/open")
+            .arg(parsed.as_str())
+            .status()
+            .map_err(|err| format!("Kunde inte öppna länken: {err}"))?;
+        if !status.success() {
+            return Err("Kunde inte öppna länken i webbläsaren.".to_string());
+        }
+        return Ok(());
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err("Öppning av externa länkar stöds bara på macOS.".to_string())
+    }
+}
+
 pub fn run() {
     let shared_settings = Arc::new(RwLock::new(resolve_settings(Default::default())));
     let token = generate_session_token();
@@ -604,6 +628,7 @@ pub fn run() {
         })
         .on_menu_event(|app, event| {
             let action = match event.id().as_ref() {
+                "app:about" => Some("about"),
                 "file:create" => Some("create-item"),
                 "tab:new" => Some("new-tab"),
                 "tab:close" => Some("close-tab"),
@@ -626,6 +651,7 @@ pub fn run() {
             confirm_close_app,
             open_in_default_app,
             reveal_in_finder,
+            open_external_url,
             api_request,
             api_upload_asset,
             get_ai_config,

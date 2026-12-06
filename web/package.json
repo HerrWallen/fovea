@@ -1,6 +1,7 @@
 {
   "name": "@fovea/web",
   "version": "0.1.39",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "scripts": {
@@ -25,8 +26,10 @@
     "@fontsource/libre-baskerville": "^5.3.1",
     "@fontsource/space-mono": "^5.3.1",
     "@phosphor-icons/react": "^2.1.10",
+    "marked": "^16.4.2",
     "react": "^19.1.0",
-    "react-dom": "^19.1.0"
+    "react-dom": "^19.1.0",
+    "yaml": "^2.9.1"
   },
   "devDependencies": {
     "@types/react": "^19.1.0",

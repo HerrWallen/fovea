@@ -483,10 +483,10 @@ input {
 }
 
 .dropdown-version {
-  padding: 4px 8px;
+  padding: 5px 8px;
   color: var(--sm-muted);
   font-size: 11px;
-  cursor: default;
+  cursor: pointer;
 }
 
 /* --- Modals (Settings, Trash, Rename & Folder Picker) --- */
@@ -5078,7 +5078,7 @@ html[data-desktop='true'] #root {
 }
 
 .quick-command-list {
-  max-height: 332px;
+  max-height: min(460px, calc(100vh - 96px));
   overflow-y: auto;
   padding: 5px;
   display: flex;
@@ -7009,4 +7009,53 @@ html[data-desktop='true'] #root {
     border-right: 0;
     border-bottom: 1px solid var(--sm-border);
   }
+}
+
+.template-picker {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.template-picker-list {
+  display: grid;
+  gap: 4px;
+  max-height: min(25vh, 12rem);
+  overflow: auto;
+}
+
+.template-picker-list:empty {
+  display: none;
+}
+
+.template-choice {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.template-choice[aria-pressed='true'] {
+  border-color: var(--sm-accent);
+}
+
+.template-choice small,
+.template-picker-message {
+  color: var(--sm-muted);
+}
+
+.template-picker-message {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.template-field {
+  display: grid;
+  gap: 6px;
+}
+
+.template-field > .btn {
+  text-align: left;
 }

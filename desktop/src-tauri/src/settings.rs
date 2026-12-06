@@ -52,6 +52,8 @@ pub struct StoredSettings {
     /// Relative directory path for image attachments. Defaults to "attachments".
     #[serde(default)]
     pub assets_dir: Option<String>,
+    #[serde(default)]
+    pub templates_dir: Option<String>,
     /// Whether entering Focus mode should automatically turn on typewriter scrolling.
     #[serde(default)]
     pub focus_with_typewriter: bool,
@@ -76,6 +78,7 @@ pub struct DesktopSettingsResponse {
     pub inbox_dir: String,
     pub inbox_dir_custom: bool,
     pub assets_dir: String,
+    pub templates_dir: String,
     pub focus_with_typewriter: bool,
     pub theme_mode: String,
     pub theme_mode_configured: bool,
@@ -92,6 +95,7 @@ pub struct UpdateSettingsInput {
     pub main_folder: Option<String>,
     pub inbox_dir: Option<String>,
     pub assets_dir: Option<String>,
+    pub templates_dir: Option<String>,
     pub focus_with_typewriter: Option<bool>,
     pub theme_mode: Option<String>,
     pub palette_id: Option<String>,
@@ -148,6 +152,7 @@ impl ResolvedFolderState {
             inbox_dir: self.effective_inbox_dir.clone(),
             inbox_dir_custom: self.stored.inbox_dir.is_some(),
             assets_dir: self.effective_assets_dir.clone(),
+            templates_dir: self.stored.templates_dir.clone().unwrap_or_default(),
             focus_with_typewriter: self.stored.focus_with_typewriter,
             theme_mode,
             theme_mode_configured: self.stored.theme_mode.is_some(),
@@ -238,6 +243,7 @@ pub fn load_stored_settings_with_status(config_dir: &Path) -> LoadedStoredSettin
             .get("assetsDir")
             .and_then(|v| v.as_str())
             .map(str::to_string),
+        templates_dir: map.get("templatesDir").and_then(|v| v.as_str()).map(str::to_string),
         focus_with_typewriter: map
             .get("focusWithTypewriter")
             .and_then(|v| v.as_bool())
@@ -531,6 +537,11 @@ pub fn apply_settings_update(
         }
     }
 
+    if let Some(raw_templates) = input.templates_dir {
+        let segments = validate_relative_dir_path(&raw_templates, "Mallmapp")?;
+        next.templates_dir = Some(segments.join("/"));
+    }
+
     if let Some(focus_with_typewriter) = input.focus_with_typewriter {
         next.focus_with_typewriter = focus_with_typewriter;
     }
@@ -606,6 +617,45 @@ mod tests {
         migrate_legacy_settings(&fovea).unwrap();
         assert_eq!(fs::read(&target).unwrap(), payload);
         assert_eq!(fs::read(&source).unwrap(), b"another legacy copy");
+    }
+
+    #[test]
+    fn templates_settings_round_trip_and_default_for_older_files() {
+        let config = TempDir::new().unwrap();
+        fs::write(settings_file_path(config.path()), r#"{"assetsDir":"media"}"#).unwrap();
+        let legacy = load_stored_settings(config.path());
+        assert_eq!(legacy.templates_dir, None);
+        assert!(resolve_settings(legacy.clone()).to_response().templates_dir.is_empty());
+
+        let input: UpdateSettingsInput =
+            serde_json::from_str(r#"{"templatesDir":" Möten/Mallar/ "}"#).unwrap();
+        let updated = apply_settings_update(&legacy, input).unwrap();
+        save_stored_settings(config.path(), &updated.stored).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(settings_file_path(config.path())).unwrap())
+                .unwrap();
+        assert_eq!(saved["templatesDir"], "Möten/Mallar");
+        assert_eq!(saved["assetsDir"], "media");
+
+        let reloaded = load_stored_settings(config.path());
+        let response = serde_json::to_value(resolve_settings(reloaded.clone()).to_response()).unwrap();
+        assert_eq!(response["templatesDir"], "Möten/Mallar");
+        let cleared = apply_settings_update(
+            &reloaded,
+            UpdateSettingsInput { templates_dir: Some(" ".into()), ..Default::default() },
+        ).unwrap();
+        assert!(cleared.to_response().templates_dir.is_empty());
+    }
+
+    #[test]
+    fn templates_settings_reject_hidden_absolute_and_traversal_paths() {
+        for invalid in [".templates", "../x", "nested/.hidden", "/outside", "C:\\outside"] {
+            let error = apply_settings_update(
+                &StoredSettings::default(),
+                UpdateSettingsInput { templates_dir: Some(invalid.into()), ..Default::default() },
+            ).unwrap_err();
+            assert!(error.message.contains("Mallmapp"));
+        }
     }
 
     #[test]

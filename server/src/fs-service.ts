@@ -81,6 +81,8 @@ export interface IndexResponse {
   kanbanDirs: string[];
   inboxDir: string;
   assetsDir: string;
+  templatesDir: string;
+  templatesDirStatus: 'configured' | 'autodetected' | 'missing' | 'none';
 }
 
 export interface UploadedAssetResponse {
@@ -928,18 +930,37 @@ export class FsService {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
     }
 
-    // Create exclusively via wx flag to avoid race conditions
-    let handle;
     try {
-      handle = await fs.open(targetPath, 'wx');
-      await handle.writeFile(content, 'utf8');
+      if (!content) {
+        await fs.writeFile(targetPath, '', { flag: 'wx' });
+      } else {
+        const tmpName = `.fovea-tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+        const tmpPath = path.join(parentRealPath, tmpName);
+        const temporary = await fs.open(tmpPath, 'wx');
+        try {
+          try {
+            await temporary.writeFile(content, 'utf8');
+          } finally {
+            await temporary.close();
+          }
+          // Publish the complete file without replacing a concurrent create.
+          try {
+            await fs.link(tmpPath, targetPath);
+          } catch (error) {
+            if (!['ENOTSUP', 'EOPNOTSUPP', 'ENOSYS'].includes((error as NodeJS.ErrnoException).code ?? '')) {
+              throw error;
+            }
+            await fs.writeFile(targetPath, content, { encoding: 'utf8', flag: 'wx' });
+          }
+        } finally {
+          await fs.unlink(tmpPath).catch(() => {});
+        }
+      }
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
         throw new HttpError(409, 'already_exists', `Filen "${fileName}" finns redan.`);
       }
       throw err;
-    } finally {
-      await handle?.close();
     }
 
     const stat = await fs.stat(targetPath, { bigint: true });
@@ -1060,7 +1081,37 @@ export class FsService {
    * Recursively lists all visible subdirectories and .md files under rootRealPath.
    * Skips hidden entries ("."), non-.md files, broken symlinks, symlinks escaping root, and symlink cycles.
    */
-  async listIndex(inboxDir = '', assetsDir = 'attachments'): Promise<IndexResponse> {
+  private async resolveTemplatesDir(configured: string): Promise<
+    Pick<IndexResponse, 'templatesDir' | 'templatesDirStatus'>
+  > {
+    const segments = validateRelativeDirPath(configured, 'TEMPLATES_DIR');
+    if (segments.length) {
+      const templatesDir = segments.join('/');
+      const realDir = await this.resolveExistingPath(segments)
+        .then(async ({ realPath }) =>
+          realPath !== this.rootRealPath && (await fs.stat(realPath)).isDirectory() ? realPath : null,
+        )
+        .catch(() => null);
+      if (!realDir) return { templatesDir, templatesDirStatus: 'missing' };
+      const diskPath = path.relative(this.rootRealPath, realDir).split(path.sep).join('/');
+      return {
+        templatesDir: diskPath.toLowerCase() === templatesDir.toLowerCase() ? diskPath : templatesDir,
+        templatesDirStatus: 'configured',
+      };
+    }
+
+    const entries = await fs.readdir(this.rootRealPath, { withFileTypes: true }).catch(() => []);
+    const candidates = entries
+      .filter((entry) => entry.isDirectory() && entry.name.toLowerCase() === 'templates')
+      .map((entry) => entry.name)
+      .sort();
+    const templatesDir = ['Templates', 'templates'].find((name) => candidates.includes(name))
+      ?? candidates[0] ?? '';
+    return { templatesDir, templatesDirStatus: templatesDir ? 'autodetected' : 'none' };
+  }
+
+  async listIndex(inboxDir = '', assetsDir = 'attachments', templatesDir = ''): Promise<IndexResponse> {
+    const templates = await this.resolveTemplatesDir(templatesDir);
     const dirs: string[] = [];
     const files: string[] = [];
     const kanbanDirs: string[] = [];
@@ -1156,6 +1207,7 @@ export class FsService {
       kanbanDirs: visibleKanbanDirs,
       inboxDir,
       assetsDir: normalizedAssetsDir,
+      ...templates,
     };
   }
 

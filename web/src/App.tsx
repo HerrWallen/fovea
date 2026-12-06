@@ -31,6 +31,7 @@ import {
   trashFile,
   uploadAsset,
 } from './api';
+import { AboutModal } from './components/AboutModal';
 import { AiPromptBar } from './components/AiPromptBar';
 import { BigSearchModal, type BigSearchOpenResult } from './components/BigSearchModal';
 import {
@@ -41,7 +42,11 @@ import { DesktopSidebar } from './components/DesktopSidebar';
 import { DesktopTabBar } from './components/DesktopTabBar';
 import { ConflictCompareView } from './components/ConflictCompareView';
 import { CreateItemModal } from './components/CreateItemModal';
+import { InsertTemplateDialog } from './components/TemplatePicker';
+import { renderTemplate, type TemplateIndex } from './lib/templates';
 import { DocumentSearchBar } from './components/DocumentSearchBar';
+import { ReadingModeView } from './components/ReadingModeView';
+import { useReadingMode } from './lib/use-reading-mode';
 import { EditorToolbar } from './components/EditorToolbar';
 import { ExcalidrawConflictModal } from './components/ExcalidrawConflictModal';
 import type { ExcalidrawEditorPanelHandle } from './components/ExcalidrawEditorPanel';
@@ -57,6 +62,7 @@ import {
   MarkdownEditorHandle,
   PendingJumpTarget,
   type SketchInsertContext,
+  type TemplateInsertion,
 } from './components/MarkdownEditor';
 import { MobileFormatBar } from './components/MobileFormatBar';
 import { MobileFileBrowser, MobileStartScreen } from './components/MobileViews';
@@ -389,6 +395,36 @@ export function App() {
   // Desktop app (Tauri) local settings & tab engine state
   const [desktopSettings, setDesktopSettings] = useState<DesktopSettings | null>(null);
   const [showDesktopSettings, setShowDesktopSettings] = useState(false);
+  const [showAbout, setShowAbout] = useState(false);
+  const showAboutRef = useRef(false);
+  showAboutRef.current = showAbout;
+  const aboutReturnFocusRef = useRef<HTMLElement | null>(null);
+
+  const handleOpenAbout = useCallback(() => {
+    if (showAboutRef.current) return;
+    const activeEl = document.activeElement;
+    let returnTarget: HTMLElement | null = null;
+    if (activeEl instanceof HTMLElement) {
+      const wrapper = activeEl.closest('.menu-wrapper');
+      const triggerBtn = wrapper?.querySelector<HTMLElement>('button');
+      returnTarget =
+        triggerBtn && activeEl.closest('.dropdown-menu') ? triggerBtn : activeEl;
+    }
+    aboutReturnFocusRef.current = returnTarget;
+    setMenuOpen(false);
+    setShowAbout(true);
+  }, []);
+
+  const handleCloseAbout = useCallback(() => {
+    setShowAbout(false);
+    const returnEl = aboutReturnFocusRef.current;
+    aboutReturnFocusRef.current = null;
+    if (returnEl) {
+      requestAnimationFrame(() => {
+        if (returnEl.isConnected) returnEl.focus();
+      });
+    }
+  }, []);
   const [desktopSettingsBusy, setDesktopSettingsBusy] = useState(false);
   const [desktopSettingsError, setDesktopSettingsError] = useState<string | null>(null);
   const [aiConfig, setAiConfig] = useState<AiConfigResponse>({ enabled: false, providers: [] });
@@ -427,6 +463,13 @@ export function App() {
   const kanbanDirsRef = useRef<string[]>([]);
   const kanbanDirSet = useMemo(() => new Set(kanbanDirs), [kanbanDirs]);
   const [assetsDir, setAssetsDir] = useState<string>('');
+  const [templateFolder, setTemplateFolder] = useState<Omit<TemplateIndex, 'files'>>({
+    templatesDir: '',
+    templatesDirStatus: 'none',
+  });
+  const templateIndex = useMemo(() => ({ ...templateFolder, files }), [templateFolder, files]);
+  const [templateInsertion, setTemplateInsertion] = useState<TemplateInsertion | null>(null);
+  const templateMenuInsertRef = useRef<TemplateInsertion | null>(null);
   const [inboxDir, setInboxDir] = useState<string>('');
   const [activeBoardPath, setActiveBoardPath] = useState<string | null>(() =>
     !IS_DESKTOP_APP ? getBoardFromUrl() : null,
@@ -518,6 +561,12 @@ export function App() {
   const { focusMode, setFocusMode, typewriterMode, setTypewriterMode } = useFocusMode({
     autoTypewriterInFocus: Boolean(IS_DESKTOP_APP && desktopSettings?.focusWithTypewriter),
   });
+  const { canRead, reading, setReading, resetWebReading } = useReadingMode(doc, IS_DESKTOP_APP ? tabsState : null);
+  const readingRef = useRef(reading);
+  readingRef.current = reading;
+  useEffect(() => {
+    if (reading && focusMode) setFocusMode(false);
+  }, [reading, focusMode, setFocusMode]);
   const [editorFocused, setEditorFocused] = useState(false);
   const [imageDimensions, setImageDimensions] = useState<{ width: number; height: number } | null>(null);
   const [docStats, setDocStats] = useState<DocumentStats>({
@@ -598,7 +647,7 @@ export function App() {
   }, [doc?.path, doc?.docVersion]);
 
   const isAiBarEligible = Boolean(
-    aiConfig.enabled &&
+    !reading && aiConfig.enabled &&
       viewport === 'desktop' &&
       doc &&
       !doc.tooLargeError &&
@@ -654,11 +703,11 @@ export function App() {
   const retryTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
-    if (!doc || !desktopHelpers || (compareSession)) {
+    if (!doc || !desktopHelpers || compareSession || reading) {
       dragDepthRef.current = 0;
       setEditorDragActive(false);
     }
-  }, [doc, desktopHelpers, compareSession, viewport]);
+  }, [doc, desktopHelpers, compareSession, viewport, reading]);
 
   useEffect(() => {
     if (!editorDragActive) return;
@@ -731,10 +780,12 @@ export function App() {
   const hasBlockingModalRef = useRef<boolean>(false);
   hasBlockingModalRef.current = Boolean(
     createModalState ||
+      templateInsertion ||
       showRenameModal ||
       showMoveModal ||
       showTrashModal ||
       showDesktopSettings ||
+      showAbout ||
       showReloginModal ||
       pendingCloseGuard ||
       lightboxImage ||
@@ -1114,7 +1165,7 @@ export function App() {
     ));
   }, []);
   const handleAiInsertAnswer = useCallback(
-    (text: string) => editorHandleRef.current?.applyAiInsert(text) ?? false,
+    (text: string) => !readingRef.current && (editorHandleRef.current?.applyAiInsert(text) ?? false),
     [],
   );
   const handleAiReplaceTarget = useCallback(
@@ -1124,7 +1175,7 @@ export function App() {
       expectedText: string;
       nextText: string;
       expectedMutationCount: number;
-    }) => editorHandleRef.current?.applyAiReplace(params) ?? false,
+    }) => !readingRef.current && (editorHandleRef.current?.applyAiReplace(params) ?? false),
     [],
   );
   const handleAiOpenChange = useCallback((open: boolean) => {
@@ -1193,6 +1244,7 @@ export function App() {
       kanbanDirsRef.current = [];
       setKanbanDirs([]);
       setAssetsDir('');
+      setTemplateFolder({ templatesDir: '', templatesDirStatus: 'none' });
       setIndexError(null);
       setIndexLoading(false);
       return null;
@@ -1222,6 +1274,13 @@ export function App() {
           : nextKanbanDirs,
       );
       setAssetsDir(data.assetsDir ?? '');
+      const templatesDir = data.templatesDir ?? '';
+      const templatesDirStatus = data.templatesDirStatus ?? 'none';
+      setTemplateFolder((previous) =>
+        previous.templatesDir === templatesDir && previous.templatesDirStatus === templatesDirStatus
+          ? previous
+          : { templatesDir, templatesDirStatus },
+      );
       setInboxDir(data.inboxDir ?? '');
       setZoomedDir((prev) => {
         const validated = validateZoomedDir(prev, data.dirs);
@@ -2146,6 +2205,7 @@ export function App() {
         nextDoc: Omit<OpenDocument, 'docVersion'>,
         blockedReason?: 'conflict' | 'missing',
       ) => {
+        resetWebReading();
         autosaveRef.current?.cancel();
         if (
           blockedReason ||
@@ -2346,6 +2406,7 @@ export function App() {
       hydrateEditorFromTab,
       pushScopedRecentFile,
       removeScopedRecentFile,
+      resetWebReading,
     ],
   );
 
@@ -2837,6 +2898,10 @@ export function App() {
     });
 
     void listenDesktopMenuAction((action) => {
+      if (action === 'about') {
+        handleOpenAbout();
+        return;
+      }
       if (!hasMainFolderRef.current) return;
       if (bigSearchOpenRef.current) {
         if (action === 'big-search') {
@@ -2875,6 +2940,7 @@ export function App() {
     startQuickInbox,
     handleCloseDesktopTab,
     handleReopenClosedTab,
+    handleOpenAbout,
   ]);
 
   // Handle browser Back / Forward buttons (web only)
@@ -3751,8 +3817,53 @@ export function App() {
     };
   }, [doc?.path, doc?.isDraft, authState, checkExternalChanges]);
 
+  const readingTransitionRef = useRef(false);
+  const toggleReading = useCallback(async () => {
+    if (!canRead || hasBlockingModalRef.current || quickOverlayOpenRef.current) return;
+    if (reading) {
+      setReading(false);
+      if (isDirtyRef.current) autosaveRef.current?.schedule();
+      return;
+    }
+    const current = docRef.current;
+    if (!current || readingTransitionRef.current) return;
+    const queued = !IS_DESKTOP_APP && Boolean(findQueuedFile(loadSaveQueue(), current.path));
+    if (
+      savingRef.current || (queued && flushingQueueRef.current) || missingOnDisk || conflictActive ||
+      sessionExpired || editorHandleRef.current?.hasPendingImageUploads()
+    ) {
+      showToast(() => translate('readingMode.saveBeforeReading'));
+      return;
+    }
+    if (current.content !== current.savedContent || queued) {
+      const openRequest = openRequestIdRef.current;
+      readingTransitionRef.current = true;
+      try {
+        if (!await ensureCurrentSaved()) return;
+      } finally {
+        readingTransitionRef.current = false;
+      }
+      const latest = docRef.current;
+      if (openRequestIdRef.current !== openRequest || latest?.path !== current.path ||
+          latest.content !== current.content || hasBlockingModalRef.current ||
+          quickOverlayOpenRef.current || editorHandleRef.current?.hasPendingImageUploads()) return;
+      if (!IS_DESKTOP_APP && findQueuedFile(loadSaveQueue(), current.path)) {
+        showToast(() => translate('readingMode.saveBeforeReading'));
+        return;
+      }
+    }
+    readingRef.current = true;
+    autosaveRef.current?.cancel();
+    setFocusMode(false);
+    setDocSearchOpen(false);
+    setMenuOpen(false);
+    setAiPromptOpen(false);
+    setReading(true);
+  }, [canRead, reading, setReading, missingOnDisk, conflictActive, sessionExpired,
+    ensureCurrentSaved, setFocusMode, showToast]);
+
   // Global keyboard shortcuts: Cmd/Ctrl+S, Cmd/Ctrl+B (toggle panel), Cmd/Ctrl+K (quick search),
-  // Cmd/Ctrl+F & Cmd+Alt+F/Ctrl+H (document search), and desktop-only tab shortcuts
+  // Cmd/Ctrl+E (Läsläge), Cmd/Ctrl+F & Cmd+Alt+F/Ctrl+H (document search), and desktop-only tab shortcuts
   useEffect(() => {
     if (authState !== 'authenticated') return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -3834,8 +3945,15 @@ export function App() {
       if (!mod) return;
       const key = e.key.toLowerCase();
 
-      if (key === 's') {
+      if (
+        key === 'e' && !e.shiftKey && !e.altKey && !e.defaultPrevented && canRead &&
+        !hasBlockingModalRef.current && !quickOverlayOpenRef.current
+      ) {
         e.preventDefault();
+        if (!e.repeat) void toggleReading();
+      } else if (key === 's') {
+        e.preventDefault();
+        if (reading) return;
         if (docRef.current && !missingOnDisk && !showReloginModal && !compareSessionRef.current) {
           void handleSave(false);
         }
@@ -3867,6 +3985,7 @@ export function App() {
           if (!e.repeat) setAiOpenSignal((n) => n + 1);
         }
       } else if (
+        !reading &&
         viewport === 'desktop' &&
         finePointer &&
         docRef.current &&
@@ -3924,6 +4043,10 @@ export function App() {
     startQuickInbox,
     handleCloseDesktopTab,
     handleReopenClosedTab,
+    handleOpenAbout,
+    canRead,
+    reading,
+    toggleReading,
   ]);
 
   // Debounced autosave controller + flush on tab switch / window blur
@@ -3932,7 +4055,7 @@ export function App() {
       delayMs: AUTOSAVE_DELAY_MS,
       onSave: async () => {
         const current = docRef.current;
-        if (!current || current.isDraft || savingRef.current) return 'noop';
+        if (readingRef.current || !current || current.isDraft || savingRef.current) return 'noop';
         if (current.content === current.savedContent) return 'noop';
         const ok = await handleSave(false);
         return ok ? 'saved' : 'pause';
@@ -3941,7 +4064,7 @@ export function App() {
     autosaveRef.current = controller;
 
     const persistPendingToLocalQueue = () => {
-      if (IS_DESKTOP_APP) return;
+      if (IS_DESKTOP_APP || readingRef.current) return;
       const current = docRef.current;
       if (!current) return;
       if (current.isDraft) {
@@ -3973,6 +4096,7 @@ export function App() {
     };
 
     const sendBackgroundKeepalive = () => {
+      if (readingRef.current) return;
       const current = docRef.current;
       if (!current || current.readOnly || current.tooLargeError || current.readError) return;
       persistPendingToLocalQueue();
@@ -4470,7 +4594,7 @@ export function App() {
 
   const handleOpenMarkdownLink = useCallback(
     (href: string) => {
-      if (viewportRef.current !== 'desktop') return;
+      if (viewportRef.current !== 'desktop' && !readingRef.current) return;
       const current = docRef.current;
       const sourcePath = current
         ? current.isDraft
@@ -4544,6 +4668,7 @@ export function App() {
 
   const handleEditorChange = useCallback(
     (nextContent: string) => {
+      if (readingRef.current) return;
       setDoc((prev) => (prev ? { ...prev, content: nextContent } : prev));
 
       // Materialize quick-inbox draft on first typed character (or buffer offline)
@@ -4686,14 +4811,15 @@ export function App() {
   );
 
   const handleCreateFile = useCallback(
-    async (dir: string, name: string) => {
+    async (dir: string, name: string, content: string) => {
       if (IS_DESKTOP_APP) {
         const activeId = tabsStateRef.current.activeTabId;
         if (activeId) {
           snapshotActiveTabView();
           await saveTabRecord(activeId);
         }
-        const created = await createFile(dir, name, '');
+        const created = await createFile(dir, name, content);
+        const format = extractTextFormatMeta(created.content);
         await refreshIndex();
         if (dir) expandDir(dir);
         const nextId = generateTabId();
@@ -4707,8 +4833,11 @@ export function App() {
               etag: created.etag,
               mtime: created.mtime,
               birthtime: created.birthtime,
-              savedContent: created.content,
-              content: created.content,
+              hasBom: format.hasBom,
+              lineEnding: format.lineEnding,
+              textFormat: format,
+              savedContent: format.normalized,
+              content: format.normalized,
             },
             nextId,
           );
@@ -4724,7 +4853,8 @@ export function App() {
       if (!savedOk) {
         throw new Error(translate('workspace.resolveTheSaveConflictInThe'));
       }
-      const created = await createFile(dir, name, '');
+      const created = await createFile(dir, name, content);
+      const format = extractTextFormatMeta(created.content);
       await refreshIndex();
       if (dir) expandDir(dir);
       setConflictActive(false);
@@ -4738,8 +4868,11 @@ export function App() {
         etag: created.etag,
         mtime: created.mtime,
         birthtime: created.birthtime,
-        savedContent: created.content,
-        content: created.content,
+        hasBom: format.hasBom,
+        lineEnding: format.lineEnding,
+        textFormat: format,
+        savedContent: format.normalized,
+        content: format.normalized,
         docVersion: (prev?.docVersion ?? 0) + 1,
         isDraft: false,
       }));
@@ -4784,14 +4917,30 @@ export function App() {
   );
 
   const handleCreateItemSubmit = useCallback(
-    async (mode: CreateItemMode, targetDir: string, name: string) => {
+    async (mode: CreateItemMode, targetDir: string, name: string, templatePath: string) => {
       if (modalSubmitLockRef.current) return;
       modalSubmitLockRef.current = true;
       setModalBusy(true);
       setModalError(null);
       try {
         if (mode === 'file') {
-          await handleCreateFile(targetDir, name);
+          let content = '';
+          if (templatePath) {
+            const folderAtStart = mainFolderRef.current;
+            try {
+              const template = await readFile(templatePath);
+              if (template.encodingWarning || mainFolderRef.current !== folderAtStart) {
+                throw new Error(translate('templates.readError'));
+              }
+              content = renderTemplate(template.content, name);
+            } catch (error) {
+              if (error instanceof ApiError && error.status === 401) throw error;
+              void refreshIndex();
+              setModalError(translate('templates.readError'));
+              return;
+            }
+          }
+          await handleCreateFile(targetDir, name, content);
         } else if (mode === 'kanban') {
           await handleCreateKanbanBoard(targetDir, name);
         } else if (mode === 'sketch') {
@@ -4812,7 +4961,7 @@ export function App() {
         setModalBusy(false);
       }
     },
-    [handleCreateFile, handleCreateKanbanBoard, createStandaloneSketch, handleCreateFolder],
+    [handleCreateFile, handleCreateKanbanBoard, createStandaloneSketch, handleCreateFolder, refreshIndex],
   );
 
   const handleCreateSubfolder = useCallback(
@@ -5240,6 +5389,7 @@ export function App() {
       } else {
         setDirs([]);
         setFiles([]);
+        setTemplateFolder({ templatesDir: '', templatesDirStatus: 'none' });
         setIndexLoading(false);
       }
     } catch (err) {
@@ -5312,7 +5462,8 @@ export function App() {
       const hasFolderChanges =
         input.mainFolder !== undefined ||
         input.inboxDir !== undefined ||
-        input.assetsDir !== undefined;
+        input.assetsDir !== undefined ||
+        input.templatesDir !== undefined;
       setDesktopSettingsBusy(true);
       setDesktopSettingsError(null);
       try {
@@ -5813,7 +5964,12 @@ export function App() {
       enableSketch={viewport === 'desktop' && (!IS_DESKTOP_APP || hasMainFolder)}
       busy={modalBusy}
       error={modalError}
-      onSubmit={(mode, targetDir, name) => void handleCreateItemSubmit(mode, targetDir, name)}
+      templateIndex={templateIndex}
+      desktopApp={IS_DESKTOP_APP}
+      onOpenTemplates={() => void refreshIndex()}
+      onSubmit={(mode, targetDir, name, templatePath) =>
+        void handleCreateItemSubmit(mode, targetDir, name, templatePath)
+      }
       onCreateSubfolder={handleCreateSubfolder}
       onCancel={() => {
         setCreateModalState(null);
@@ -5863,6 +6019,17 @@ export function App() {
       </>
     );
   }
+
+  const canInsertTemplate = Boolean(
+    !reading && doc && (doc.isDraft || isMarkdownFileName(doc.path)) &&
+    (doc.fileCategory ?? 'markdown') === 'markdown' &&
+    !doc.readOnly && !doc.tooLargeError && !doc.readError &&
+    !missingOnDisk && !sessionExpired && !compareSession,
+  );
+  const openTemplateInsertion = (insert: TemplateInsertion) => {
+    setTemplateInsertion(() => insert);
+    void refreshIndex();
+  };
 
   const showDesktopSidebar = viewport === 'desktop' && sidebarOpen && !focusMode;
   const hasStatusFloor = Boolean(doc && viewport === 'desktop' && !focusMode);
@@ -5955,9 +6122,11 @@ export function App() {
             <span>
               <strong>{translate('workspace.theFileIsNoLongerOn3')}</strong> {translate('workspace.movedOrDeletedOutsideFoveaChoose')}</span>
             <div className="banner-actions">
-              <button type="button" className="btn btn-primary" onClick={openSaveAs}>
-                {translate('workspace.saveAs')}
-              </button>
+              {!reading && (
+                <button type="button" className="btn btn-primary" onClick={openSaveAs}>
+                  {translate('workspace.saveAs')}
+                </button>
+              )}
               <button type="button" className="btn" onClick={handleCloseMissingDoc}>
                 {translate('workspace.close')}
               </button>
@@ -5965,7 +6134,7 @@ export function App() {
           </div>
         )}
 
-        {missingOnDisk && showSaveAs && doc && (
+        {!reading && missingOnDisk && showSaveAs && doc && (
           <form className="save-as-box" onSubmit={(e) => void handleSaveAsSubmit(e)}>
             <label>
               {translate('workspace.folder')}<input
@@ -6023,6 +6192,8 @@ export function App() {
             lineWidth={lineWidth}
             typewriterMode={typewriterMode}
             focusMode={focusMode}
+            reading={reading}
+            onToggleReading={canRead ? () => void toggleReading() : undefined}
             themeMode={activeAppearance.mode}
             menuOpen={menuOpen}
             menuRef={menuRef}
@@ -6039,7 +6210,10 @@ export function App() {
             }
             onChangeLineWidth={handleChangeLineWidth}
             onToggleTypewriter={() => setTypewriterMode((v) => !v)}
-            onToggleFocus={() => setFocusMode((v) => !v)}
+            onToggleFocus={() => {
+              if (reading) void toggleReading();
+              setFocusMode((v) => !v);
+            }}
             onSaveClick={() => {
               if (doc?.fileCategory === 'excalidraw') {
                 void excalidrawTabPanelRef.current?.saveNow();
@@ -6053,6 +6227,15 @@ export function App() {
                 }
               }
             }}
+            onCaptureTemplatePosition={canInsertTemplate ? () => {
+              templateMenuInsertRef.current = editorHandleRef.current?.captureTemplateInsertion() ?? null;
+            } : undefined}
+            onInsertTemplate={canInsertTemplate ? () => {
+              const insert = templateMenuInsertRef.current ?? editorHandleRef.current?.captureTemplateInsertion() ?? null;
+              templateMenuInsertRef.current = null;
+              setMenuOpen(false);
+              if (insert) openTemplateInsertion(insert);
+            } : undefined}
             onToggleMenu={() => setMenuOpen((o) => !o)}
             onOpenRename={() => {
               setMenuOpen(false);
@@ -6126,6 +6309,7 @@ export function App() {
                   }
                 : undefined
             }
+            onOpenAbout={handleOpenAbout}
             onChangeTheme={(mode) => {
               handleChangeTheme(mode);
               setMenuOpen(false);
@@ -6168,6 +6352,7 @@ export function App() {
               className="paper-card-main"
               onDragEnter={(e) => {
                 if (
+                  reading ||
                   !doc ||
                   (doc.fileCategory ?? 'markdown') !== 'markdown' ||
                   doc.readOnly ||
@@ -6180,6 +6365,11 @@ export function App() {
                 setEditorDragActive(true);
               }}
               onDragOver={(e) => {
+                if (reading && Array.from(e.dataTransfer?.types ?? []).includes('Files')) {
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = 'none';
+                  return;
+                }
                 if (
                   !doc ||
                   (doc.fileCategory ?? 'markdown') !== 'markdown' ||
@@ -6200,6 +6390,10 @@ export function App() {
                 }
               }}
               onDrop={(e) => {
+                if (reading) {
+                  e.preventDefault();
+                  return;
+                }
                 dragDepthRef.current = 0;
                 setEditorDragActive(false);
                 if (
@@ -6242,13 +6436,15 @@ export function App() {
                         >
                           {translate('workspace.reloadFromDisk')}
                         </button>
-                        <button
-                          type="button"
-                          className="btn btn-danger"
-                          onClick={() => void handleSave(true)}
-                        >
-                          {translate('workspace.overwriteAnyway')}
-                        </button>
+                        {!reading && (
+                          <button
+                            type="button"
+                            className="btn btn-danger"
+                            onClick={() => void handleSave(true)}
+                          >
+                            {translate('workspace.overwriteAnyway')}
+                          </button>
+                        )}
                       </div>
                     </div>
                   )}
@@ -6269,7 +6465,7 @@ export function App() {
                       </div>
                     )}
 
-                  {docSearchOpen &&
+                  {!reading && docSearchOpen &&
                     viewport === 'desktop' &&
                     finePointer &&
                     !doc.tooLargeError &&
@@ -6352,6 +6548,19 @@ export function App() {
                       onRefreshDisk={() => void handleRefreshCompare()}
                       onApply={(merged) => void handleApplyCompare(merged)}
                       onCancel={() => setCompareSession(null)}
+                    />
+                  )}
+
+                  {reading && !compareSession && (
+                    <ReadingModeView
+                      key={doc.path}
+                      filePath={doc.path}
+                      content={doc.content}
+                      lineWidth={lineWidth}
+                      excalidrawVersions={excalidrawVersions}
+                      onOpenImage={(src, alt) => setLightboxImage({ src, alt })}
+                      onOpenLink={handleOpenMarkdownLink}
+                      onOpenWikiLink={handleOpenWikiLink}
                     />
                   )}
 
@@ -6457,10 +6666,10 @@ export function App() {
                     />
                   ) : (
                     <div
+                      inert={reading || undefined}
                       className={
-                        compareSession
-                          ? 'editor-cm-hidden'
-                          : 'editor-cm-wrapper'
+                        reading ? 'reading-hidden-editor'
+                          : compareSession ? 'editor-cm-hidden' : 'editor-cm-wrapper'
                       }
                     >
                       <MarkdownEditor
@@ -6488,7 +6697,8 @@ export function App() {
                         aiPromptOpen={isAiBarEligible && aiPromptOpen}
                         onAiSelectionChange={viewport === 'desktop' ? handleAiSelectionChange : undefined}
                         desktopHelpers={desktopHelpers}
-                        quickCommandsEnabled={viewport === 'desktop'}
+                        quickCommandsEnabled={!reading && viewport === 'desktop'}
+                        onRequestTemplateInsert={canInsertTemplate ? openTemplateInsertion : undefined}
                         missingOnDisk={missingOnDisk}
                         pendingJump={pendingJump}
                         onJumpHandled={() => setPendingJump(null)}
@@ -6501,6 +6711,7 @@ export function App() {
                         onChange={handleEditorChange}
                         onSave={() => {
                           if (
+                            !readingRef.current &&
                             !missingOnDisk &&
                             !showReloginModal &&
                             !compareSession &&
@@ -6689,13 +6900,13 @@ export function App() {
             birthtime={doc.birthtime}
             size={doc.size}
             fileCategory={doc.fileCategory ?? 'markdown'}
-            readOnly={Boolean(doc.readOnly)}
+            readOnly={reading || Boolean(doc.readOnly)}
             imageDimensions={doc.fileCategory === 'image' ? imageDimensions : null}
           />
         )}
         </div>
 
-        {doc &&
+        {!reading && doc &&
           (doc.fileCategory ?? 'markdown') === 'markdown' &&
           !doc.readOnly &&
           !doc.tooLargeError &&
@@ -6712,7 +6923,27 @@ export function App() {
       </main>
 
       {createModalElement}
-
+      {templateInsertion && (
+        <InsertTemplateDialog
+          index={templateIndex}
+          desktopApp={IS_DESKTOP_APP}
+          onClose={() => {
+            setTemplateInsertion(null);
+            if (viewport === 'desktop') editorHandleRef.current?.focus();
+          }}
+          onInsert={(source) => {
+            setTemplateInsertion(null);
+            if (!templateInsertion(source)) showToast(() => translate('templates.documentChanged'));
+          }}
+          onReadError={(error) => {
+            if (error instanceof ApiError && error.status === 401) {
+              setTemplateInsertion(null);
+              handleUnauthorized();
+            }
+          }}
+          onRefresh={() => void refreshIndex()}
+        />
+      )}
       {showRenameModal && (renameTargetPath || (doc && !doc.isDraft)) && (
         <RenameModal
           currentName={renameTargetPath ? getBaseName(renameTargetPath) : doc!.name}
@@ -6812,6 +7043,13 @@ export function App() {
             </div>
           </div>
         </div>
+      )}
+
+      {showAbout && (
+        <AboutModal
+          isDesktopApp={IS_DESKTOP_APP}
+          onClose={handleCloseAbout}
+        />
       )}
 
       {IS_DESKTOP_APP && showDesktopSettings && desktopSettings && (

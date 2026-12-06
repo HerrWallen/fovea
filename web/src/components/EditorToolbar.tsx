@@ -1,3 +1,4 @@
+import { ReadingModeButton } from './ReadingModeView';
 import { translate } from '../i18n/translations';
 import { LanguageSelect } from '../i18n/LanguageSelect';
 import {
@@ -51,6 +52,8 @@ interface EditorToolbarProps {
   lineWidth: LineWidthMode;
   typewriterMode: boolean;
   focusMode: boolean;
+  reading: boolean;
+  onToggleReading?: () => void;
   themeMode: ThemeMode;
   menuOpen: boolean;
   menuRef: RefObject<HTMLDivElement | null>;
@@ -65,6 +68,8 @@ interface EditorToolbarProps {
   onToggleTypewriter: () => void;
   onToggleFocus: () => void;
   onSaveClick: () => void;
+  onCaptureTemplatePosition?: () => void;
+  onInsertTemplate?: () => void;
   onToggleMenu: () => void;
   onOpenRename: () => void;
   onOpenMove: () => void;
@@ -74,6 +79,7 @@ interface EditorToolbarProps {
   onOpenTrash?: () => void;
   onPickMainFolder?: () => void;
   onOpenDesktopSettings?: () => void;
+  onOpenAbout?: () => void;
   onChangeTheme: (mode: ThemeMode) => void;
   onLogout: () => void;
 }
@@ -97,6 +103,8 @@ export function EditorToolbar({
   lineWidth,
   typewriterMode,
   focusMode,
+  reading,
+  onToggleReading,
   themeMode,
   menuOpen,
   menuRef,
@@ -111,6 +119,8 @@ export function EditorToolbar({
   onToggleTypewriter,
   onToggleFocus,
   onSaveClick,
+  onCaptureTemplatePosition,
+  onInsertTemplate,
   onToggleMenu,
   onOpenRename,
   onOpenMove,
@@ -120,6 +130,7 @@ export function EditorToolbar({
   onOpenTrash,
   onPickMainFolder,
   onOpenDesktopSettings,
+  onOpenAbout,
   onChangeTheme,
   onLogout,
 }: EditorToolbarProps) {
@@ -193,7 +204,7 @@ export function EditorToolbar({
       </div>
 
       {/* Mitten: Visuella grundformat (dator & liggande surfplatta; enbart för redigerbar Markdown) */}
-      {hasDoc && viewport === 'desktop' && fileCategory === 'markdown' && !isReadOnly && (
+      {hasDoc && viewport === 'desktop' && fileCategory === 'markdown' && !isReadOnly && !reading && (
         <div className="toolbar-center" role="toolbar" aria-label={translate('toolbar.textFormatting')}>
           <button
             type="button"
@@ -387,7 +398,7 @@ export function EditorToolbar({
               ))}
             </div>
 
-            <button
+            {!reading && <button
               type="button"
               className={`sm-icon-btn ${typewriterMode ? 'active' : ''}`}
               title={translate('toolbar.typewriterScrolling')}
@@ -397,7 +408,7 @@ export function EditorToolbar({
               onClick={onToggleTypewriter}
             >
               <AlignCenterVertical size={16} weight={typewriterMode ? 'duotone' : 'regular'} />
-            </button>
+            </button>}
 
             <button
               type="button"
@@ -413,7 +424,10 @@ export function EditorToolbar({
           </>
         )}
 
+        {onToggleReading && <ReadingModeButton active={reading} onToggle={onToggleReading} />}
+
         {hasDoc &&
+          !reading &&
           !isReadOnly &&
           !tooLarge &&
           (fileCategory === 'markdown' || fileCategory === 'text') && (
@@ -446,13 +460,25 @@ export function EditorToolbar({
             }
             aria-label={translate('toolbar.moreOptions')}
             aria-expanded={menuOpen}
-            onClick={onToggleMenu}
+            onPointerDown={(event) => {
+              if (!menuOpen && event.button === 0) onCaptureTemplatePosition?.();
+            }}
+            onClick={(event) => {
+              if (!menuOpen && event.detail === 0) onCaptureTemplatePosition?.();
+              onToggleMenu();
+            }}
           >
             <DotsThree size={18} weight="bold" />
           </button>
 
           {menuOpen && (
             <div className="dropdown-menu" role="menu" aria-describedby={versionId}>
+              {onInsertTemplate && (
+                <button type="button" role="menuitem" className="dropdown-item dropdown-item-row"
+                  onClick={onInsertTemplate}>
+                  {translate('templates.insert')}
+                </button>
+              )}
               {hasDoc && !isDraft && !missingOnDisk && (
                 <>
                   <button
@@ -615,7 +641,15 @@ export function EditorToolbar({
               )}
 
               <div className="dropdown-separator" role="separator" />
-              <div id={versionId} className="dropdown-version">{translate('toolbar.version')} {__APP_VERSION__}</div>
+              <button
+                type="button"
+                id={versionId}
+                role="menuitem"
+                className="dropdown-item dropdown-version"
+                onClick={() => onOpenAbout?.()}
+              >
+                {translate('toolbar.version')} {__APP_VERSION__}
+              </button>
             </div>
           )}
         </div>

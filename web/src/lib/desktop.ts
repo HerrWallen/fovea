@@ -24,6 +24,7 @@ export interface DesktopSettings {
   inboxDir: string;
   inboxDirCustom: boolean;
   assetsDir: string;
+  templatesDir: string;
   focusWithTypewriter: boolean;
   themeMode: 'system' | 'light' | 'dark';
   themeModeConfigured: boolean;
@@ -38,6 +39,7 @@ export interface UpdateDesktopSettingsInput {
   mainFolder?: string;
   inboxDir?: string;
   assetsDir?: string;
+  templatesDir?: string;
   focusWithTypewriter?: boolean;
   themeMode?: 'system' | 'light' | 'dark';
   paletteId?: string;
@@ -181,7 +183,8 @@ export type DesktopMenuAction =
   | 'new-tab'
   | 'close-tab'
   | 'reopen-tab'
-  | 'big-search';
+  | 'big-search'
+  | 'about';
 
 export async function listenDesktopCloseRequested(handler: () => void): Promise<() => void> {
   const listenFn = window.__TAURI__?.event?.listen;
@@ -204,11 +207,24 @@ export async function listenDesktopMenuAction(
       evt.payload === 'new-tab' ||
       evt.payload === 'close-tab' ||
       evt.payload === 'reopen-tab' ||
-      evt.payload === 'big-search'
+      evt.payload === 'big-search' ||
+      evt.payload === 'about'
     ) {
       handler(evt.payload);
     }
   });
+}
+
+export async function openExternalUrl(url: string): Promise<void> {
+  if (!url.startsWith('https://')) {
+    return;
+  }
+  const invoke = window.__TAURI__?.core?.invoke;
+  if (invoke) {
+    await invoke<void>('open_external_url', { url });
+    return;
+  }
+  window.open(url, '_blank', 'noopener,noreferrer');
 }
 
 // --- Desktop AI IPC ---

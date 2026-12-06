@@ -8,6 +8,7 @@ export interface AppConfig {
   dataDir: string;
   inboxDir: string;
   assetsDir: string;
+  templatesDir: string;
   port: number;
   host: string;
   trustProxy: boolean | string;
@@ -62,6 +63,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     dataDir: env.DATA_DIR?.trim() ?? '',
     inboxDir: inboxSegments.join('/'),
     assetsDir: assetsSegments.join('/') || 'attachments',
+    templatesDir: validateRelativeDirPath(env.TEMPLATES_DIR, 'TEMPLATES_DIR').join('/'),
     port,
     host: env.HOST?.trim() || '0.0.0.0',
     trustProxy: parseTrustProxy(env.TRUST_PROXY),

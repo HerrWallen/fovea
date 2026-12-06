@@ -6,6 +6,8 @@ import {
   resolveCreateDefaultDir,
   resolveDirOnModeChange,
 } from '../lib/folder-picker';
+import { templateTitle, type TemplateIndex } from '../lib/templates';
+import { TemplatePicker } from './TemplatePicker';
 import { FolderPicker } from './FolderPicker';
 
 interface CreateItemModalProps {
@@ -20,7 +22,10 @@ interface CreateItemModalProps {
   enableSketch?: boolean;
   busy: boolean;
   error: string | null;
-  onSubmit: (mode: CreateItemMode, targetDir: string, name: string) => void;
+  templateIndex: TemplateIndex;
+  desktopApp: boolean;
+  onOpenTemplates: () => void;
+  onSubmit: (mode: CreateItemMode, targetDir: string, name: string, templatePath: string) => void;
   onCreateSubfolder: (parentDir: string, folderName: string) => Promise<string>;
   onCancel: () => void;
 }
@@ -44,6 +49,9 @@ export function CreateItemModal({
   enableSketch = false,
   busy,
   error,
+  templateIndex,
+  desktopApp,
+  onOpenTemplates,
   onSubmit,
   onCreateSubfolder,
   onCancel,
@@ -51,6 +59,9 @@ export function CreateItemModal({
   const [selectedMode, setMode] = useState<CreateItemMode>(initialMode);
   const mode = selectedMode === 'sketch' && !enableSketch ? 'file' : selectedMode;
   const [name, setName] = useState('');
+  const [templatePath, setTemplatePath] = useState('');
+  const [templatesOpen, setTemplatesOpen] = useState(false);
+  const templateButtonRef = useRef<HTMLButtonElement>(null);
   const [hasManualNav, setHasManualNav] = useState(false);
   const [inlineCreateOpen, setInlineCreateOpen] = useState(false);
   const [targetDir, setTargetDir] = useState<string>(() =>
@@ -76,15 +87,20 @@ export function CreateItemModal({
 
   const triggerSubmit = useCallback(() => {
     if (!canSubmit) return;
-    onSubmit(mode, targetDir, trimmedName);
-  }, [canSubmit, mode, targetDir, trimmedName, onSubmit]);
+    onSubmit(mode, targetDir, trimmedName, mode === 'file' ? templatePath : '');
+  }, [canSubmit, mode, targetDir, trimmedName, templatePath, onSubmit]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (inlineCreateOpen || busy) return;
         e.preventDefault();
-        onCancel();
+        if (mode === 'file' && templatesOpen) {
+          setTemplatesOpen(false);
+          templateButtonRef.current?.focus();
+        } else {
+          onCancel();
+        }
         return;
       }
       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
@@ -95,7 +111,7 @@ export function CreateItemModal({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [busy, inlineCreateOpen, onCancel, triggerSubmit]);
+  }, [busy, inlineCreateOpen, mode, templatesOpen, onCancel, triggerSubmit]);
 
   const handleModeChange = (nextMode: CreateItemMode) => {
     if (busy || nextMode === selectedMode) return;
@@ -227,6 +243,41 @@ export function CreateItemModal({
               onChange={(e) => setName(e.target.value)}
               disabled={busy}
             />
+
+            {mode === 'file' && (
+              <div className="template-field">
+                <label htmlFor="create-template-choice">{translate('templates.field')}</label>
+                <button
+                  id="create-template-choice"
+                  ref={templateButtonRef}
+                  type="button"
+                  className="btn"
+                  aria-expanded={templatesOpen}
+                  disabled={busy}
+                  onClick={() => {
+                    if (!templatesOpen) onOpenTemplates();
+                    setTemplatesOpen(!templatesOpen);
+                  }}
+                >
+                  {templatePath ? templateTitle(templatePath) : translate('templates.none')}
+                </button>
+                {templatesOpen && (
+                  <TemplatePicker
+                    index={templateIndex}
+                    desktopApp={desktopApp}
+                    selectedPath={templatePath}
+                    allowNone
+                    disabled={busy}
+                    autoFocus={autoFocusName}
+                    onSelect={(path) => {
+                      setTemplatePath(path);
+                      setTemplatesOpen(false);
+                      templateButtonRef.current?.focus();
+                    }}
+                  />
+                )}
+              </div>
+            )}
 
             <FolderPicker
               dirs={dirs}

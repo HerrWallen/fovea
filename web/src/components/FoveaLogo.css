@@ -64,3 +64,21 @@
   width: 22px;
   height: 22px;
 }
+
+.fovea-logo__icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  border-radius: 50%;
+}
+
+.fovea-logo__icon-btn:focus-visible {
+  outline: 2px solid var(--sm-accent, currentColor);
+  outline-offset: 4px;
+}

@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import viteConfig from '../../web/vite.config.js';
+import { parseChangelogForVersion } from '../../web/src/lib/about.ts';
 
 const root = new URL('../../', import.meta.url);
 
@@ -25,4 +26,11 @@ it('keeps the web, server and Tauri versions in sync with the root package', () 
 
 it('injects the root package version into the Vite build', () => {
   expect(viteConfig.define?.__APP_VERSION__).toBe(JSON.stringify(readVersion('package.json')));
+  expect(typeof viteConfig.define?.__APP_CHANGELOG__).toBe('string');
+});
+
+it('includes a non-empty CHANGELOG.md entry for the current version', () => {
+  const version = readVersion('package.json');
+  const changelog = readFileSync(new URL('CHANGELOG.md', root), 'utf8');
+  expect(parseChangelogForVersion(changelog, version).length).toBeGreaterThan(0);
 });

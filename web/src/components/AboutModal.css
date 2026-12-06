@@ -1,0 +1,339 @@
+.about-modal-backdrop {
+  z-index: 80;
+}
+
+.modal-card.about-modal {
+  position: relative;
+  width: min(500px, calc(100vw - 24px));
+  max-width: min(500px, calc(100vw - 24px));
+  max-height: min(640px, calc(100vh - 32px));
+  display: flex;
+  flex-direction: column;
+  padding: 20px 24px 24px;
+  gap: 16px;
+  overflow: hidden;
+}
+
+.about-modal__sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.about-modal__top {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: -12px;
+}
+
+.about-modal__close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--sm-muted);
+  cursor: pointer;
+}
+
+.about-modal__close:hover {
+  background: var(--sm-hover);
+  color: var(--sm-text);
+}
+
+.about-modal__hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 0 6px;
+}
+
+.about-modal__hero .fovea-logo--large {
+  gap: 16px;
+}
+
+.about-modal__hero .fovea-logo--large .fovea-logo__icon {
+  width: 64px;
+  height: 64px;
+}
+
+.about-modal__hero .fovea-logo--large .fovea-logo__name {
+  font-size: 46px;
+}
+
+.about-modal__hero .fovea-logo--large .fovea-logo__tagline {
+  margin-top: 8px;
+  font-size: 10px;
+}
+
+.about-modal__version {
+  margin: 0;
+  font-size: 13px;
+  color: var(--sm-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.about-modal__tabs {
+  display: flex;
+  gap: 4px;
+  border-bottom: 1px solid var(--sm-border);
+  padding-bottom: 0;
+}
+
+.about-modal__tab {
+  flex: 1;
+  padding: 8px 10px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--sm-muted);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 120ms ease, border-color 120ms ease;
+}
+
+.about-modal__tab:hover {
+  color: var(--sm-text);
+}
+
+.about-modal__tab.is-active {
+  color: var(--sm-text);
+  border-bottom-color: var(--sm-accent);
+}
+
+.about-modal__body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.about-modal__panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.about-modal__description {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--sm-text);
+}
+
+.about-modal__meta {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--sm-subtle);
+}
+
+.about-modal__meta-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  font-size: 13px;
+}
+
+.about-modal__meta-row dt {
+  color: var(--sm-muted);
+}
+
+.about-modal__meta-row dd {
+  margin: 0;
+  font-weight: 500;
+  color: var(--sm-text);
+}
+
+.about-modal__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.about-modal__copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.about-modal__copy-error {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--sm-red);
+}
+
+.about-modal__links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  padding-top: 4px;
+}
+
+.about-modal__link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+  color: var(--sm-accent);
+  text-decoration: none;
+}
+
+.about-modal__link:hover {
+  text-decoration: underline;
+}
+
+.about-modal__subheading {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--sm-muted);
+}
+
+.about-modal__changelog-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--sm-text);
+}
+
+.about-modal__empty {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--sm-muted);
+}
+
+.about-modal__foss-intro {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--sm-muted);
+}
+
+.about-modal__foss-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.about-modal__foss-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--sm-subtle);
+}
+
+.about-modal__foss-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.about-modal__foss-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--sm-text);
+  text-decoration: none;
+}
+
+.about-modal__foss-link:hover {
+  color: var(--sm-accent);
+  text-decoration: underline;
+}
+
+.about-modal__foss-role {
+  font-size: 12px;
+  color: var(--sm-muted);
+}
+
+.about-modal__foss-license {
+  flex: none;
+  font-size: 11.5px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--sm-border);
+  color: var(--sm-muted);
+  white-space: nowrap;
+}
+
+.about-modal__easter-egg {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(0, 0, 0, 0.62);
+  backdrop-filter: blur(4px);
+  cursor: pointer;
+  z-index: 2;
+}
+
+.about-modal__easter-egg-card {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 100%;
+  max-height: 100%;
+  padding: 8px;
+  border-radius: 12px;
+  background: var(--sm-paper);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.35);
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.about-modal__easter-egg-img {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  border-radius: 8px;
+}
+
+@media (max-width: 520px) {
+  .modal-card.about-modal {
+    padding: 16px 16px 20px;
+  }
+
+  .about-modal__hero .fovea-logo--large {
+    gap: 12px;
+  }
+
+  .about-modal__hero .fovea-logo--large .fovea-logo__icon {
+    width: 48px;
+    height: 48px;
+  }
+
+  .about-modal__hero .fovea-logo--large .fovea-logo__name {
+    font-size: 36px;
+  }
+}
