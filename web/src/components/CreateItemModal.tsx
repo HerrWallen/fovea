@@ -13,6 +13,7 @@ import { FolderPicker } from './FolderPicker';
 interface CreateItemModalProps {
   initialMode: CreateItemMode;
   contextDir: string | null;
+  lockFolder?: boolean;
   zoomedDir: string | null;
   inboxDir: string;
   dirs: string[];
@@ -40,6 +41,7 @@ const modeLabelKeys = {
 export function CreateItemModal({
   initialMode,
   contextDir,
+  lockFolder = false,
   zoomedDir,
   inboxDir,
   dirs,
@@ -57,14 +59,14 @@ export function CreateItemModal({
   onCancel,
 }: CreateItemModalProps) {
   const [selectedMode, setMode] = useState<CreateItemMode>(initialMode);
-  const mode = selectedMode === 'sketch' && !enableSketch ? 'file' : selectedMode;
+  const mode = lockFolder || (selectedMode === 'sketch' && !enableSketch) ? 'file' : selectedMode;
   const [name, setName] = useState('');
   const [templatePath, setTemplatePath] = useState('');
   const [templatesOpen, setTemplatesOpen] = useState(false);
   const templateButtonRef = useRef<HTMLButtonElement>(null);
   const [hasManualNav, setHasManualNav] = useState(false);
   const [inlineCreateOpen, setInlineCreateOpen] = useState(false);
-  const [targetDir, setTargetDir] = useState<string>(() =>
+  const [selectedDir, setTargetDir] = useState<string>(() =>
     resolveCreateDefaultDir({
       mode: initialMode,
       contextDir,
@@ -73,6 +75,8 @@ export function CreateItemModal({
       dirs,
     }),
   );
+
+  const targetDir = lockFolder ? contextDir ?? '' : selectedDir;
 
   const nameInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -87,8 +91,8 @@ export function CreateItemModal({
 
   const triggerSubmit = useCallback(() => {
     if (!canSubmit) return;
-    onSubmit(mode, targetDir, trimmedName, mode === 'file' ? templatePath : '');
-  }, [canSubmit, mode, targetDir, trimmedName, templatePath, onSubmit]);
+    onSubmit(mode, targetDir, trimmedName, mode === 'file' && !lockFolder ? templatePath : '');
+  }, [canSubmit, mode, targetDir, trimmedName, templatePath, lockFolder, onSubmit]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -114,7 +118,7 @@ export function CreateItemModal({
   }, [busy, inlineCreateOpen, mode, templatesOpen, onCancel, triggerSubmit]);
 
   const handleModeChange = (nextMode: CreateItemMode) => {
-    if (busy || nextMode === selectedMode) return;
+    if (lockFolder || busy || nextMode === selectedMode) return;
     setMode(nextMode);
     setTargetDir((prevDir) =>
       resolveDirOnModeChange({
@@ -182,56 +186,58 @@ export function CreateItemModal({
 
         <form className="modal-form-shell" onSubmit={handleFormSubmit}>
           <div className="modal-body create-modal-body">
-            <div className="create-mode-segmented" role="tablist" aria-label={translate('createItemModal.itemType')}>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={mode === 'file'}
-                className={`create-mode-btn ${mode === 'file' ? 'is-active' : ''}`}
-                disabled={busy}
-                onClick={() => handleModeChange('file')}
-              >
-                <FileText size={14} weight={mode === 'file' ? 'duotone' : 'regular'} />
-                <span>{translate('createItemModal.newFile')}</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={mode === 'folder'}
-                className={`create-mode-btn ${mode === 'folder' ? 'is-active' : ''}`}
-                disabled={busy}
-                onClick={() => handleModeChange('folder')}
-              >
-                <Folder size={14} weight={mode === 'folder' ? 'duotone' : 'regular'} />
-                <span>{translate('createItemModal.newFolder')}</span>
-              </button>
-              {enableKanban && (
+            {!lockFolder && (
+              <div className="create-mode-segmented" role="tablist" aria-label={translate('createItemModal.itemType')}>
                 <button
                   type="button"
                   role="tab"
-                  aria-selected={mode === 'kanban'}
-                  className={`create-mode-btn ${mode === 'kanban' ? 'is-active' : ''}`}
+                  aria-selected={mode === 'file'}
+                  className={`create-mode-btn ${mode === 'file' ? 'is-active' : ''}`}
                   disabled={busy}
-                  onClick={() => handleModeChange('kanban')}
+                  onClick={() => handleModeChange('file')}
                 >
-                  <Kanban size={14} weight={mode === 'kanban' ? 'duotone' : 'regular'} />
-                  <span>{translate('createItemModal.newKanbanBoard')}</span>
+                  <FileText size={14} weight={mode === 'file' ? 'duotone' : 'regular'} />
+                  <span>{translate('createItemModal.newFile')}</span>
                 </button>
-              )}
-              {enableSketch && (
                 <button
                   type="button"
                   role="tab"
-                  aria-selected={mode === 'sketch'}
-                  className={`create-mode-btn ${mode === 'sketch' ? 'is-active' : ''}`}
+                  aria-selected={mode === 'folder'}
+                  className={`create-mode-btn ${mode === 'folder' ? 'is-active' : ''}`}
                   disabled={busy}
-                  onClick={() => handleModeChange('sketch')}
+                  onClick={() => handleModeChange('folder')}
                 >
-                  <ScribbleLoop size={14} weight={mode === 'sketch' ? 'duotone' : 'regular'} />
-                  <span>{translate('createItemModal.newSketch')}</span>
+                  <Folder size={14} weight={mode === 'folder' ? 'duotone' : 'regular'} />
+                  <span>{translate('createItemModal.newFolder')}</span>
                 </button>
-              )}
-            </div>
+                {enableKanban && (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={mode === 'kanban'}
+                    className={`create-mode-btn ${mode === 'kanban' ? 'is-active' : ''}`}
+                    disabled={busy}
+                    onClick={() => handleModeChange('kanban')}
+                  >
+                    <Kanban size={14} weight={mode === 'kanban' ? 'duotone' : 'regular'} />
+                    <span>{translate('createItemModal.newKanbanBoard')}</span>
+                  </button>
+                )}
+                {enableSketch && (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={mode === 'sketch'}
+                    className={`create-mode-btn ${mode === 'sketch' ? 'is-active' : ''}`}
+                    disabled={busy}
+                    onClick={() => handleModeChange('sketch')}
+                  >
+                    <ScribbleLoop size={14} weight={mode === 'sketch' ? 'duotone' : 'regular'} />
+                    <span>{translate('createItemModal.newSketch')}</span>
+                  </button>
+                )}
+              </div>
+            )}
 
             <input
               ref={nameInputRef}
@@ -244,7 +250,7 @@ export function CreateItemModal({
               disabled={busy}
             />
 
-            {mode === 'file' && (
+            {mode === 'file' && !lockFolder && (
               <div className="template-field">
                 <label htmlFor="create-template-choice">{translate('templates.field')}</label>
                 <button
@@ -279,22 +285,29 @@ export function CreateItemModal({
               </div>
             )}
 
-            <FolderPicker
-              dirs={dirs}
-              currentDir={targetDir}
-              rootLabel={rootLabel}
-              inboxDir={inboxDir}
-              allowCreateSubfolder={mode === 'file' || mode === 'sketch'}
-              autoFocusFilter={false}
-              busy={busy}
-              onChangeDir={handleChangeDir}
-              onCreateSubfolder={handleCreateSubfolder}
-              onInlineCreateOpenChange={setInlineCreateOpen}
-              onConfirmShortcut={triggerSubmit}
-              onEscape={() => {
-                if (!busy && !inlineCreateOpen) onCancel();
-              }}
-            />
+            {lockFolder ? (
+              <div className="template-field">
+                <span>{translate('folderPicker.currentFolder')}</span>
+                <strong>{targetDir || rootLabel}</strong>
+              </div>
+            ) : (
+              <FolderPicker
+                dirs={dirs}
+                currentDir={targetDir}
+                rootLabel={rootLabel}
+                inboxDir={inboxDir}
+                allowCreateSubfolder={mode === 'file' || mode === 'sketch'}
+                autoFocusFilter={false}
+                busy={busy}
+                onChangeDir={handleChangeDir}
+                onCreateSubfolder={handleCreateSubfolder}
+                onInlineCreateOpenChange={setInlineCreateOpen}
+                onConfirmShortcut={triggerSubmit}
+                onEscape={() => {
+                  if (!busy && !inlineCreateOpen) onCancel();
+                }}
+              />
+            )}
 
             {error && (
               <div className="login-error" role="alert">

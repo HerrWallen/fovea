@@ -1614,6 +1614,16 @@ impl FsService {
         })
     }
 
+    pub(crate) fn get_cards(
+        &self,
+        raw_path: &str,
+        assets_dir: &str,
+    ) -> Result<crate::cards::CardsResponse, ApiError> {
+        crate::cards::get_cards(&self.root_real_path, raw_path, assets_dir, || {
+            self.resolve_templates_dir()
+        })
+    }
+
     pub fn list_index(&self, inbox_dir: &str, assets_dir: &str) -> Result<IndexResponse, ApiError> {
         let (templates_dir, templates_dir_status) = self.resolve_templates_dir()?;
         let normalized_assets_dir = validate_relative_dir_path(
@@ -2082,6 +2092,45 @@ impl FsService {
     }
 
     pub fn create_inbox_file(&self, inbox_dir: &str, content: &str) -> Result<FileResponse, ApiError> {
+        let dir_segments = validate_relative_dir_path(inbox_dir, "INBOX_DIR")?;
+        self.write_inbox_file(&dir_segments.join("/"), content, || {
+            let target_dir_abs = join_segments(&self.root_real_path, &dir_segments);
+
+            if !dir_segments.is_empty() {
+                fs::create_dir_all(&target_dir_abs)
+                    .map_err(|e| ApiError::internal(format!("Kunde inte skapa inkorgsmappen: {e}")))?;
+            }
+            let target_dir_real = fs::canonicalize(&target_dir_abs)
+                .map_err(|e| ApiError::internal(format!("Kunde inte hitta inkorgsmappen: {e}")))?;
+            if !is_within_root(&self.root_real_path, &target_dir_real) {
+                return Err(ApiError::new(
+                    403,
+                    "forbidden_path",
+                    "INBOX_DIR pekar utanför rotmappen.",
+                ));
+            }
+            Ok(target_dir_real)
+        })
+    }
+
+    pub(crate) fn create_targeted_inbox_file(
+        &self, dir: &str, content: &str, assets_dir: &str,
+    ) -> Result<FileResponse, ApiError> {
+        self.write_inbox_file(dir, content, || {
+            let (real_folder, _) = crate::timeline::resolve_overview_folder(
+                &self.root_real_path, dir, assets_dir, || self.resolve_templates_dir(), true,
+                || ApiError::new(403, "forbidden_inbox_folder", "Ett utkast kan inte sparas i mappen."),
+            )?;
+            Ok(real_folder)
+        })
+    }
+
+    fn write_inbox_file(
+        &self,
+        dir: &str,
+        content: &str,
+        resolve_target: impl FnOnce() -> Result<PathBuf, ApiError>,
+    ) -> Result<FileResponse, ApiError> {
         if content.is_empty() {
             return Err(ApiError::new(
                 400,
@@ -2090,23 +2139,7 @@ impl FsService {
             ));
         }
 
-        let dir_segments = validate_relative_dir_path(inbox_dir, "INBOX_DIR")?;
-        let target_dir_abs = join_segments(&self.root_real_path, &dir_segments);
-
-        if !dir_segments.is_empty() {
-            fs::create_dir_all(&target_dir_abs)
-                .map_err(|e| ApiError::internal(format!("Kunde inte skapa inkorgsmappen: {e}")))?;
-        }
-        let target_dir_real = fs::canonicalize(&target_dir_abs)
-            .map_err(|e| ApiError::internal(format!("Kunde inte hitta inkorgsmappen: {e}")))?;
-        if !is_within_root(&self.root_real_path, &target_dir_real) {
-            return Err(ApiError::new(
-                403,
-                "forbidden_path",
-                "INBOX_DIR pekar utanför rotmappen.",
-            ));
-        }
-
+        let target_dir_real = resolve_target()?;
         let now = Local::now();
         let base_name = now.format("%Y-%m-%d-%H%M").to_string();
         let mut suffix: u32 = 1;
@@ -2150,11 +2183,10 @@ impl FsService {
 
         let meta = fs::metadata(&target_path)
             .map_err(|e| ApiError::internal(format!("Kunde inte läsa filmetadata: {e}")))?;
-        let mut rel_segs = dir_segments;
-        rel_segs.push(file_name.clone());
+        let path = if dir.is_empty() { file_name.clone() } else { format!("{dir}/{file_name}") };
 
         Ok(FileResponse {
-            path: rel_segs.join("/"),
+            path,
             name: file_name,
             content: content.to_string(),
             etag: format_etag(&meta),

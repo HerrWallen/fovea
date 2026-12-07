@@ -7,6 +7,7 @@ import {
   createEmptyTabsState,
   filterPersistedSnapshot,
   findTabByTimelinePath,
+  findTabByCardsPath,
   getActiveTab,
   getAdjacentTabId,
   getTabIdForShortcut,
@@ -17,12 +18,14 @@ import {
   MAX_RECENTLY_CLOSED_TABS,
   NewTabDocInput,
   openBoardInTab,
+  openCardsInTab,
   openDraftTab,
   openFileInActiveTab,
   openFileInNewTab,
   openTimelineInTab,
   promoteDraftTab,
   pruneMissingTimelineTabs,
+  pruneMissingCardsTabs,
   savePersistedTabs,
   serializeTabsState,
   switchTab,
@@ -328,5 +331,84 @@ describe('desktop tab engine (web/src/lib/tabs.ts)', () => {
     expect(pruned.activeTabId).toBe('doc');
     expect(pruned.recentlyClosed.map(({ path }) => path)).toEqual(['closed-keep']);
     expect(pruneMissingTimelineTabs(pruned, dirs)).toBe(pruned);
+  });
+});
+
+describe('Cards tabs', () => {
+  it('keeps one tab per folder and opens documents alongside it', () => {
+    let state = openTimelineInTab(createEmptyTabsState(), 'Ideas', 'Ideas', 'timeline').state;
+    state = openCardsInTab(state, 'Ideas', 'Ideas', 'cards').state;
+    expect(findTabByCardsPath(state, 'Ideas')?.id).toBe('cards');
+    expect(getTabTitle(getActiveTab(state)!)).toBe('Ideas');
+    expect(getTabTitle({ kind: 'cards', name: '', isDraft: false })).toBeTruthy();
+
+    state = openFileInActiveTab(state, makeDoc('Ideas/First.md'), 'first').state;
+    state = updateTab(state, 'first', (tab) => ({ ...tab, content: 'unsaved' }));
+    expect(state.tabs.map(({ id }) => id)).toEqual(['timeline', 'cards', 'first']);
+    const reopened = openCardsInTab(state, 'Ideas', 'Ideas', 'duplicate');
+    expect(reopened).toMatchObject({ tabId: 'cards', reusedExisting: true });
+    expect(reopened.state.tabs).toBe(state.tabs);
+    state = openFileInNewTab(reopened.state, makeDoc('Ideas/First.md'), 'duplicate-doc').state;
+    expect(getActiveTab(state)?.content).toBe('unsaved');
+  });
+
+  it('round-trips open, active and recently closed Cards tabs in storage', () => {
+    const storage = makeMemoryStorage();
+    let state = openCardsInTab(createEmptyTabsState(), 'First', 'First', 'a').state;
+    state = closeTab(state, 'a', 123);
+    state = openBoardInTab(state, 'First', 'First', 'board').state;
+    state = openCardsInTab(state, 'Second', 'Second', 'b').state;
+    savePersistedTabs('Notes', state, storage);
+    const snapshot = loadPersistedTabs('Notes', storage)!;
+    expect(snapshot).toEqual(serializeTabsState(state));
+    expect(snapshot).toMatchObject({
+      openPaths: [],
+      openEntries: [{ kind: 'board', path: 'First' }, { kind: 'cards', path: 'Second' }],
+      activeEntry: { kind: 'cards', path: 'Second' },
+      recentlyClosed: [{ kind: 'cards', path: 'First', name: 'First', closedAt: 123 }],
+    });
+    const filtered = filterPersistedSnapshot(snapshot, new Set(), new Set(['First']), new Set(['First']));
+    expect(filtered.openEntries).toEqual([{ kind: 'board', path: 'First' }]);
+    expect(filtered.activeEntry).toEqual({ kind: 'board', path: 'First' });
+    expect(filtered.recentlyClosed).toEqual(snapshot.recentlyClosed);
+    expect(openCardsInTab(state, 'First', 'First', 'reopened').state.recentlyClosed).toEqual([]);
+  });
+
+  it('silently prunes missing Cards tabs and their history', () => {
+    let state = openCardsInTab(createEmptyTabsState(), 'Gone earlier', 'Gone earlier', 'a').state;
+    state = closeTab(state, 'a');
+    state = openTimelineInTab(state, 'Gone', 'Gone', 'timeline').state;
+    state = openCardsInTab(state, 'Gone', 'Gone', 'b').state;
+    expect(pruneMissingCardsTabs(state, new Set(['Gone earlier', 'Gone']))).toBe(state);
+    state = pruneMissingCardsTabs(state, new Set());
+    expect(state.tabs.map(({ id }) => id)).toEqual(['timeline']);
+    expect(state.activeTabId).toBe('timeline');
+    expect(state.recentlyClosed).toEqual([]);
+  });
+
+  it('returns to Cards view and leaves no history after closing an empty targeted draft', () => {
+    const cards = openCardsInTab(createEmptyTabsState(), 'Ideas', 'Ideas', 'cards').state;
+    const draft = openDraftTab(cards, 'draft', { targetDir: 'Ideas' }).state;
+    expect(serializeTabsState(draft).openEntries).toEqual([{ kind: 'cards', path: 'Ideas' }]);
+    const closed = closeTab(draft, 'draft');
+    expect(getActiveTab(closed)?.kind).toBe('cards');
+    expect(closed.recentlyClosed).toEqual([]);
+  });
+
+  it('keeps empty drafts in memory and only reuses the active draft for the same target', () => {
+    const inbox = openDraftTab(createEmptyTabsState(), 'inbox');
+    const targeted = openDraftTab(inbox.state, 'targeted', { targetDir: 'Ideas' });
+    expect(targeted.reusedExisting).toBe(false);
+    expect(getActiveTab(targeted.state)).toMatchObject({ isDraft: true, path: '', content: '', targetDir: 'Ideas' });
+    expect(serializeTabsState(targeted.state).openEntries).toEqual([]);
+    expect(openDraftTab(targeted.state, 'same', { targetDir: 'Ideas' }))
+      .toMatchObject({ reusedExisting: true, tabId: 'targeted' });
+    expect(openDraftTab(targeted.state, 'different', { targetDir: 'Project' }).reusedExisting).toBe(false);
+    expect(openDraftTab(targeted.state, 'another-inbox').reusedExisting).toBe(false);
+    const typed = updateTab(targeted.state, 'targeted', (draft) => ({ ...draft, content: 'a' }));
+    expect(openDraftTab(typed, 'new', { targetDir: 'Ideas' }).reusedExisting).toBe(false);
+    const created = promoteDraftTab(typed, 'targeted', makeDoc('Ideas/New.md', 'a'));
+    expect(getActiveTab(created)?.targetDir).toBeUndefined();
+    expect(serializeTabsState(created).openEntries).toEqual([{ kind: 'doc', path: 'Ideas/New.md' }]);
   });
 });

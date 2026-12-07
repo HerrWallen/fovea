@@ -25,6 +25,7 @@ import {
   PencilSimple,
   Plus,
   ScribbleLoop,
+  SquaresFour,
   Trash,
 } from '@phosphor-icons/react';
 import { ApiError, ContentSearchFileHit, searchContent } from '../api';
@@ -40,6 +41,7 @@ import {
   isPathInsideDir,
   matchesSearch,
 } from '../lib/storage';
+import { canOpenCardsFolder } from '../lib/cards';
 import { canOpenTimelineFolder } from '../lib/timeline';
 import { FileTypeIcon } from './FileTypeIcon';
 import { FoveaLogo } from './FoveaLogo';
@@ -80,6 +82,7 @@ interface DesktopSidebarProps {
   onDeleteEmptyFolder?: (dirPath: string) => void;
   onOpenKanbanBoard?: (dirPath: string) => void;
   onOpenTimelineView?: (dirPath: string) => void;
+  onOpenCardsView?: (dirPath: string) => void;
   onConvertToKanban?: (dirPath: string) => void;
   onDeactivateKanban?: (dirPath: string) => void;
 }
@@ -130,6 +133,7 @@ export function DesktopSidebar({
   onDeleteEmptyFolder,
   onOpenKanbanBoard,
   onOpenTimelineView,
+  onOpenCardsView,
   onConvertToKanban,
   onDeactivateKanban,
 }: DesktopSidebarProps) {
@@ -991,6 +995,22 @@ export function DesktopSidebar({
                   <span className="dropdown-item-left">
                     <ClockCounterClockwise size={15} aria-hidden="true" />
                     <span>{translate('desktopSidebar.showTimelineView')}</span>
+                  </span>
+                </button>
+              )}
+              {onOpenCardsView && canOpenCardsFolder(contextMenu.path, assetsDir, activeTemplatesDir) && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="dropdown-item dropdown-item-row"
+                  onClick={() => {
+                    setContextMenu(null);
+                    onOpenCardsView(contextMenu.path);
+                  }}
+                >
+                  <span className="dropdown-item-left">
+                    <SquaresFour size={15} aria-hidden="true" />
+                    <span>{translate('desktopSidebar.showCardsView')}</span>
                   </span>
                 </button>
               )}

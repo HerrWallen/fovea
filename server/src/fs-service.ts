@@ -17,7 +17,8 @@ import {
   serializeNewKanbanBoardFile,
   updateKanbanBoardFile,
 } from './kanban.js';
-import { getTimeline, type TimelineResponse } from './timeline.js';
+import { getTimeline, resolveOverviewFolder, type TimelineResponse } from './timeline.js';
+import { getCards, type CardsResponse } from './cards.js';
 
 export class HttpError extends Error {
   readonly statusCode: number;
@@ -1220,6 +1221,10 @@ export class FsService {
     return getTimeline(this.rootRealPath, rawPath, assetsDir, () => this.resolveTemplatesDir(templatesDir));
   }
 
+  async getCards(rawPath: string, assetsDir = 'attachments', templatesDir = ''): Promise<CardsResponse> {
+    return getCards(this.rootRealPath, rawPath, assetsDir, () => this.resolveTemplatesDir(templatesDir));
+  }
+
   async createFolder(
     rawParentDir = '',
     rawName = '',
@@ -1479,25 +1484,48 @@ export class FsService {
     content: string,
     now = new Date(),
   ): Promise<FileResponse> {
+    const dirSegments = validateRelativeDirPath(inboxDir, 'INBOX_DIR');
+    return this.writeInboxFile(dirSegments.join('/'), content, async () => {
+      const targetDirAbs =
+        dirSegments.length === 0
+          ? this.rootRealPath
+          : path.join(this.rootRealPath, ...dirSegments);
+
+      // Ensure INBOX_DIR exists (create recursively if missing) and verify realpath stays inside root
+      if (dirSegments.length > 0) {
+        await fs.mkdir(targetDirAbs, { recursive: true });
+      }
+      const targetDirReal = await fs.realpath(targetDirAbs);
+      if (!isWithinRoot(this.rootRealPath, targetDirReal)) {
+        throw new HttpError(403, 'forbidden_path', 'INBOX_DIR pekar utanför rotmappen.');
+      }
+      return targetDirReal;
+    }, now);
+  }
+
+  async createTargetedInboxFile(
+    dir: string, content: string, assetsDir: string, templatesDir: string,
+  ): Promise<FileResponse> {
+    return this.writeInboxFile(dir, content, async () => {
+      const { realFolder } = await resolveOverviewFolder(
+        this.rootRealPath, dir, assetsDir, () => this.resolveTemplatesDir(templatesDir), true,
+        () => new HttpError(403, 'forbidden_inbox_folder', 'Ett utkast kan inte sparas i mappen.'),
+      );
+      return realFolder;
+    });
+  }
+
+  private async writeInboxFile(
+    dir: string,
+    content: string,
+    resolveTarget: () => Promise<string>,
+    now = new Date(),
+  ): Promise<FileResponse> {
     if (!content || content.length === 0) {
       throw new HttpError(400, 'empty_content', 'Skriv minst ett tecken innan snabb-inboxfilen skapas.');
     }
 
-    const dirSegments = validateRelativeDirPath(inboxDir, 'INBOX_DIR');
-    const targetDirAbs =
-      dirSegments.length === 0
-        ? this.rootRealPath
-        : path.join(this.rootRealPath, ...dirSegments);
-
-    // Ensure INBOX_DIR exists (create recursively if missing) and verify realpath stays inside root
-    if (dirSegments.length > 0) {
-      await fs.mkdir(targetDirAbs, { recursive: true });
-    }
-    const targetDirReal = await fs.realpath(targetDirAbs);
-    if (!isWithinRoot(this.rootRealPath, targetDirReal)) {
-      throw new HttpError(403, 'forbidden_path', 'INBOX_DIR pekar utanför rotmappen.');
-    }
-
+    const targetDirReal = await resolveTarget();
     const baseName = formatInboxTimestamp(now);
     let fileName = `${baseName}.md`;
     let targetPath = path.join(targetDirReal, fileName);
@@ -1527,7 +1555,7 @@ export class FsService {
     }
 
     const stat = await fs.stat(targetPath, { bigint: true });
-    const relPath = [...dirSegments, fileName].join('/');
+    const relPath = dir ? `${dir}/${fileName}` : fileName;
     return {
       path: relPath,
       name: fileName,

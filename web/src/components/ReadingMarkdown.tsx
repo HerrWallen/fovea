@@ -1,4 +1,4 @@
-import { Fragment, type ReactNode } from 'react';
+import { Fragment, useState, type ReactNode } from 'react';
 import type { Links, Token, Tokens } from 'marked';
 import { translate } from '../i18n/translations';
 import { parseCalloutHeader } from '../lib/callout';
@@ -8,8 +8,9 @@ import { lexReadingMarkdown, readingHeadingId } from '../lib/reading-mode';
 export interface ReadingMarkdownOptions {
   filePath: string;
   disableImages?: boolean;
+  blockExternalImages?: boolean;
   excalidrawVersions: Record<string, string>;
-  onOpenImage: (src: string, alt: string) => void;
+  onOpenImage?: (src: string, alt: string) => void;
   onOpenLink: (href: string) => void;
   onOpenWikiLink: (target: string) => void;
   onOpenAnchor: (hash: string) => void;
@@ -26,6 +27,25 @@ function hasScheme(href: string) {
 function decodeEntities(value: string) {
   return value.replace(/&(?:#[0-9]+|#x[0-9a-f]+|[a-z][a-z0-9]*);/gi, (entity) =>
     new DOMParser().parseFromString(`<body>${entity}</body>`, 'text/html').body.textContent ?? entity,
+  );
+}
+
+function ReadingImage({ src, alt, title, onOpenImage }: {
+  src: string;
+  alt: string;
+  title?: string;
+  onOpenImage?: ReadingMarkdownOptions['onOpenImage'];
+}) {
+  const [failed, setFailed] = useState(false);
+  if (failed) return alt || null;
+  const image = <img src={src} alt={alt} loading="lazy" decoding="async" onError={() => setFailed(true)} />;
+  if (!onOpenImage) return image;
+  return (
+    <button type="button" className="reading-image" title={title}
+      aria-label={alt || translate('imageLightbox.imageViewer')}
+      onClick={() => onOpenImage(src, alt)}>
+      {image}
+    </button>
   );
 }
 
@@ -127,15 +147,16 @@ export function readingMarkdown(tokens: Token[], options: ReadingMarkdownOptions
         if (options.disableImages) return alt || null;
         if (inHeading) return alt;
         const href = decodeEntities(String(token.href)).trim();
-        if (hasScheme(href) && !/^https?:\/\/|^data:image\//i.test(href)) return alt;
+        const classifiedHref = href.replace(/^<|>$/g, '').trim();
+        if (hasScheme(classifiedHref) &&
+            (options.blockExternalImages || !/^(?:https?:\/\/|data:image\/)/i.test(classifiedHref))) {
+          return alt || null;
+        }
         const image = resolveImageSrc(href, options.filePath, options.excalidrawVersions);
         if (!image) return alt;
         return (
-          <button type="button" className="reading-image" title={token.title ?? undefined}
-            aria-label={alt || translate('imageLightbox.imageViewer')}
-            onClick={() => options.onOpenImage(image.src, alt)}>
-            <img src={image.src} alt={alt} loading="lazy" />
-          </button>
+          <ReadingImage key={image.src} src={image.src} alt={alt}
+            title={token.title ?? undefined} onOpenImage={options.onOpenImage} />
         );
       }
       default:

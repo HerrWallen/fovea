@@ -1,7 +1,10 @@
 use std::collections::HashSet;
-use std::fs::{self, File, Metadata};
+use std::fs::{self, Metadata, OpenOptions};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
 use serde::Serialize;
 use unicode_normalization::UnicodeNormalization;
@@ -19,15 +22,7 @@ const MAX_EXCERPT_CHARS: usize = 1200;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct TimelineResponse {
-    folder_path: String,
-    files: Vec<TimelineFile>,
-    truncated: bool,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct TimelineFile {
+pub(crate) struct TimelineFile {
     path: String,
     name: String,
     relative_dir: String,
@@ -40,21 +35,37 @@ struct TimelineFile {
     excerpt: String,
 }
 
-struct Candidate {
-    rel_path: String,
-    name: String,
-    relative_dir: String,
-    real_path: PathBuf,
-    stat: Metadata,
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct FolderOverview<T> {
+    folder_path: String,
+    files: Vec<T>,
+    truncated: bool,
 }
 
-fn check_path(rel_path: &str, excluded_dirs: &HashSet<String>) -> Result<(), ApiError> {
+pub(crate) type TimelineResponse = FolderOverview<TimelineFile>;
+
+pub(crate) struct OverviewCandidate {
+    pub(crate) rel_path: String,
+    pub(crate) name: String,
+    relative_dir: String,
+    real_path: PathBuf,
+    pub(crate) stat: Metadata,
+}
+
+pub(crate) struct OverviewOptions {
+    pub(crate) direct_only: bool,
+    pub(crate) limit: usize,
+    pub(crate) forbidden_folder: fn() -> ApiError,
+}
+
+fn check_path(
+    rel_path: &str,
+    excluded_dirs: &HashSet<String>,
+    forbidden_folder: fn() -> ApiError,
+) -> Result<(), ApiError> {
     if rel_path.is_empty() || rel_path == "/" {
-        return Err(ApiError::new(
-            403,
-            "forbidden_timeline_folder",
-            "Huvudmappen kan inte öppnas i Tidslinjevy.",
-        ));
+        return Err(forbidden_folder());
     }
     if rel_path.contains(['\0', '\\'])
         || rel_path.split('/').any(|segment| {
@@ -64,11 +75,7 @@ fn check_path(rel_path: &str, excluded_dirs: &HashSet<String>) -> Result<(), Api
                 || is_windows_drive_prefix(segment)
         })
     {
-        return Err(ApiError::new(
-            403,
-            "invalid_path",
-            "Ogiltig sökväg för Tidslinjevy.",
-        ));
+        return Err(ApiError::new(403, "invalid_path", "Ogiltig sökväg."));
     }
     if rel_path.split('/').any(|segment| segment.starts_with('.')) {
         return Err(ApiError::new(
@@ -81,11 +88,7 @@ fn check_path(rel_path: &str, excluded_dirs: &HashSet<String>) -> Result<(), Api
         .iter()
         .any(|dir| is_inside_assets_dir(rel_path, dir))
     {
-        return Err(ApiError::new(
-            403,
-            "forbidden_timeline_folder",
-            "Mappen kan inte öppnas i Tidslinjevy.",
-        ));
+        return Err(forbidden_folder());
     }
     Ok(())
 }
@@ -97,7 +100,7 @@ fn folder_error(err: io::Error) -> ApiError {
             ApiError::new(400, "not_a_directory", "Angiven sökväg är inte en mapp.")
         }
         io::ErrorKind::PermissionDenied => ApiError::new(403, "forbidden", "Åtkomst nekad."),
-        _ => ApiError::internal("Kunde inte läsa tidslinjevyn."),
+        _ => ApiError::internal("Kunde inte läsa mappen."),
     }
 }
 
@@ -114,10 +117,15 @@ fn resolve_path(
     root: &Path,
     rel_path: &str,
     excluded_dirs: &HashSet<String>,
+    forbidden_folder: fn() -> ApiError,
 ) -> Result<PathBuf, ApiError> {
-    check_path(rel_path, excluded_dirs)?;
+    check_path(rel_path, excluded_dirs, forbidden_folder)?;
     let real_path = fs::canonicalize(root.join(rel_path)).map_err(folder_error)?;
-    check_path(&real_relative_path(root, &real_path)?, excluded_dirs)?;
+    check_path(
+        &real_relative_path(root, &real_path)?,
+        excluded_dirs,
+        forbidden_folder,
+    )?;
     Ok(real_path)
 }
 
@@ -126,11 +134,11 @@ fn is_timeline_markdown(name: &str) -> bool {
 }
 
 fn collect_candidates(
-    root: &Path,
     folder_path: &str,
     real_folder: PathBuf,
-    excluded_dirs: &HashSet<String>,
-) -> Result<Vec<Candidate>, ApiError> {
+    direct_only: bool,
+    resolve_path: &impl Fn(&str) -> Result<PathBuf, ApiError>,
+) -> Result<Vec<OverviewCandidate>, ApiError> {
     let mut candidates = Vec::new();
     let mut visited_real_dirs = HashSet::new();
     let mut pending = vec![(real_folder, folder_path.to_string())];
@@ -138,7 +146,7 @@ fn collect_candidates(
         if !visited_real_dirs.insert(dir.clone()) {
             continue;
         }
-        let entries = match fs::read_dir(dir) {
+        let entries = match fs::read_dir(&dir) {
             Ok(entries) => entries,
             Err(err) if rel_dir == folder_path => return Err(folder_error(err)),
             Err(_) => continue,
@@ -147,22 +155,32 @@ fn collect_candidates(
             .filter_map(Result::ok)
             .filter_map(|entry| {
                 let name = entry.file_name().into_string().ok()?;
-                let is_symlink = entry.file_type().ok()?.is_symlink();
-                Some((is_symlink, name))
+                let kind = entry.file_type().ok()?;
+                if direct_only
+                    && (!is_timeline_markdown(&name) || !(kind.is_file() || kind.is_symlink()))
+                {
+                    return None;
+                }
+                Some((kind.is_symlink(), name))
             })
             .collect();
         entries.sort();
         // LIFO traversal visits the same directories as the Node depth-first scan.
         for (_, name) in entries.into_iter().rev() {
             let rel_path = format!("{rel_dir}/{name}");
-            let Ok(real_path) = resolve_path(root, &rel_path, excluded_dirs) else {
+            let Ok(real_path) = resolve_path(&rel_path) else {
                 continue;
             };
+            if direct_only && real_path.parent() != Some(dir.as_path()) {
+                continue;
+            }
             let Ok(stat) = fs::symlink_metadata(&real_path) else {
                 continue;
             };
             if stat.is_dir() {
-                pending.push((real_path, rel_path));
+                if !direct_only {
+                    pending.push((real_path, rel_path));
+                }
             } else if stat.is_file()
                 && is_timeline_markdown(&name)
                 && real_path
@@ -175,7 +193,7 @@ fn collect_candidates(
                     .and_then(|relative| relative.strip_prefix('/'))
                     .unwrap_or_default()
                     .to_string();
-                candidates.push(Candidate {
+                candidates.push(OverviewCandidate {
                     rel_path,
                     name,
                     relative_dir,
@@ -198,9 +216,9 @@ fn editor_whitespace(char: char) -> bool {
     )
 }
 
-fn extract_title(body: &str) -> Option<&str> {
+pub(crate) fn lines_outside_fences(body: &str) -> impl Iterator<Item = Option<&str>> {
     let mut fence = None;
-    for line in body.split('\n') {
+    body.split('\n').map(move |line| {
         let marker_line = line.trim_start_matches(' ');
         if line.len() - marker_line.len() <= 3 {
             if let Some(marker @ (b'`' | b'~')) = marker_line.bytes().next() {
@@ -223,15 +241,22 @@ fn extract_title(body: &str) -> Option<&str> {
                         }
                         _ => {}
                     }
-                    continue;
+                    return None;
                 }
             }
         }
-        if fence.is_some() {
+        fence.is_none().then_some(line)
+    })
+}
+
+pub(crate) fn extract_title(body: &str) -> Option<&str> {
+    for line in lines_outside_fences(body).flatten() {
+        let marker_line = line.trim_start_matches(' ');
+        if line.len() - marker_line.len() > 3 {
             continue;
         }
-        if let Some(heading) = line.strip_prefix('#') {
-            if !heading.starts_with(editor_whitespace) {
+        if let Some(heading) = marker_line.strip_prefix('#') {
+            if !heading.starts_with([' ', '\t']) {
                 continue;
             }
             let heading = heading.trim_end_matches(editor_whitespace);
@@ -252,7 +277,7 @@ fn extract_title(body: &str) -> Option<&str> {
     None
 }
 
-fn make_excerpt(body: &str) -> &str {
+pub(crate) fn make_excerpt(body: &str) -> &str {
     let mut lines = 1;
     for (chars, (offset, char)) in body.char_indices().enumerate() {
         if char == '\n' {
@@ -265,13 +290,74 @@ fn make_excerpt(body: &str) -> &str {
     body
 }
 
-fn read_timeline_file(candidate: Candidate) -> io::Result<Option<TimelineFile>> {
-    let Candidate {
+pub(crate) struct OverviewBytes {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) oversized: bool,
+}
+
+pub(crate) fn read_overview_bytes(
+    candidate: &OverviewCandidate,
+    still_resolves: &dyn Fn() -> bool,
+    oversized_prefix_bytes: usize,
+) -> io::Result<Option<OverviewBytes>> {
+    let oversized_fallback = OverviewBytes {
+        bytes: Vec::new(),
+        oversized: true,
+    };
+    if oversized_prefix_bytes == 0 && candidate.stat.len() > MAX_TEXT_FILE_BYTES {
+        return Ok(Some(oversized_fallback));
+    }
+
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    let handle = options.open(&candidate.real_path)?;
+    let current_stat = handle.metadata()?;
+    #[cfg(unix)]
+    if (current_stat.dev(), current_stat.ino()) != (candidate.stat.dev(), candidate.stat.ino()) {
+        return Ok(None);
+    }
+    if !current_stat.is_file() || !still_resolves() {
+        return Ok(None);
+    }
+    let oversized = current_stat.len() > MAX_TEXT_FILE_BYTES;
+    let limit = if oversized {
+        oversized_prefix_bytes as u64
+    } else {
+        MAX_TEXT_FILE_BYTES + 1
+    };
+    if limit == 0 {
+        return Ok(Some(oversized_fallback));
+    }
+    let mut bytes = Vec::new();
+    handle.take(limit).read_to_end(&mut bytes)?;
+    let oversized = oversized || bytes.len() as u64 > MAX_TEXT_FILE_BYTES;
+    if oversized {
+        bytes.truncate(oversized_prefix_bytes);
+    }
+    Ok(Some(OverviewBytes { bytes, oversized }))
+}
+
+pub(crate) fn count_overview_words(body: &str) -> usize {
+    body.split(editor_whitespace)
+        .filter(|word| !word.is_empty())
+        .count()
+}
+
+fn read_timeline_file(
+    candidate: OverviewCandidate,
+    still_resolves: &dyn Fn() -> bool,
+) -> io::Result<Option<TimelineFile>> {
+    let Some(content) = read_overview_bytes(&candidate, still_resolves, 0)? else {
+        return Ok(None);
+    };
+    let OverviewCandidate {
         rel_path,
         name,
         relative_dir,
-        real_path,
         stat,
+        ..
     } = candidate;
     let title = name[..name.len() - 3].nfc().collect();
     let mut file = TimelineFile {
@@ -285,28 +371,10 @@ fn read_timeline_file(candidate: Candidate) -> io::Result<Option<TimelineFile>> 
         word_count: 0,
         excerpt: String::new(),
     };
-    if stat.len() > MAX_TEXT_FILE_BYTES {
+    if content.oversized {
         return Ok(Some(file));
     }
-    let handle = File::open(real_path)?;
-    let current_stat = handle.metadata()?;
-    if !current_stat.is_file() {
-        return Ok(None);
-    }
-    if current_stat.len() > MAX_TEXT_FILE_BYTES {
-        return Ok(Some(file));
-    }
-    let mut bytes = Vec::new();
-    // Bound the read even if the file grows after stat.
-    handle
-        .take(MAX_TEXT_FILE_BYTES + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_TEXT_FILE_BYTES {
-        return Ok(Some(file));
-    }
-
-    // The Kanban parser uses split_frontmatter and returns an empty body on split_error.
-    let parsed = parse_card_frontmatter(&String::from_utf8_lossy(&bytes));
+    let parsed = parse_card_frontmatter(&String::from_utf8_lossy(&content.bytes));
     if parsed.yaml_error.is_none() && parsed.metadata.archived {
         return Ok(None);
     }
@@ -315,10 +383,7 @@ fn read_timeline_file(candidate: Candidate) -> io::Result<Option<TimelineFile>> 
         file.title = title.to_string();
     }
     file.tags = parsed.metadata.tags;
-    file.word_count = body
-        .split(editor_whitespace)
-        .filter(|word| !word.is_empty())
-        .count();
+    file.word_count = count_overview_words(&body);
     file.excerpt = make_excerpt(&body).to_string();
     Ok(Some(file))
 }
@@ -329,8 +394,36 @@ pub(crate) fn get_timeline(
     assets_dir: &str,
     resolve_templates_dir: impl FnOnce() -> Result<(String, &'static str), ApiError>,
 ) -> Result<TimelineResponse, ApiError> {
+    get_folder_overview(
+        root,
+        folder_path,
+        assets_dir,
+        resolve_templates_dir,
+        OverviewOptions {
+            direct_only: false,
+            limit: MAX_TIMELINE_FILES,
+            forbidden_folder: || {
+                ApiError::new(
+                    403,
+                    "forbidden_timeline_folder",
+                    "Mappen kan inte öppnas i Tidslinjevy.",
+                )
+            },
+        },
+        read_timeline_file,
+    )
+}
+
+pub(crate) fn resolve_overview_folder<'a>(
+    root: &'a Path,
+    folder_path: &str,
+    assets_dir: &str,
+    resolve_templates_dir: impl FnOnce() -> Result<(String, &'static str), ApiError>,
+    include_missing_templates: bool,
+    forbidden_folder: fn() -> ApiError,
+) -> Result<(PathBuf, impl Fn(&str) -> Result<PathBuf, ApiError> + 'a), ApiError> {
     let mut excluded_dirs = HashSet::new();
-    check_path(folder_path, &excluded_dirs)?;
+    check_path(folder_path, &excluded_dirs, forbidden_folder)?;
 
     let assets_dir = if assets_dir.is_empty() {
         "attachments"
@@ -339,7 +432,7 @@ pub(crate) fn get_timeline(
     };
     excluded_dirs.insert(validate_relative_dir_path(assets_dir, "ASSETS_DIR")?.join("/"));
     let (templates_dir, status) = resolve_templates_dir()?;
-    if matches!(status, "configured" | "autodetected") {
+    if matches!(status, "configured" | "autodetected") || (include_missing_templates && status == "missing") {
         excluded_dirs.insert(templates_dir);
     }
     // A configured directory can itself be a symlink.
@@ -352,7 +445,8 @@ pub(crate) fn get_timeline(
         .collect();
     excluded_dirs.extend(canonical_exclusions);
 
-    let real_folder = resolve_path(root, folder_path, &excluded_dirs)?;
+    let resolve = move |path: &str| resolve_path(root, path, &excluded_dirs, forbidden_folder);
+    let real_folder = resolve(folder_path)?;
     if !fs::symlink_metadata(&real_folder)
         .map_err(folder_error)?
         .is_dir()
@@ -363,7 +457,26 @@ pub(crate) fn get_timeline(
             "Angiven sökväg är inte en mapp.",
         ));
     }
-    let mut candidates = collect_candidates(root, folder_path, real_folder, &excluded_dirs)?;
+    Ok((real_folder, resolve))
+}
+
+pub(crate) fn get_folder_overview<T>(
+    root: &Path,
+    folder_path: &str,
+    assets_dir: &str,
+    resolve_templates_dir: impl FnOnce() -> Result<(String, &'static str), ApiError>,
+    options: OverviewOptions,
+    read_file: impl Fn(OverviewCandidate, &dyn Fn() -> bool) -> io::Result<Option<T>>,
+) -> Result<FolderOverview<T>, ApiError> {
+    let OverviewOptions {
+        direct_only,
+        limit,
+        forbidden_folder,
+    } = options;
+    let (real_folder, resolve) = resolve_overview_folder(
+        root, folder_path, assets_dir, resolve_templates_dir, direct_only, forbidden_folder,
+    )?;
+    let mut candidates = collect_candidates(folder_path, real_folder, direct_only, &resolve)?;
     candidates.sort_by(|a, b| {
         b.stat
             .modified()
@@ -372,20 +485,22 @@ pub(crate) fn get_timeline(
             .then_with(|| natural_cmp(&a.rel_path, &b.rel_path))
     });
 
-    let truncated = candidates.len() > MAX_TIMELINE_FILES;
+    let truncated = candidates.len() > limit;
     let files = candidates
         .into_iter()
-        .take(MAX_TIMELINE_FILES)
+        .take(limit)
         .filter_map(|candidate| {
             // Recheck the target after scanning in case a link or file was replaced.
-            let real = resolve_path(root, &candidate.rel_path, &excluded_dirs).ok()?;
-            if real != candidate.real_path {
+            let path = candidate.rel_path.clone();
+            let expected = candidate.real_path.clone();
+            let still_resolves = || resolve(&path).is_ok_and(|real| real == expected);
+            if !still_resolves() {
                 return None;
             }
-            read_timeline_file(candidate).ok().flatten()
+            read_file(candidate, &still_resolves).ok().flatten()
         })
         .collect();
-    Ok(TimelineResponse {
+    Ok(FolderOverview {
         folder_path: folder_path.to_string(),
         files,
         truncated,
@@ -396,6 +511,7 @@ pub(crate) fn get_timeline(
 mod tests {
     use super::*;
     use crate::fs_service::FsService;
+    use std::fs::File;
     use std::time::{Duration, UNIX_EPOCH};
 
     fn write(root: &Path, rel_path: &str, content: impl AsRef<[u8]>) {

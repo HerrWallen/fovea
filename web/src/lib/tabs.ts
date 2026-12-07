@@ -5,7 +5,8 @@ export const MAX_RECENTLY_CLOSED_TABS = 15;
 
 const TABS_STORAGE_PREFIX = 'fovea:desktop-tabs:';
 
-export type TabKind = 'doc' | 'board' | 'timeline';
+export type TabKind = 'doc' | 'board' | 'timeline' | 'cards';
+type FolderTabKind = Exclude<TabKind, 'doc'>;
 
 export interface TabDocState {
   id: string;
@@ -27,6 +28,7 @@ export interface TabDocState {
   savedContent: string;
   content: string;
   isDraft: boolean;
+  targetDir?: string;
   hasConflict: boolean;
   missingOnDisk: boolean;
   saveError: string | null;
@@ -102,6 +104,9 @@ export function getTabTitle(tab: Pick<TabDocState, 'name' | 'isDraft' | 'kind'>)
   if (tab.kind === 'timeline') {
     return tab.name || translate('desktopTabBar.timelineView');
   }
+  if (tab.kind === 'cards') {
+    return tab.name || translate('desktopTabBar.cardsView');
+  }
   if (tab.isDraft) {
     return translate('workspace.newNote');
   }
@@ -142,6 +147,10 @@ export function findTabByTimelinePath(state: TabsState, dirPath: string): TabDoc
   return state.tabs.find((t) => t.kind === 'timeline' && t.path === dirPath);
 }
 
+export function findTabByCardsPath(state: TabsState, dirPath: string): TabDocState | undefined {
+  return state.tabs.find((t) => t.kind === 'cards' && t.path === dirPath);
+}
+
 function makeSavedTab(id: string, doc: NewTabDocInput): TabDocState {
   return {
     id,
@@ -169,7 +178,7 @@ function makeSavedTab(id: string, doc: NewTabDocInput): TabDocState {
   };
 }
 
-function makeFolderTab(id: string, kind: 'board' | 'timeline', path: string, name: string): TabDocState {
+function makeFolderTab(id: string, kind: FolderTabKind, path: string, name: string): TabDocState {
   return {
     id,
     kind,
@@ -276,14 +285,23 @@ export function openTimelineInTab(
   return openFolderInTab(state, 'timeline', dirPath, dirName, nextId);
 }
 
+export function openCardsInTab(
+  state: TabsState,
+  dirPath: string,
+  dirName: string,
+  nextId: string,
+): { state: TabsState; tabId: string; reusedExisting: boolean } {
+  return openFolderInTab(state, 'cards', dirPath, dirName, nextId);
+}
+
 function openFolderInTab(
   state: TabsState,
-  kind: 'board' | 'timeline',
+  kind: FolderTabKind,
   path: string,
   name: string,
   nextId: string,
 ): { state: TabsState; tabId: string; reusedExisting: boolean } {
-  const existing = kind === 'board' ? findTabByBoardPath(state, path) : findTabByTimelinePath(state, path);
+  const existing = state.tabs.find((tab) => tab.kind === kind && tab.path === path);
   const tab = existing ?? makeFolderTab(nextId, kind, path, name);
   return {
     state: {
@@ -331,15 +349,16 @@ export function openFileInNewTab(
 }
 
 /**
- * Opens a latent quick-inbox draft in a new tab (+ button / Cmd+T).
- * If the currently active tab is already an empty draft, reuses it instead of stacking empty drafts.
+ * Opens a draft in a new tab with an optional destination folder.
+ * Reuses an active empty draft with the same destination.
  */
 export function openDraftTab(
   state: TabsState,
   nextId: string,
+  { targetDir }: { targetDir?: string } = {},
 ): { state: TabsState; tabId: string; reusedExisting: boolean } {
   const active = getActiveTab(state);
-  if (active && active.isDraft && active.content.length === 0) {
+  if (active && active.isDraft && active.content.length === 0 && active.targetDir === targetDir) {
     return {
       state,
       tabId: active.id,
@@ -355,6 +374,7 @@ export function openDraftTab(
     savedContent: '',
     content: '',
     isDraft: true,
+    ...(targetDir !== undefined ? { targetDir } : {}),
     hasConflict: false,
     missingOnDisk: false,
     saveError: null,
@@ -396,6 +416,7 @@ export function promoteDraftTab(
             birthtime: created.birthtime,
             savedContent: created.savedContent,
             isDraft: false,
+            targetDir: undefined,
             hasConflict: false,
             missingOnDisk: false,
             saveError: null,
@@ -560,14 +581,22 @@ export function applyBoardDeactivated(state: TabsState, boardPath: string): Tabs
 }
 
 export function pruneMissingTimelineTabs(state: TabsState, existingDirs: Set<string>): TabsState {
+  return pruneMissingFolderTabs(state, existingDirs, 'timeline');
+}
+
+export function pruneMissingCardsTabs(state: TabsState, existingDirs: Set<string>): TabsState {
+  return pruneMissingFolderTabs(state, existingDirs, 'cards');
+}
+
+function pruneMissingFolderTabs(state: TabsState, existingDirs: Set<string>, kind: FolderTabKind): TabsState {
   let nextState = state;
   for (const tab of state.tabs) {
-    if (tab.kind === 'timeline' && !existingDirs.has(tab.path)) {
+    if (tab.kind === kind && !existingDirs.has(tab.path)) {
       nextState = closeTab(nextState, tab.id, 0, { recordInHistory: false });
     }
   }
   const recentlyClosed = nextState.recentlyClosed.filter(
-    (item) => item.kind !== 'timeline' || existingDirs.has(item.path),
+    (item) => item.kind !== kind || existingDirs.has(item.path),
   );
   return recentlyClosed.length === nextState.recentlyClosed.length
     ? nextState
@@ -649,7 +678,7 @@ export function filterPersistedSnapshot(
   existingDirs?: Set<string>,
 ): PersistedTabsSnapshot {
   function exists(kind: TabKind, path: string): boolean {
-    if (kind === 'timeline') return existingDirs?.has(path) ?? true;
+    if (kind === 'timeline' || kind === 'cards') return existingDirs?.has(path) ?? true;
     if (kind === 'board') return existingBoards.has(path);
     return existingFiles.has(path);
   }
@@ -717,7 +746,7 @@ function tabsStorageKey(mainFolder: string): string {
 }
 
 function isTabKind(kind: unknown): kind is TabKind {
-  return kind === 'doc' || kind === 'board' || kind === 'timeline';
+  return kind === 'doc' || kind === 'board' || kind === 'timeline' || kind === 'cards';
 }
 
 export function loadPersistedTabs(

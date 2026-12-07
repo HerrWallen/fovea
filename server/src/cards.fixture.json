@@ -1,0 +1,107 @@
+{
+  "folders": ["Empty", "Templates/Sub", "attachments/Sub", ".trash/Sub", "Projekt/.hidden"],
+  "files": [
+    {"path": "Projekt/2024-01-02 First.MD", "content": "﻿---\r\ntags: [work, \"#Work\", \"Övning\"]\r\ncreated: 2020-02-29T05:30:25.123456+02:00\r\nskapad: 2011-06-05\r\n...\r\n~~~md\r\n# Hidden heading\r\n![[fenced.png]]\r\n~~~\r\n  # Övning ###\r\n![remote](https://example.test/a.png)\r\n![[sketch.excalidraw|drawing]]", "mtime": 1700000100},
+    {"path": "Projekt/Note 2.md", "content": "---\ncreated: 2024-02-30\nskapad: \"2021-08-03\"\n---\nPlain ![photo](<../bilder/min bild.svg> \"preview\")", "mtime": 1700000000},
+    {"path": "Projekt/Note 10.md", "content": "---\narchived: true\ntags: [broken\ncreated: 2001-01-02\n---\nStill visible", "mtime": 1700000000},
+    {"path": "Projekt/Unclosed.md", "content": "---\narchived: true\n# Private metadata", "mtime": 1699999900},
+    {"path": "Projekt/empty-2022-05-01.md", "content": "", "mtime": 1699999800},
+    {"path": "Projekt/Nested/Recent.MD", "content": "# Excluded", "mtime": 1700000200},
+    {"path": "Projekt/Archived.md", "content": "---\narchived: true\n---\nHidden", "mtime": 1700000200},
+    {"path": "Projekt/Drawing.Excalidraw.MD", "content": "# Excluded", "mtime": 1700000200},
+    {"path": "Projekt/.kanban.md", "content": "# Excluded", "mtime": 1700000200},
+    {"path": "Projekt/.private.md", "content": "# Excluded", "mtime": 1700000200},
+    {"path": "Projekt/Readme.txt", "content": "# Excluded", "mtime": 1700000200}
+  ],
+  "response": {
+    "folderPath": "Projekt",
+    "files": [
+      {
+        "path": "Projekt/2024-01-02 First.MD",
+        "name": "2024-01-02 First.MD",
+        "title": "Övning",
+        "tags": [
+          "work",
+          "Övning"
+        ],
+        "mtime": "2023-11-14T22:15:00.000Z",
+        "created": "2020-02-29T03:30:25.123Z",
+        "wordCount": 11,
+        "excerpt": "~~~md\n# Hidden heading\n![[fenced.png]]\n~~~\n  # Övning ###\n![remote](https://example.test/a.png)\n![[sketch.excalidraw|drawing]]",
+        "firstImage": "sketch.excalidraw"
+      },
+      {
+        "path": "Projekt/Note 2.md",
+        "name": "Note 2.md",
+        "title": "Note 2",
+        "tags": [],
+        "mtime": "2023-11-14T22:13:20.000Z",
+        "created": "2021-08-03T00:00:00.000Z",
+        "wordCount": 4,
+        "excerpt": "Plain ![photo](<../bilder/min bild.svg> \"preview\")",
+        "firstImage": "../bilder/min bild.svg"
+      },
+      {
+        "path": "Projekt/Note 10.md",
+        "name": "Note 10.md",
+        "title": "Note 10",
+        "tags": [],
+        "mtime": "2023-11-14T22:13:20.000Z",
+        "created": null,
+        "wordCount": 2,
+        "excerpt": "Still visible"
+      },
+      {
+        "path": "Projekt/Unclosed.md",
+        "name": "Unclosed.md",
+        "title": "Unclosed",
+        "tags": [],
+        "mtime": "2023-11-14T22:11:40.000Z",
+        "created": null,
+        "wordCount": 0,
+        "excerpt": ""
+      },
+      {
+        "path": "Projekt/empty-2022-05-01.md",
+        "name": "empty-2022-05-01.md",
+        "title": "empty-2022-05-01",
+        "tags": [],
+        "mtime": "2023-11-14T22:10:00.000Z",
+        "created": "2022-05-01T00:00:00.000Z",
+        "wordCount": 0,
+        "excerpt": ""
+      }
+    ],
+    "truncated": false
+  },
+  "errors": [
+    {"query": "", "status": 403, "code": "forbidden_cards_folder"},
+    {"query": "?path=", "status": 403, "code": "forbidden_cards_folder"},
+    {"query": "?path=%2F", "status": 403, "code": "forbidden_cards_folder"},
+    {"query": "?path=%2FProjekt", "status": 403, "code": "invalid_path"},
+    {"query": "?path=Projekt%2F..%2FTemplates", "status": 403, "code": "invalid_path"},
+    {"query": "?path=Projekt%5CNested", "status": 403, "code": "invalid_path"},
+    {"query": "?path=Projekt%00", "status": 403, "code": "invalid_path"},
+    {"query": "?path=C%3A%2FProjekt", "status": 403, "code": "invalid_path"},
+    {"query": "?path=Projekt%2FC%3A", "status": 403, "code": "invalid_path"},
+    {"query": "?path=Projekt%2F.hidden", "status": 403, "code": "hidden_path"},
+    {"query": "?path=attachments", "status": 403, "code": "forbidden_cards_folder"},
+    {"query": "?path=Templates", "status": 403, "code": "forbidden_cards_folder"},
+    {"query": "?path=Missing", "status": 404, "code": "folder_not_found"},
+    {"query": "?path=Projekt%2FNote%202.md", "status": 400, "code": "not_a_directory"},
+    {"query": "?path=Projekt%2FNote%202.md%2FNested", "status": 400, "code": "not_a_directory"},
+    {"query": "?path=Projekt&path=Empty", "status": 400, "code": "bad_request"},
+    {"query": "?path=attachments%2FSub", "status": 403, "code": "forbidden_cards_folder"},
+    {"query": "?path=Templates%2FSub", "status": 403, "code": "forbidden_cards_folder"},
+    {"query": "?path=.trash%2FSub", "status": 403, "code": "hidden_path"}
+  ],
+  "images": [
+    {"body": "![remote](HTTP://example.test/x) ![d](data:image/gif;base64,abc) ![[//example.test/x]] ![[<https://example.test>]] ![[<<https://example.test>>]] ![a](https\\://example.test/x) ![[local.svg]]", "target": "local.svg"},
+    {"body": "`![a](inline.png)\n![[inline-again.png]]`\n\n    ![b](indented.png)\n\n> ```md\n> ![[quoted.png]]\n> ```\n\n![[sketch.excalidraw]]", "target": "sketch.excalidraw"},
+    {"body": "<!-- ![[comment.png]] -->\n<script>![[raw.png]]</script>\n<iframe>![[frame.png]]</iframe>\n<img src=\"x\" alt=\"![[alt.png]]\">\n\\![[escaped.png]]\n![caption [nested]](photo(2).png \"title\")", "target": "photo(2).png"},
+    {"body": "```md\n![[fenced.png]]\n```\n![broken](missing", "target": null},
+    {"body": "![local](./figures/a%20b.svg) ![[later.png|alias]]", "target": "./figures/a%20b.svg"},
+    {"body": "![multiline](\nlocal.png\n)", "target": "local.png"},
+    {"body": "![[photo.png|width 400]]", "target": "photo.png"}
+  ]
+}

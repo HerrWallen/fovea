@@ -75,6 +75,12 @@ export function lexReadingMarkdown(source: string, links: Links): Token[] {
   return lexer.lex(source);
 }
 
+// Card excerpts already exclude YAML, so a leading Markdown rule remains visible.
+export function lexCardExcerpt(excerpt: string): { tokens: Token[]; links: Links } {
+  const tokens = markdown.lexer(excerpt);
+  return { tokens, links: tokens.links };
+}
+
 export function lexTimelinePreview(excerpt: string): { tokens: Token[]; links: Links } {
   const lines = excerpt.replace(/^\uFEFF/, '').split(/\r\n?|\n/);
   if (/^---[ \t]*$/.test(lines[0])) {

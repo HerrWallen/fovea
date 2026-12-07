@@ -5,6 +5,7 @@ pub mod fs_service;
 pub mod kanban;
 pub mod settings;
 mod timeline;
+mod cards;
 
 use axum::Router;
 use rand::RngCore;

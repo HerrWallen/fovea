@@ -65,6 +65,16 @@ describe('translation catalogs', () => {
     }
   });
 
+  it.each([
+    ['sv', 'Visa som kort', 'Kortvy', 'Bokstavsordning (A–Ö)'],
+    ['en', 'Show as cards', 'Cards view', 'Alphabetical (A–Z)'],
+  ])('uses the Cards view wording in %s', (language, menu, tab, titleSort) => {
+    const catalog = readCatalog(`${language}.json`);
+    expect(catalog['desktopSidebar.showCardsView']).toBe(menu);
+    expect(catalog['desktopTabBar.cardsView']).toBe(tab);
+    expect(catalog['cards.sortTitle']).toBe(titleSort);
+  });
+
   it('interpolates literal text and translates error codes in the selected language', () => {
     const { t, translateErrorCode } = createTranslator('sv');
     expect(t('login.title', { appName: '<Fovea> {$&}' })).toBe('Logga in i <Fovea> {$&}');

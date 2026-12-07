@@ -84,6 +84,25 @@ export interface TimelineResponse {
   truncated: boolean;
 }
 
+export interface CardFile {
+  path: string;
+  name: string;
+  title: string;
+  tags: string[];
+  mtime: string;
+  birthtime?: string;
+  created: string;
+  wordCount: number;
+  excerpt: string;
+  firstImage?: string;
+}
+
+export interface CardsResponse {
+  folderPath: string;
+  files: CardFile[];
+  truncated: boolean;
+}
+
 export interface FolderResponse {
   name: string;
   path: string;
@@ -342,10 +361,10 @@ export function searchContent(
   });
 }
 
-export function createInboxFile(content: string): Promise<FileResponse> {
+export function createInboxFile(content: string, targetDir?: string): Promise<FileResponse> {
   return requestJson<FileResponse>('/api/inbox', {
     method: 'POST',
-    body: JSON.stringify({ content }),
+    body: JSON.stringify({ content, dir: targetDir }),
   }).then((result) => notifyFileChanges(result, result.path));
 }
 
@@ -365,6 +384,10 @@ export function getKanbanBoard(folderPath: string): Promise<KanbanBoardResponse>
 
 export function getTimeline(folderPath: string, signal?: AbortSignal): Promise<TimelineResponse> {
   return requestJson<TimelineResponse>(`/api/timeline?path=${encodeURIComponent(folderPath)}`, { signal });
+}
+
+export function getCards(folderPath: string, signal?: AbortSignal): Promise<CardsResponse> {
+  return requestJson<CardsResponse>(`/api/cards?path=${encodeURIComponent(folderPath)}`, { signal });
 }
 
 export function createOrConvertKanbanBoard(
@@ -415,8 +438,8 @@ export function getKanbanCardDependents(cardPath: string): Promise<KanbanCardDep
   );
 }
 
-export function readFile(filePath: string): Promise<FileResponse> {
-  return requestJson<FileResponse>(`/api/file?path=${encodeURIComponent(filePath)}`);
+export function readFile(filePath: string, signal?: AbortSignal): Promise<FileResponse> {
+  return requestJson<FileResponse>(`/api/file?path=${encodeURIComponent(filePath)}`, { signal });
 }
 
 export function getFileMeta(filePath: string): Promise<FileMeta> {

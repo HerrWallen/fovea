@@ -150,6 +150,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/index", get(index_handler))
         .route("/api/search", get(search_handler))
         .route("/api/timeline", get(timeline_handler))
+        .route("/api/cards", get(cards_handler))
         .route("/api/tree", get(tree_handler))
         .route("/api/folder", post(create_folder_handler))
         .route(
@@ -640,27 +641,27 @@ async fn restore_trash_handler(
     Ok(Json(res))
 }
 
-#[derive(Deserialize)]
-struct InboxBody {
-    content: Option<serde_json::Value>,
-}
-
 async fn create_inbox_handler(
     State(state): State<AppState>,
-    Json(body): Json<InboxBody>,
+    Json(body): Json<serde_json::Value>,
 ) -> ApiResult<impl IntoResponse> {
-    let content = match body.content {
-        Some(serde_json::Value::String(s)) => s,
-        _ => {
-            return Err(error_response(ApiError::new(
-                400,
-                "invalid_body",
-                "Fältet content krävs och måste vara en textsträng.",
-            )));
-        }
+    let Some(content) = body.get("content").and_then(serde_json::Value::as_str) else {
+        return Err(error_response(ApiError::new(
+            400,
+            "invalid_body",
+            "Fältet content krävs och måste vara en textsträng.",
+        )));
     };
-    let (svc, inbox_dir, _) = to_api_result(state.get_service_and_dirs())?;
-    let res = to_api_result(svc.create_inbox_file(&inbox_dir, &content))?;
+    let (svc, inbox_dir, assets_dir) = to_api_result(state.get_service_and_dirs())?;
+    let res = to_api_result(match body.get("dir") {
+        None => svc.create_inbox_file(&inbox_dir, content),
+        Some(serde_json::Value::String(dir)) => svc.create_targeted_inbox_file(dir, content, &assets_dir),
+        Some(_) => Err(ApiError::new(
+            400,
+            "invalid_body",
+            "Fältet dir måste vara en textsträng.",
+        )),
+    })?;
     Ok((StatusCode::CREATED, Json(res)))
 }
 
@@ -804,6 +805,18 @@ async fn timeline_handler(
     let res = tokio::task::spawn_blocking(move || svc.get_timeline(&path, &assets_dir))
         .await
         .map_err(|_| error_response(ApiError::internal("Kunde inte läsa tidslinjevyn.")))?;
+    Ok(Json(to_api_result(res)?))
+}
+
+async fn cards_handler(
+    State(state): State<AppState>,
+    Query(query): Query<PathQuery>,
+) -> ApiResult<impl IntoResponse> {
+    let (svc, _, assets_dir) = to_api_result(state.get_service_and_dirs())?;
+    let path = query.path.unwrap_or_default();
+    let res = tokio::task::spawn_blocking(move || svc.get_cards(&path, &assets_dir))
+        .await
+        .map_err(|_| error_response(ApiError::internal("Kunde inte läsa Kortvy.")))?;
     Ok(Json(to_api_result(res)?))
 }
 
@@ -1000,6 +1013,81 @@ mod tests {
     async fn read_json(resp: Response) -> serde_json::Value {
         let bytes = resp.into_body().collect().await.unwrap().to_bytes();
         serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn targeted_inbox_requires_an_existing_eligible_folder() {
+        use serde_json::json;
+
+        let (root, app, token) = make_test_app();
+        for dir in ["Notes/Sub", ".trash", "Notes/.hidden", "attachments/Sub", "Templates"] {
+            std::fs::create_dir_all(root.path().join(dir)).unwrap();
+        }
+        std::fs::write(root.path().join("Notes/not-a-dir.md"), "# File").unwrap();
+
+        let post = |payload: serde_json::Value| {
+            app.clone().oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/inbox")
+                    .header("x-simp-token", &token)
+                    .header("content-type", "application/json")
+                    .body(Body::from(payload.to_string()))
+                    .unwrap(),
+            )
+        };
+
+        let empty = post(json!({ "dir": "Notes/Sub", "content": "" })).await.unwrap();
+        assert_eq!(empty.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(read_json(empty).await["errorCode"], "empty_content");
+        assert_eq!(std::fs::read_dir(root.path().join("Notes/Sub")).unwrap().count(), 0);
+
+        let created = post(json!({ "dir": "Notes/Sub", "content": "Å" })).await.unwrap();
+        assert_eq!(created.status(), StatusCode::CREATED);
+        let created = read_json(created).await;
+        let path = created["path"].as_str().unwrap();
+        assert!(path.starts_with("Notes/Sub/") && path.ends_with(".md"));
+        assert_eq!(std::fs::read_to_string(root.path().join(path)).unwrap(), "Å");
+        assert!(!root.path().join("inbox").exists());
+
+        let cases = [
+            (json!(""), 403, "forbidden_inbox_folder"),
+            (json!("/"), 403, "forbidden_inbox_folder"),
+            (json!(".trash"), 403, "hidden_path"),
+            (json!("Notes/.hidden"), 403, "hidden_path"),
+            (json!("attachments/Sub"), 403, "forbidden_inbox_folder"),
+            (json!("Templates"), 403, "forbidden_inbox_folder"),
+            (json!("Notes/../Templates"), 403, "invalid_path"),
+            (json!("Missing"), 404, "folder_not_found"),
+            (json!("Notes/not-a-dir.md"), 400, "not_a_directory"),
+            (json!(null), 400, "invalid_body"),
+        ];
+        for (dir, status, code) in cases {
+            let result = post(json!({ "dir": dir, "content": "Rejected" })).await.unwrap();
+            assert_eq!(result.status().as_u16(), status, "{dir}");
+            assert_eq!(read_json(result).await["errorCode"], code, "{dir}");
+        }
+
+        #[cfg(unix)]
+        {
+            let outside = TempDir::new().unwrap();
+            std::os::unix::fs::symlink(outside.path(), root.path().join("Outside")).unwrap();
+            std::os::unix::fs::symlink(root.path().join("attachments"), root.path().join("AssetAlias"))
+                .unwrap();
+            for (dir, code) in [("Outside", "invalid_path"), ("AssetAlias/Sub", "forbidden_inbox_folder")] {
+                let result = post(json!({ "dir": dir, "content": "Rejected" })).await.unwrap();
+                assert_eq!(result.status(), StatusCode::FORBIDDEN, "{dir}");
+                assert_eq!(read_json(result).await["errorCode"], code, "{dir}");
+            }
+            assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+        }
+
+        assert!(!root.path().join("Missing").exists());
+        assert_eq!(std::fs::read_dir(root.path().join("attachments/Sub")).unwrap().count(), 0);
+        assert_eq!(std::fs::read_dir(root.path().join("Templates")).unwrap().count(), 0);
+        let default_inbox = post(json!({ "content": "Inbox draft" })).await.unwrap();
+        assert_eq!(default_inbox.status(), StatusCode::CREATED);
+        assert!(read_json(default_inbox).await["path"].as_str().unwrap().starts_with("inbox/"));
     }
 
     #[tokio::test]

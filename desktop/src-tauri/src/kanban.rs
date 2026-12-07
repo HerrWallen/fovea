@@ -64,6 +64,8 @@ pub struct ParsedKanbanBoardConfig {
 
 #[derive(Debug, Clone)]
 pub struct ParsedCardFrontmatter {
+    pub created: Option<String>,
+    pub skapad: Option<String>,
     pub has_bom: bool,
     pub line_ending: &'static str,
     pub has_frontmatter: bool,
@@ -567,6 +569,8 @@ pub fn parse_card_frontmatter(raw: &str) -> ParsedCardFrontmatter {
     let split = split_frontmatter(raw);
     if let Some(err) = split.split_error {
         return ParsedCardFrontmatter {
+            created: None,
+            skapad: None,
             has_bom: split.has_bom,
             line_ending: split.line_ending,
             has_frontmatter: true,
@@ -579,6 +583,8 @@ pub fn parse_card_frontmatter(raw: &str) -> ParsedCardFrontmatter {
 
     if !split.has_frontmatter {
         return ParsedCardFrontmatter {
+            created: None,
+            skapad: None,
             has_bom: split.has_bom,
             line_ending: split.line_ending,
             has_frontmatter: false,
@@ -591,6 +597,8 @@ pub fn parse_card_frontmatter(raw: &str) -> ParsedCardFrontmatter {
 
     match parse_yaml_hash(&split.yaml_raw) {
         Err(err) => ParsedCardFrontmatter {
+            created: None,
+            skapad: None,
             has_bom: split.has_bom,
             line_ending: split.line_ending,
             has_frontmatter: true,
@@ -600,6 +608,8 @@ pub fn parse_card_frontmatter(raw: &str) -> ParsedCardFrontmatter {
             yaml_error: Some(err),
         },
         Ok(None) => ParsedCardFrontmatter {
+            created: None,
+            skapad: None,
             has_bom: split.has_bom,
             line_ending: split.line_ending,
             has_frontmatter: true,
@@ -618,6 +628,12 @@ pub fn parse_card_frontmatter(raw: &str) -> ParsedCardFrontmatter {
                 _ => false,
             };
             ParsedCardFrontmatter {
+                created: hash_get(&map, "created")
+                    .and_then(Yaml::as_str)
+                    .map(|s| s.trim().to_owned()),
+                skapad: hash_get(&map, "skapad")
+                    .and_then(Yaml::as_str)
+                    .map(|s| s.trim().to_owned()),
                 has_bom: split.has_bom,
                 line_ending: split.line_ending,
                 has_frontmatter: true,

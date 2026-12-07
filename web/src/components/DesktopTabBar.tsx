@@ -1,6 +1,6 @@
 import { translate } from '../i18n/translations';
 import { useEffect, useRef, useState } from 'react';
-import { Check, ClockCounterClockwise, Kanban, Plus, Tabs, X } from '@phosphor-icons/react';
+import { Check, ClockCounterClockwise, Kanban, Plus, SquaresFour, Tabs, X } from '@phosphor-icons/react';
 import { isMarkdownFileName } from '../lib/file-types';
 import { getParentDir } from '../lib/storage';
 import {
@@ -26,6 +26,7 @@ interface DesktopTabBarProps {
 function getFolderViewIcon(kind: TabKind | undefined) {
   if (kind === 'timeline') return ClockCounterClockwise;
   if (kind === 'board') return Kanban;
+  if (kind === 'cards') return SquaresFour;
   return null;
 }
 
@@ -263,6 +264,7 @@ export function DesktopTabBar({
                     const isActive = tab.id === activeTabId;
                     const needsAttention = isTabAttentionNeeded(tab);
                     const title = getTabTitle(tab);
+                    const FolderViewIcon = getFolderViewIcon(tab.kind);
                     const parent = tab.isDraft ? '' : getParentDir(tab.path);
                     return (
                       <li
@@ -288,7 +290,7 @@ export function DesktopTabBar({
                                   aria-label={translate('desktopTabBar.conflictOrError')}
                                 />
                               )}
-                              {tab.kind === 'timeline' && <ClockCounterClockwise size={12} aria-hidden="true" />}
+                              {FolderViewIcon && <FolderViewIcon size={12} aria-hidden="true" />}
                               <span>{title}</span>
                             </span>
                             {parent && <span className="tab-overview-item-path">{parent}</span>}

@@ -303,7 +303,7 @@ export function saveExpandedDirs(dirs: Set<string>): void {
   }
 }
 
-// --- URL helpers (/?file=..., /?board=..., /?timeline=...) ---
+// --- URL helpers (/?file=..., /?board=..., /?timeline=..., /?cards=...) ---
 
 export function getFileFromUrl(): string | null {
   const params = new URLSearchParams(window.location.search);
@@ -323,6 +323,11 @@ export function getTimelineFromUrl(): string | null {
   return timeline && timeline.trim() ? timeline : null;
 }
 
+export function getCardsFromUrl(): string | null {
+  const cards = new URLSearchParams(window.location.search).get('cards');
+  return cards?.trim() ? cards : null;
+}
+
 export function buildFileUrl(filePath: string): string {
   return `/?file=${encodeURIComponent(filePath)}`;
 }
@@ -333,6 +338,10 @@ export function buildBoardUrl(boardPath: string): string {
 
 export function buildTimelineUrl(dirPath: string): string {
   return `/?timeline=${encodeURIComponent(dirPath)}`;
+}
+
+export function buildCardsUrl(dirPath: string): string {
+  return `/?cards=${encodeURIComponent(dirPath)}`;
 }
 
 export function updateFileUrl(filePath: string | null, replace = false): void {
@@ -358,7 +367,14 @@ export function updateBoardUrl(boardPath: string | null, replace = false): void 
 }
 
 export function updateTimelineUrl(dirPath: string | null, replace = false): void {
-  const nextUrl = dirPath ? buildTimelineUrl(dirPath) : '/';
+  updateFolderViewUrl(dirPath ? buildTimelineUrl(dirPath) : '/', replace);
+}
+
+export function updateCardsUrl(dirPath: string | null, replace = false): void {
+  updateFolderViewUrl(dirPath ? buildCardsUrl(dirPath) : '/', replace);
+}
+
+function updateFolderViewUrl(nextUrl: string, replace: boolean): void {
   const currentUrl = window.location.pathname + window.location.search;
   if (currentUrl === nextUrl) return;
   if (replace) {

@@ -37,6 +37,8 @@ export interface ParsedKanbanBoardConfig {
 }
 
 export interface ParsedCardFrontmatter {
+  created?: string;
+  skapad?: string;
   hasBom: boolean;
   lineEnding: '\r\n' | '\n';
   hasFrontmatter: boolean;
@@ -414,6 +416,8 @@ export function parseCardFrontmatter(raw: string): ParsedCardFrontmatter {
     (typeof archivedRaw === 'string' && archivedRaw.trim().toLowerCase() === 'true');
 
   return {
+    created: typeof obj.created === 'string' ? obj.created.trim() : undefined,
+    skapad: typeof obj.skapad === 'string' ? obj.skapad.trim() : undefined,
     hasBom: split.hasBom,
     lineEnding: split.lineEnding,
     hasFrontmatter: true,
