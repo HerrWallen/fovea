@@ -2,6 +2,12 @@
 
 User-facing highlights for each release of Fovea.
 
+## 0.1.45
+
+- Added **Markdown Templates** with a configurable templates folder, automatic `Templates/` detection, dynamic `{{date}}`, `{{time}}`, and `{{title}}` placeholders, and one-step undo when inserting into open documents.
+- Added **Reading Mode** (`⌘/Ctrl+E`) with collapsible sections, one-at-a-time or independent section controls, and clean read-only rendering for tables, callouts, code blocks, and images.
+- Introduced the new **Fovea** identity, English and Swedish language support, and the **About Fovea** dialog.
+
 ## 0.1.39
 
 - Introduced the new **Fovea** identity with a refreshed logo and typography.
