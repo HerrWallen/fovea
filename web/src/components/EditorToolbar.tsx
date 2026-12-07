@@ -55,6 +55,8 @@ interface EditorToolbarProps {
   reading: boolean;
   onToggleReading?: () => void;
   themeMode: ThemeMode;
+  bulletThreads?: boolean;
+  onToggleBulletThreads?: () => void;
   menuOpen: boolean;
   menuRef: RefObject<HTMLDivElement | null>;
   isDesktopApp?: boolean;
@@ -106,6 +108,8 @@ export function EditorToolbar({
   reading,
   onToggleReading,
   themeMode,
+  bulletThreads = true,
+  onToggleBulletThreads,
   menuOpen,
   menuRef,
   isDesktopApp = false,
@@ -619,6 +623,22 @@ export function EditorToolbar({
                   {themeMode === mode && <Check size={14} weight="bold" />}
                 </button>
               ))}
+
+              {!isDesktopApp && onToggleBulletThreads && (
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={bulletThreads}
+                  className={`dropdown-item dropdown-item-row ${bulletThreads ? 'active' : ''}`}
+                  onClick={onToggleBulletThreads}
+                >
+                  <span className="dropdown-item-left">
+                    <ListBullets size={15} weight={bulletThreads ? 'duotone' : 'regular'} />
+                    <span>{translate('settings.bulletThreads')}</span>
+                  </span>
+                  {bulletThreads && <Check size={14} weight="bold" />}
+                </button>
+              )}
 
               {!isDesktopApp && (
                 <>

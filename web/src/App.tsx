@@ -201,6 +201,7 @@ import {
   getTimelineFromUrl,
   isPathInsideDir,
   LineWidthMode,
+  loadBulletThreads,
   loadExpandedDirs,
   loadLastOpenFile,
   loadLineWidth,
@@ -213,6 +214,7 @@ import {
   pruneRecentFiles,
   pushRecentFile,
   replaceRecentFile,
+  saveBulletThreads,
   saveExpandedDirs,
   saveLastOpenFile,
   saveLineWidth,
@@ -232,6 +234,8 @@ const POLL_INTERVAL_MS = 4000;
 const AUTOSAVE_DELAY_MS = 1700;
 const TIMELINE_FOCUS_REFRESH_COOLDOWN_MS = 15_000;
 const IS_DESKTOP_APP = isTauriDesktop();
+const FINE_POINTER_QUERY = '(any-pointer: fine)';
+const FINE_HOVER_QUERY = '(hover: hover) and (pointer: fine)';
 
 type ViewportMode = 'mobile' | 'tablet' | 'desktop';
 
@@ -257,7 +261,12 @@ function getViewportMode(): ViewportMode {
 function hasFinePointer(): boolean {
   if (IS_DESKTOP_APP) return true;
   if (typeof window === 'undefined' || !window.matchMedia) return true;
-  return window.matchMedia('(any-pointer: fine)').matches;
+  return window.matchMedia(FINE_POINTER_QUERY).matches;
+}
+
+function hasFineHover(): boolean {
+  if (typeof window === 'undefined' || !window.matchMedia) return false;
+  return window.matchMedia(FINE_HOVER_QUERY).matches;
 }
 
 interface OpenDocument {
@@ -470,6 +479,7 @@ export function App() {
   // Viewport & layout state
   const [viewport, setViewport] = useState<ViewportMode>(getViewportMode);
   const [finePointer, setFinePointer] = useState<boolean>(hasFinePointer);
+  const [fineHover, setFineHover] = useState<boolean>(hasFineHover);
   const desktopHelpers = viewport !== 'mobile' && finePointer;
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(loadSidebarOpen);
   const [tabletDrawerOpen, setTabletDrawerOpen] = useState(false);
@@ -578,9 +588,11 @@ export function App() {
   const [committedAppearance, setCommittedAppearance] = useState<AppearanceSettings>(() => ({
     mode: loadThemeMode(),
     paletteId: IS_DESKTOP_APP ? loadPaletteId() : DEFAULT_PALETTE_ID,
+    bulletThreads: loadBulletThreads(),
   }));
   const [previewAppearance, setPreviewAppearance] = useState<AppearanceSettings | null>(null);
   const activeAppearance = previewAppearance ?? committedAppearance;
+  const bulletThreadsEnabled = !IS_DESKTOP_APP && !fineHover ? true : activeAppearance.bulletThreads;
   const [systemDark, setSystemDark] = useState<boolean>(() =>
     typeof window !== 'undefined' && window.matchMedia
       ? window.matchMedia('(prefers-color-scheme: dark)').matches
@@ -1084,14 +1096,26 @@ export function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, [focusMode, viewport]);
 
-  // Listen to window resize for responsive breakpoints & pointer changes
+  // Listen for responsive breakpoint and input capability changes.
   useEffect(() => {
+    const pointerQuery = window.matchMedia?.(FINE_POINTER_QUERY);
+    const hoverQuery = window.matchMedia?.(FINE_HOVER_QUERY);
+    const onPointerChange = () => setFinePointer(hasFinePointer());
+    const onHoverChange = () => setFineHover(hasFineHover());
     const onResize = () => {
       setViewport(getViewportMode());
-      setFinePointer(hasFinePointer());
+      onPointerChange();
     };
     window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
+    pointerQuery?.addEventListener('change', onPointerChange);
+    hoverQuery?.addEventListener('change', onHoverChange);
+    onPointerChange();
+    onHoverChange();
+    return () => {
+      window.removeEventListener('resize', onResize);
+      pointerQuery?.removeEventListener('change', onPointerChange);
+      hoverQuery?.removeEventListener('change', onHoverChange);
+    };
   }, []);
 
   // Close ⋯ menu on outside click or Escape
@@ -1156,10 +1180,12 @@ export function App() {
           const nextAppearance: AppearanceSettings = {
             mode: updated.themeMode,
             paletteId: normalizePaletteId(updated.paletteId),
+            bulletThreads: updated.bulletThreads,
           };
           lastConfirmedAppearanceRef.current = nextAppearance;
           saveThemeMode(nextAppearance.mode);
           savePaletteId(nextAppearance.paletteId);
+          saveBulletThreads(nextAppearance.bulletThreads);
           setDesktopSettings(updated);
           if (appearancePersistSeqRef.current === seq) {
             setCommittedAppearance(nextAppearance);
@@ -1178,6 +1204,13 @@ export function App() {
     },
     [showToast],
   );
+
+  const handleToggleBulletThreads = useCallback(() => {
+    if (IS_DESKTOP_APP) return;
+    const next = !committedAppearance.bulletThreads;
+    setCommittedAppearance((prev) => ({ ...prev, bulletThreads: next }));
+    saveBulletThreads(next);
+  }, [committedAppearance.bulletThreads]);
 
   const getAiDocMutationCount = useCallback(
     () => editorHandleRef.current?.getDocMutationCount() ?? 0,
@@ -2770,30 +2803,37 @@ export function App() {
           if (!userChangedAppearanceRef.current) {
             const filePalette = normalizePaletteId(settings.paletteId);
             const rawLocalMode = loadRawThemeMode();
+            saveBulletThreads(settings.bulletThreads);
             if (!settings.themeModePresent && !settings.corruptReset && rawLocalMode) {
-              const migratedDraft: AppearanceSettings = { mode: rawLocalMode, paletteId: filePalette };
+              const migratedDraft: AppearanceSettings = {
+                mode: rawLocalMode,
+                paletteId: filePalette,
+                bulletThreads: settings.bulletThreads,
+              };
               lastConfirmedAppearanceRef.current = migratedDraft;
               setCommittedAppearance(migratedDraft);
               savePaletteId(filePalette);
-              void updateDesktopSettings({ themeMode: rawLocalMode })
+              appearancePersistChainRef.current = updateDesktopSettings({ themeMode: rawLocalMode })
                 .then((migrated) => {
+                  if (userChangedAppearanceRef.current) return;
                   const confirmed: AppearanceSettings = {
                     mode: migrated.themeMode,
                     paletteId: normalizePaletteId(migrated.paletteId),
+                    bulletThreads: migrated.bulletThreads,
                   };
                   lastConfirmedAppearanceRef.current = confirmed;
                   saveThemeMode(confirmed.mode);
                   savePaletteId(confirmed.paletteId);
-                  if (!userChangedAppearanceRef.current) {
-                    setDesktopSettings(migrated);
-                    setCommittedAppearance(confirmed);
-                  }
+                  saveBulletThreads(confirmed.bulletThreads);
+                  setDesktopSettings(migrated);
+                  setCommittedAppearance(confirmed);
                 })
                 .catch(() => {});
             } else {
               const confirmed: AppearanceSettings = {
                 mode: settings.themeMode,
                 paletteId: filePalette,
+                bulletThreads: settings.bulletThreads,
               };
               lastConfirmedAppearanceRef.current = confirmed;
               setCommittedAppearance(confirmed);
@@ -5662,16 +5702,19 @@ export function App() {
       setDesktopSettingsError(null);
       try {
         if (hasGeneralChanges) {
+          await appearancePersistChainRef.current;
           const updated = await updateDesktopSettings(input);
           setDesktopSettings(updated);
           const nextAppearance: AppearanceSettings = {
             mode: updated.themeMode,
             paletteId: normalizePaletteId(updated.paletteId),
+            bulletThreads: updated.bulletThreads,
           };
           lastConfirmedAppearanceRef.current = nextAppearance;
           setCommittedAppearance(nextAppearance);
           saveThemeMode(nextAppearance.mode);
           savePaletteId(nextAppearance.paletteId);
+          saveBulletThreads(nextAppearance.bulletThreads);
           if (hasFolderChanges && updated.mainFolderStatus === 'ok') {
             void refreshIndex();
           }
@@ -6393,6 +6436,8 @@ export function App() {
             reading={reading}
             onToggleReading={canRead ? () => void toggleReading() : undefined}
             themeMode={activeAppearance.mode}
+            bulletThreads={activeAppearance.bulletThreads}
+            onToggleBulletThreads={!IS_DESKTOP_APP && fineHover ? handleToggleBulletThreads : undefined}
             menuOpen={menuOpen}
             menuRef={menuRef}
             isDesktopApp={IS_DESKTOP_APP}
@@ -6889,6 +6934,8 @@ export function App() {
                         }
                         readOnly={Boolean(doc.readOnly)}
                         isCodeFont={!doc.isDraft && isCodeFontTextFile(doc.name)}
+                        bulletThreadsEnabled={!reading && bulletThreadsEnabled}
+                        bulletThreadsHover={fineHover}
                         lineWidth={lineWidth}
                         focusMode={focusMode}
                         typewriterMode={typewriterMode}

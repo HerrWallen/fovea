@@ -1,0 +1,88 @@
+.cm-editor .cm-line.cm-bt-line {
+  position: relative;
+  padding-left: calc(2px + var(--cm-bt-hang, 0px));
+  text-indent: calc(-1 * var(--cm-bt-hang, 0px));
+}
+
+.cm-bt-line > * {
+  text-indent: 0;
+}
+
+.cm-bt-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+}
+
+.cm-bt-rail,
+.cm-bt-elbow,
+.cm-bt-stem {
+  --cm-bt-color: var(--sm-border-strong);
+  position: absolute;
+}
+
+@supports (color: color-mix(in srgb, black, white)) {
+  .cm-bt-none {
+    --cm-bt-color: color-mix(in srgb, var(--sm-border-strong) 55%, var(--sm-faint));
+  }
+}
+
+.cm-bt-cursor {
+  --cm-bt-color: var(--sm-thread-active);
+  z-index: 1;
+}
+
+.cm-bt-hover {
+  --cm-bt-color: var(--sm-thread-hover);
+  z-index: 2;
+}
+
+.cm-bt-rail,
+.cm-bt-stem {
+  bottom: 0;
+  margin-left: -1.5px;
+  border-left: 3px solid var(--cm-bt-color);
+}
+
+.cm-bt-rail {
+  top: 0;
+}
+
+.cm-bt-elbow {
+  top: 0;
+  margin-left: -1.5px;
+  height: calc(var(--cm-bt-joint) + 1.5px);
+  box-sizing: border-box;
+  border: solid var(--cm-bt-color);
+  border-width: 0 0 3px 3px;
+  border-bottom-left-radius: 8px;
+}
+
+.cm-bt-join-bullet {
+  --cm-bt-joint: var(--cm-bt-bullet-y, calc(0.825em + 1px));
+}
+
+.cm-bt-join-checkbox {
+  --cm-bt-joint: var(--cm-bt-checkbox-y, calc(0.825em + 1px));
+}
+
+.cm-bt-stem.cm-bt-join-bullet {
+  top: calc(var(--cm-bt-joint) + 2px);
+}
+
+.cm-bt-stem.cm-bt-join-checkbox {
+  top: var(--cm-bt-checkbox-bottom, calc(0.825em + 8.5px));
+}
+
+.cm-bt-cursor-bullet .cm-md-bullet {
+  color: var(--sm-thread-active);
+}
+
+.cm-bt-hover-bullet .cm-md-bullet {
+  color: var(--sm-thread-hover);
+}
+
+.cm-list-gutter-controls {
+  z-index: 2;
+}

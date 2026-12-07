@@ -5,6 +5,7 @@ const SIDEBAR_OPEN_KEY = 'fovea:sidebar-open';
 const EXPANDED_DIRS_KEY = 'fovea:expanded-dirs';
 const THEME_MODE_KEY = 'fovea:theme-mode';
 const PALETTE_ID_KEY = 'fovea:palette';
+const BULLET_THREADS_KEY = 'fovea:bullet-threads';
 const LINE_WIDTH_KEY = 'fovea:line-width';
 const LAST_OPEN_FILE_KEY = 'fovea:last-open-file';
 const ZOOMED_DIR_KEY = 'fovea:zoomed-dir';
@@ -74,9 +75,9 @@ export function clearZoomedDir(
   }
 }
 
-export function loadLastOpenFile(storage: Pick<Storage, 'getItem'> = localStorage): string | null {
+export function loadLastOpenFile(storage?: Pick<Storage, 'getItem'>): string | null {
   try {
-    const raw = storage.getItem(LAST_OPEN_FILE_KEY);
+    const raw = (storage ?? localStorage).getItem(LAST_OPEN_FILE_KEY);
     return raw && raw.trim() ? raw.trim() : null;
   } catch {
     return null;
@@ -85,18 +86,18 @@ export function loadLastOpenFile(storage: Pick<Storage, 'getItem'> = localStorag
 
 export function saveLastOpenFile(
   filePath: string,
-  storage: Pick<Storage, 'setItem'> = localStorage,
+  storage?: Pick<Storage, 'setItem'>,
 ): void {
   try {
-    storage.setItem(LAST_OPEN_FILE_KEY, filePath);
+    (storage ?? localStorage).setItem(LAST_OPEN_FILE_KEY, filePath);
   } catch {
     // Ignore
   }
 }
 
-export function clearLastOpenFile(storage: Pick<Storage, 'removeItem'> = localStorage): void {
+export function clearLastOpenFile(storage?: Pick<Storage, 'removeItem'>): void {
   try {
-    storage.removeItem(LAST_OPEN_FILE_KEY);
+    (storage ?? localStorage).removeItem(LAST_OPEN_FILE_KEY);
   } catch {
     // Ignore
   }
@@ -143,6 +144,22 @@ export function savePaletteId(paletteId: PaletteId): void {
   }
 }
 
+export function loadBulletThreads(storage?: Pick<Storage, 'getItem'>): boolean {
+  try {
+    return (storage ?? localStorage).getItem(BULLET_THREADS_KEY) !== 'false';
+  } catch {
+    return true;
+  }
+}
+
+export function saveBulletThreads(enabled: boolean, storage?: Pick<Storage, 'setItem'>): void {
+  try {
+    (storage ?? localStorage).setItem(BULLET_THREADS_KEY, String(enabled));
+  } catch {
+    // Ignore restricted localStorage access.
+  }
+}
+
 export function loadLineWidth(): LineWidthMode {
   try {
     const raw = localStorage.getItem(LINE_WIDTH_KEY);
@@ -167,10 +184,10 @@ function recentFilesKey(scopeKey?: string | null): string {
 
 export function loadRecentFiles(
   scopeKey?: string | null,
-  storage: Pick<Storage, 'getItem'> = localStorage,
+  storage?: Pick<Storage, 'getItem'>,
 ): string[] {
   try {
-    const raw = storage.getItem(recentFilesKey(scopeKey));
+    const raw = (storage ?? localStorage).getItem(recentFilesKey(scopeKey));
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
@@ -182,11 +199,11 @@ export function loadRecentFiles(
 export function saveRecentFiles(
   paths: string[],
   scopeKey?: string | null,
-  storage: Pick<Storage, 'setItem'> = localStorage,
+  storage?: Pick<Storage, 'setItem'>,
 ): string[] {
   const trimmed = paths.slice(0, MAX_RECENT_FILES);
   try {
-    storage.setItem(recentFilesKey(scopeKey), JSON.stringify(trimmed));
+    (storage ?? localStorage).setItem(recentFilesKey(scopeKey), JSON.stringify(trimmed));
   } catch {
     // Ignore quota errors
   }
@@ -197,7 +214,7 @@ export function pushRecentFile(
   current: string[],
   filePath: string,
   scopeKey?: string | null,
-  storage: Pick<Storage, 'setItem'> = localStorage,
+  storage?: Pick<Storage, 'setItem'>,
 ): string[] {
   const next = [filePath, ...current.filter((p) => p !== filePath)];
   return saveRecentFiles(next, scopeKey, storage);
@@ -208,7 +225,7 @@ export function replaceRecentFile(
   oldPath: string,
   newPath: string,
   scopeKey?: string | null,
-  storage: Pick<Storage, 'setItem'> = localStorage,
+  storage?: Pick<Storage, 'setItem'>,
 ): string[] {
   const next = current.map((p) => (p === oldPath ? newPath : p));
   // Deduplicate keeping first occurrence
@@ -220,7 +237,7 @@ export function pruneRecentFiles(
   current: string[],
   existingFiles: Set<string>,
   scopeKey?: string | null,
-  storage: Pick<Storage, 'setItem'> = localStorage,
+  storage?: Pick<Storage, 'setItem'>,
 ): string[] {
   const filtered = current.filter((p) => existingFiles.has(p));
   if (filtered.length !== current.length) {

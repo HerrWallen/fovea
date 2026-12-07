@@ -33,10 +33,11 @@ export interface QueueWriteResult {
 }
 
 function getDefaultStorage(): StorageLike | null {
-  if (typeof globalThis !== 'undefined' && 'localStorage' in globalThis) {
-    return globalThis.localStorage;
+  try {
+    return globalThis.localStorage ?? null;
+  } catch {
+    return null;
   }
-  return null;
 }
 
 function isValidQueueItem(raw: unknown): raw is SaveQueueItem {

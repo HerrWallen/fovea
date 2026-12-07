@@ -30,7 +30,7 @@ import {
 
 const toggleFoldLineEffect = StateEffect.define<number>(); // 1-based line number
 
-const foldedLinesField = StateField.define<Set<number>>({
+export const foldedLinesField = StateField.define<Set<number>>({
   create() {
     return new Set<number>();
   },

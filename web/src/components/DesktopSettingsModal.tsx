@@ -33,6 +33,7 @@ import type { ThemeMode } from '../lib/storage';
 export interface AppearanceSettings {
   mode: ThemeMode;
   paletteId: PaletteId;
+  bulletThreads: boolean;
 }
 
 type SettingsTabId = 'general' | 'appearance' | 'ai';
@@ -112,6 +113,7 @@ export function DesktopSettingsModal({
   const [draftPaletteId, setDraftPaletteId] = useState<PaletteId>(
     normalizePaletteId(committedAppearance.paletteId),
   );
+  const [draftBulletThreads, setDraftBulletThreads] = useState(committedAppearance.bulletThreads);
   const [aiDraft, setAiDraft] = useState<AiDraftMap>(() => buildInitialAiDraft(aiConfig));
 
   const chatGpt = aiConfig?.providers.find((provider) => provider.id === 'chatgpt');
@@ -219,7 +221,17 @@ export function DesktopSettingsModal({
   const updateAppearanceDraft = (nextMode: ThemeMode, nextPaletteId: PaletteId) => {
     setDraftMode(nextMode);
     setDraftPaletteId(nextPaletteId);
-    onPreviewAppearance({ mode: nextMode, paletteId: nextPaletteId });
+    onPreviewAppearance({
+      mode: nextMode,
+      paletteId: nextPaletteId,
+      bulletThreads: draftBulletThreads,
+    });
+  };
+
+  const toggleBulletThreads = () => {
+    const next = !draftBulletThreads;
+    setDraftBulletThreads(next);
+    onPreviewAppearance({ mode: draftMode, paletteId: draftPaletteId, bulletThreads: next });
   };
 
   const handleSubmit = (e: FormEvent) => {
@@ -247,6 +259,9 @@ export function DesktopSettingsModal({
     }
     if (draftPaletteId !== committedAppearance.paletteId) {
       payload.paletteId = draftPaletteId;
+    }
+    if (draftBulletThreads !== committedAppearance.bulletThreads) {
+      payload.bulletThreads = draftBulletThreads;
     }
 
     const aiProvidersUpdates: UpdateAiProviderInput[] = [];
@@ -662,6 +677,30 @@ export function DesktopSettingsModal({
                       );
                     })}
                   </div>
+                </div>
+
+                <div className="desktop-settings-field">
+                  <span className="desktop-settings-label" id="desktop-settings-bullet-threads-label">
+                    {translate('settings.bulletThreads')}
+                  </span>
+                  <div className="desktop-settings-segmented">
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={draftBulletThreads}
+                      aria-labelledby="desktop-settings-bullet-threads-label"
+                      aria-describedby="desktop-settings-bullet-threads-hint"
+                      className={`desktop-settings-segment-btn ${draftBulletThreads ? 'is-active' : ''}`}
+                      style={{ gridColumn: '1 / -1' }}
+                      onClick={toggleBulletThreads}
+                      disabled={busy}
+                    >
+                      {translate(draftBulletThreads ? 'settings.on' : 'settings.off')}
+                    </button>
+                  </div>
+                  <span className="desktop-settings-hint" id="desktop-settings-bullet-threads-hint">
+                    {translate('settings.bulletThreadsHint')}
+                  </span>
                 </div>
 
                 <div className="desktop-settings-field">

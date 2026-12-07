@@ -164,6 +164,35 @@ function checkVariantContrast(label: string, tokens: PaletteTokens) {
   const accent = parseColor(tokens['--sm-accent']);
   const infoAccentDist = Math.hypot(infoFg.r - accent.r, infoFg.g - accent.g, infoFg.b - accent.b);
   expect(infoAccentDist, `${label} info-fg vs accent distance`).toBeGreaterThanOrEqual(40);
+
+  const threadActive = parseColor(tokens['--sm-thread-active']);
+  const threadHover = parseColor(tokens['--sm-thread-hover']);
+  const threadHoverAccentDistance = Math.hypot(
+    threadHover.r - accent.r,
+    threadHover.g - accent.g,
+    threadHover.b - accent.b,
+  );
+  const threadActiveHoverDistance = Math.hypot(
+    threadActive.r - threadHover.r,
+    threadActive.g - threadHover.g,
+    threadActive.b - threadHover.b,
+  );
+  expect(
+    contrastRatio(threadActive, paper),
+    `${label} --sm-thread-active vs --sm-paper`,
+  ).toBeGreaterThanOrEqual(3);
+  expect(
+    contrastRatio(threadHover, paper),
+    `${label} --sm-thread-hover vs --sm-paper`,
+  ).toBeGreaterThanOrEqual(3);
+  expect(
+    threadHoverAccentDistance,
+    `${label} --sm-thread-hover vs --sm-accent RGB distance`,
+  ).toBeGreaterThanOrEqual(50);
+  expect(
+    threadActiveHoverDistance,
+    `${label} --sm-thread-active vs --sm-thread-hover RGB distance`,
+  ).toBeGreaterThanOrEqual(50);
 }
 
 describe('Paletter och WCAG-kontrast', () => {

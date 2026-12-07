@@ -63,6 +63,8 @@ pub struct StoredSettings {
     /// Selected palette ID (e.g. "salvia", "nord", "gruvbox").
     #[serde(default)]
     pub palette_id: Option<String>,
+    #[serde(default)]
+    pub bullet_threads: Option<bool>,
     /// Preferred way to open .excalidraw.svg sketches ("modal" | "tab").
     #[serde(default)]
     pub excalidraw_open_mode: Option<String>,
@@ -84,6 +86,7 @@ pub struct DesktopSettingsResponse {
     pub theme_mode_configured: bool,
     pub theme_mode_present: bool,
     pub palette_id: String,
+    pub bullet_threads: bool,
     pub excalidraw_open_mode: String,
     pub corrupt_reset: bool,
 }
@@ -99,6 +102,7 @@ pub struct UpdateSettingsInput {
     pub focus_with_typewriter: Option<bool>,
     pub theme_mode: Option<String>,
     pub palette_id: Option<String>,
+    pub bullet_threads: Option<bool>,
     pub excalidraw_open_mode: Option<String>,
 }
 
@@ -158,6 +162,7 @@ impl ResolvedFolderState {
             theme_mode_configured: self.stored.theme_mode.is_some(),
             theme_mode_present: self.theme_mode_present || self.stored.theme_mode.is_some(),
             palette_id,
+            bullet_threads: self.stored.bullet_threads.unwrap_or(true),
             excalidraw_open_mode,
             corrupt_reset: self.corrupt_reset,
         }
@@ -258,6 +263,7 @@ pub fn load_stored_settings_with_status(config_dir: &Path) -> LoadedStoredSettin
             .and_then(|v| v.as_str())
             .filter(|p| is_valid_palette_id(p))
             .map(str::to_string),
+        bullet_threads: map.get("bulletThreads").and_then(|v| v.as_bool()),
         excalidraw_open_mode: map
             .get("excalidrawOpenMode")
             .and_then(|v| v.as_str())
@@ -570,6 +576,10 @@ pub fn apply_settings_update(
         next.palette_id = Some(trimmed.to_string());
     }
 
+    if let Some(bullet_threads) = input.bullet_threads {
+        next.bullet_threads = Some(bullet_threads);
+    }
+
     if let Some(raw_mode) = input.excalidraw_open_mode {
         let trimmed = raw_mode.trim();
         if !is_valid_excalidraw_open_mode(trimmed) {
@@ -823,12 +833,14 @@ mod tests {
         assert!(!loaded.stored.focus_with_typewriter);
         assert!(loaded.stored.theme_mode.is_none());
         assert!(loaded.stored.palette_id.is_none());
+        assert!(loaded.stored.bullet_threads.is_none());
         let resp = resolve_settings(loaded.stored).to_response();
         assert_eq!(resp.language, Language::En);
         assert_eq!(resp.theme_mode, "system");
         assert!(!resp.theme_mode_configured);
         assert!(!resp.theme_mode_present);
         assert_eq!(resp.palette_id, "salvia");
+        assert!(resp.bullet_threads);
     }
 
     #[test]
@@ -868,9 +880,11 @@ mod tests {
             "mainFolder": "/tmp/anteckningar",
             "inboxDir": "inbox",
             "assetsDir": "bilder",
+            "templatesDir": "mallar",
             "focusWithTypewriter": true,
             "themeMode": 42,
-            "paletteId": "OKAND PALETT!"
+            "paletteId": "OKAND PALETT!",
+            "bulletThreads": "nope"
         }"#;
         fs::write(settings_file_path(cfg_dir.path()), weird_json).unwrap();
 
@@ -883,9 +897,11 @@ mod tests {
         );
         assert_eq!(loaded.stored.inbox_dir.as_deref(), Some("inbox"));
         assert_eq!(loaded.stored.assets_dir.as_deref(), Some("bilder"));
+        assert_eq!(loaded.stored.templates_dir.as_deref(), Some("mallar"));
         assert!(loaded.stored.focus_with_typewriter);
         assert!(loaded.stored.theme_mode.is_none());
         assert!(loaded.stored.palette_id.is_none());
+        assert!(loaded.stored.bullet_threads.is_none());
 
         let mut resolved = resolve_settings(loaded.stored);
         resolved.theme_mode_present = loaded.theme_mode_present;
@@ -895,6 +911,36 @@ mod tests {
         assert!(!resp.theme_mode_configured);
         assert!(resp.theme_mode_present);
         assert_eq!(resp.palette_id, "salvia");
+        assert!(resp.bullet_threads);
+    }
+
+    #[test]
+    fn persists_disabled_bullet_threads_across_partial_updates() {
+        let cfg_dir = TempDir::new().unwrap();
+        let input = serde_json::from_str(r#"{"bulletThreads":false}"#).unwrap();
+        let updated = apply_settings_update(&StoredSettings::default(), input).unwrap();
+        assert_eq!(updated.stored.bullet_threads, Some(false));
+        assert_eq!(
+            serde_json::to_value(updated.to_response()).unwrap()["bulletThreads"],
+            false
+        );
+        save_stored_settings(cfg_dir.path(), &updated.stored).unwrap();
+
+        let reloaded = load_stored_settings(cfg_dir.path());
+        assert_eq!(reloaded.bullet_threads, Some(false));
+        let partial = apply_settings_update(
+            &reloaded,
+            UpdateSettingsInput {
+                theme_mode: Some("dark".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        save_stored_settings(cfg_dir.path(), &partial.stored).unwrap();
+
+        let response = resolve_settings(load_stored_settings(cfg_dir.path())).to_response();
+        assert_eq!(response.theme_mode, "dark");
+        assert!(!response.bullet_threads);
     }
 
     #[test]

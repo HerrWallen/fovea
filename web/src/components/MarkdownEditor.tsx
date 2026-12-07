@@ -9,6 +9,7 @@ import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { ApiError, uploadAsset, UploadedAssetResponse } from '../api';
 import { aiSelectionIndicator, setAiPromptOpenEffect } from '../editor/aiSelectionIndicator';
 import { computeListIndentTransaction, createAutoPairsExtension } from '../editor/autoPairs';
+import { createBulletThreadsExtension } from '../editor/bulletThreads';
 import {
   computeReplaceContentTransaction,
   externalReloadAnnotation,
@@ -147,6 +148,8 @@ interface MarkdownEditorProps {
   /** 'markdown' (Live Preview + formatting) or 'plain-text' (raw text without Markdown extensions). */
   mode?: 'markdown' | 'plain-text';
   readOnly?: boolean;
+  bulletThreadsEnabled?: boolean;
+  bulletThreadsHover?: boolean;
   isCodeFont?: boolean;
   lineWidth: LineWidthMode;
   focusMode: boolean;
@@ -262,6 +265,8 @@ export function MarkdownEditor({
   initialContent,
   mode = 'markdown',
   readOnly = false,
+  bulletThreadsEnabled = true,
+  bulletThreadsHover = false,
   isCodeFont = false,
   lineWidth,
   focusMode,
@@ -312,6 +317,7 @@ export function MarkdownEditor({
   const focusCompartmentRef = useRef<Compartment>(new Compartment());
   const typewriterCompartmentRef = useRef<Compartment>(new Compartment());
   const desktopHelpersCompartmentRef = useRef<Compartment>(new Compartment());
+  const bulletThreadsCompartmentRef = useRef(new Compartment());
   const uploadSeqRef = useRef(0);
   const lastShiftPasteAtRef = useRef(0);
   const externalReloadCountRef = useRef(0);
@@ -1008,6 +1014,10 @@ export function MarkdownEditor({
               createRichCopyExtension(),
             ]
           : []),
+        bulletThreadsCompartmentRef.current.of(createBulletThreadsExtension(
+          isMarkdown && bulletThreadsEnabled,
+          bulletThreadsHover && !readOnly,
+        )),
         createDocSearchExtension(),
         ...(isMarkdown && !readOnly
           ? [
@@ -1609,6 +1619,15 @@ export function MarkdownEditor({
       ),
     });
   }, [desktopHelpers]);
+
+  useEffect(() => {
+    viewRef.current?.dispatch({
+      effects: bulletThreadsCompartmentRef.current.reconfigure(createBulletThreadsExtension(
+        mode === 'markdown' && bulletThreadsEnabled,
+        bulletThreadsHover && !readOnly,
+      )),
+    });
+  }, [mode, readOnly, bulletThreadsEnabled, bulletThreadsHover]);
 
   // Execute pending scroll-to-line jump after opening a content-search hit
   useEffect(() => {

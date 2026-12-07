@@ -70,7 +70,7 @@ interface FrontmatterRange {
   fieldCount: number;
 }
 
-function detectFrontmatter(doc: EditorState['doc']): FrontmatterRange | null {
+export function detectFrontmatter(doc: EditorState['doc']): FrontmatterRange | null {
   if (doc.lines < 3) return null;
   const firstLine = doc.line(1);
   if (firstLine.text.trim() !== '---') return null;
@@ -818,8 +818,6 @@ function buildLivePreviewDecorations(
       if (isInsideCode(line.from, line.to)) continue;
 
       const text = line.text;
-      const lineActive = isLineActive(state, line.from, line.to);
-
       // 2.0 Visual indentation boost for nested list lines (proportional sans-serif spaces are very narrow)
       const listIndentMatch = text.match(/^([ \t]+)(?:[-*+]|\d+\.)\s/);
       if (listIndentMatch) {
@@ -830,7 +828,7 @@ function buildLivePreviewDecorations(
         const extraPx = indentWidth * 8;
         decos.push(
           Decoration.line({
-            attributes: { style: `padding-left: ${2 + extraPx}px` },
+            attributes: { style: `padding-left: calc(${2 + extraPx}px + var(--cm-bt-hang, 0px))` },
           }).range(line.from),
         );
       }
@@ -865,7 +863,8 @@ function buildLivePreviewDecorations(
           const indentLen = bulletMatch[1].length;
           const markerStart = line.from + indentLen;
           const markerEnd = markerStart + 1;
-          if (!lineActive) {
+          const cursorInMarker = isSelectionOverlapping(state, markerStart, markerEnd);
+          if (!cursorInMarker) {
             addReplace(
               markerStart,
               markerEnd,
