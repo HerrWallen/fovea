@@ -10,7 +10,12 @@ use crate::fs_service::{validate_relative_dir_path, ApiError};
 pub const DEFAULT_ASSETS_DIR: &str = "attachments";
 pub const DEFAULT_THEME_MODE: &str = "system";
 pub const DEFAULT_PALETTE_ID: &str = "salvia";
+pub const DEFAULT_SMOOTH_CURSOR: &str = "normal";
 pub const DEFAULT_EXCALIDRAW_OPEN_MODE: &str = "modal";
+
+pub fn is_valid_smooth_cursor(mode: &str) -> bool {
+    matches!(mode, "off" | "fast" | "normal" | "smooth")
+}
 
 pub fn is_valid_excalidraw_open_mode(mode: &str) -> bool {
     matches!(mode, "modal" | "tab")
@@ -65,6 +70,9 @@ pub struct StoredSettings {
     pub palette_id: Option<String>,
     #[serde(default)]
     pub bullet_threads: Option<bool>,
+    /// Preferred smooth cursor mode ("off" | "fast" | "normal" | "smooth").
+    #[serde(default)]
+    pub smooth_cursor: Option<String>,
     /// Preferred way to open .excalidraw.svg sketches ("modal" | "tab").
     #[serde(default)]
     pub excalidraw_open_mode: Option<String>,
@@ -87,6 +95,7 @@ pub struct DesktopSettingsResponse {
     pub theme_mode_present: bool,
     pub palette_id: String,
     pub bullet_threads: bool,
+    pub smooth_cursor: String,
     pub excalidraw_open_mode: String,
     pub corrupt_reset: bool,
 }
@@ -103,6 +112,7 @@ pub struct UpdateSettingsInput {
     pub theme_mode: Option<String>,
     pub palette_id: Option<String>,
     pub bullet_threads: Option<bool>,
+    pub smooth_cursor: Option<String>,
     pub excalidraw_open_mode: Option<String>,
 }
 
@@ -148,6 +158,13 @@ impl ResolvedFolderState {
             .filter(|m| is_valid_excalidraw_open_mode(m))
             .unwrap_or(DEFAULT_EXCALIDRAW_OPEN_MODE)
             .to_string();
+        let smooth_cursor = self
+            .stored
+            .smooth_cursor
+            .as_deref()
+            .filter(|m| is_valid_smooth_cursor(m))
+            .unwrap_or(DEFAULT_SMOOTH_CURSOR)
+            .to_string();
         DesktopSettingsResponse {
             language: self.stored.language,
             main_folder: self.stored.main_folder.clone(),
@@ -163,6 +180,7 @@ impl ResolvedFolderState {
             theme_mode_present: self.theme_mode_present || self.stored.theme_mode.is_some(),
             palette_id,
             bullet_threads: self.stored.bullet_threads.unwrap_or(true),
+            smooth_cursor,
             excalidraw_open_mode,
             corrupt_reset: self.corrupt_reset,
         }
@@ -264,6 +282,11 @@ pub fn load_stored_settings_with_status(config_dir: &Path) -> LoadedStoredSettin
             .filter(|p| is_valid_palette_id(p))
             .map(str::to_string),
         bullet_threads: map.get("bulletThreads").and_then(|v| v.as_bool()),
+        smooth_cursor: map
+            .get("smoothCursor")
+            .and_then(|v| v.as_str())
+            .filter(|m| is_valid_smooth_cursor(m))
+            .map(str::to_string),
         excalidraw_open_mode: map
             .get("excalidrawOpenMode")
             .and_then(|v| v.as_str())
@@ -578,6 +601,18 @@ pub fn apply_settings_update(
 
     if let Some(bullet_threads) = input.bullet_threads {
         next.bullet_threads = Some(bullet_threads);
+    }
+
+    if let Some(raw_smooth_cursor) = input.smooth_cursor {
+        let trimmed = raw_smooth_cursor.trim();
+        if !is_valid_smooth_cursor(trimmed) {
+            return Err(ApiError::new(
+                400,
+                "invalid_smooth_cursor",
+                "Ogiltigt läge för mjuk markör. Tillåtna värden är off, fast, normal eller smooth.",
+            ));
+        }
+        next.smooth_cursor = Some(trimmed.to_string());
     }
 
     if let Some(raw_mode) = input.excalidraw_open_mode {
@@ -1066,5 +1101,76 @@ mod tests {
             assert_eq!(err.status, 500);
             assert_eq!(fs::read(&corrupt_path).unwrap(), b"not-json");
         }
+    }
+
+    #[test]
+    fn smooth_cursor_defaults_to_normal_when_missing_or_invalid() {
+        let cfg_dir = TempDir::new().unwrap();
+        let legacy_json = r#"{
+            "mainFolder": "/tmp/anteckningar",
+            "themeMode": "light",
+            "paletteId": "nord"
+        }"#;
+        fs::write(settings_file_path(cfg_dir.path()), legacy_json).unwrap();
+
+        let loaded = load_stored_settings_with_status(cfg_dir.path());
+        assert!(!loaded.corrupt_reset);
+        assert!(loaded.stored.smooth_cursor.is_none());
+        let resp = resolve_settings(loaded.stored).to_response();
+        assert_eq!(resp.smooth_cursor, "normal");
+
+        let invalid_json = r#"{
+            "mainFolder": "/tmp/anteckningar",
+            "smoothCursor": 123
+        }"#;
+        fs::write(settings_file_path(cfg_dir.path()), invalid_json).unwrap();
+        let loaded_invalid = load_stored_settings_with_status(cfg_dir.path());
+        assert!(!loaded_invalid.corrupt_reset);
+        assert!(loaded_invalid.stored.smooth_cursor.is_none());
+        assert_eq!(
+            loaded_invalid.stored.main_folder.as_deref(),
+            Some("/tmp/anteckningar")
+        );
+        assert_eq!(
+            resolve_settings(loaded_invalid.stored).to_response().smooth_cursor,
+            "normal"
+        );
+    }
+
+    #[test]
+    fn smooth_cursor_persists_across_partial_updates_and_rejects_invalid_values() {
+        let cfg_dir = TempDir::new().unwrap();
+        let input = serde_json::from_str(r#"{"smoothCursor":"fast"}"#).unwrap();
+        let updated = apply_settings_update(&StoredSettings::default(), input).unwrap();
+        assert_eq!(updated.stored.smooth_cursor.as_deref(), Some("fast"));
+        assert_eq!(
+            serde_json::to_value(updated.to_response()).unwrap()["smoothCursor"],
+            "fast"
+        );
+        save_stored_settings(cfg_dir.path(), &updated.stored).unwrap();
+
+        let reloaded = load_stored_settings(cfg_dir.path());
+        let partial = apply_settings_update(
+            &reloaded,
+            UpdateSettingsInput {
+                theme_mode: Some("dark".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        save_stored_settings(cfg_dir.path(), &partial.stored).unwrap();
+
+        let response = resolve_settings(load_stored_settings(cfg_dir.path())).to_response();
+        assert_eq!(response.theme_mode, "dark");
+        assert_eq!(response.smooth_cursor, "fast");
+
+        let invalid = apply_settings_update(
+            &reloaded,
+            UpdateSettingsInput {
+                smooth_cursor: Some("turbo".to_string()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(invalid.unwrap_err().status, 400);
     }
 }

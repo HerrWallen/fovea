@@ -6,6 +6,7 @@ const EXPANDED_DIRS_KEY = 'fovea:expanded-dirs';
 const THEME_MODE_KEY = 'fovea:theme-mode';
 const PALETTE_ID_KEY = 'fovea:palette';
 const BULLET_THREADS_KEY = 'fovea:bullet-threads';
+const SMOOTH_CURSOR_KEY = 'fovea:smooth-cursor';
 const LINE_WIDTH_KEY = 'fovea:line-width';
 const LAST_OPEN_FILE_KEY = 'fovea:last-open-file';
 const ZOOMED_DIR_KEY = 'fovea:zoomed-dir';
@@ -155,6 +156,22 @@ export function loadBulletThreads(storage?: Pick<Storage, 'getItem'>): boolean {
 export function saveBulletThreads(enabled: boolean, storage?: Pick<Storage, 'setItem'>): void {
   try {
     (storage ?? localStorage).setItem(BULLET_THREADS_KEY, String(enabled));
+  } catch {
+    // Ignore restricted localStorage access.
+  }
+}
+
+export function loadSmoothCursor(storage?: Pick<Storage, 'getItem'>): boolean {
+  try {
+    return (storage ?? localStorage).getItem(SMOOTH_CURSOR_KEY) !== 'false';
+  } catch {
+    return true;
+  }
+}
+
+export function saveSmoothCursor(enabled: boolean, storage?: Pick<Storage, 'setItem'>): void {
+  try {
+    (storage ?? localStorage).setItem(SMOOTH_CURSOR_KEY, String(enabled));
   } catch {
     // Ignore restricted localStorage access.
   }

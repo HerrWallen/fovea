@@ -189,6 +189,10 @@ import {
   SaveQueueItem,
 } from './lib/save-queue';
 import {
+  normalizeSmoothCursorMode,
+  resolveEffectiveSmoothCursorMode,
+} from './editor/smoothCursor';
+import {
   buildFileTree,
   buildFileUrl,
   buildTimelineUrl,
@@ -209,6 +213,7 @@ import {
   loadRawThemeMode,
   loadRecentFiles,
   loadSidebarOpen,
+  loadSmoothCursor,
   loadThemeMode,
   loadZoomedDir,
   pruneRecentFiles,
@@ -218,6 +223,7 @@ import {
   saveExpandedDirs,
   saveLastOpenFile,
   saveLineWidth,
+  saveSmoothCursor,
   savePaletteId,
   saveRecentFiles,
   saveSidebarOpen,
@@ -589,10 +595,21 @@ export function App() {
     mode: loadThemeMode(),
     paletteId: IS_DESKTOP_APP ? loadPaletteId() : DEFAULT_PALETTE_ID,
     bulletThreads: loadBulletThreads(),
+    smoothCursor: IS_DESKTOP_APP ? 'normal' : loadSmoothCursor() ? 'normal' : 'off',
   }));
   const [previewAppearance, setPreviewAppearance] = useState<AppearanceSettings | null>(null);
   const activeAppearance = previewAppearance ?? committedAppearance;
   const bulletThreadsEnabled = !IS_DESKTOP_APP && !fineHover ? true : activeAppearance.bulletThreads;
+  const [prefersReducedMotion, setPrefersReducedMotion] = useState<boolean>(() =>
+    typeof window !== 'undefined' && window.matchMedia
+      ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      : false,
+  );
+  const effectiveSmoothCursorMode = resolveEffectiveSmoothCursorMode({
+    isDesktopViewport: viewport === 'desktop' && finePointer,
+    reducedMotion: prefersReducedMotion,
+    mode: activeAppearance.smoothCursor,
+  });
   const [systemDark, setSystemDark] = useState<boolean>(() =>
     typeof window !== 'undefined' && window.matchMedia
       ? window.matchMedia('(prefers-color-scheme: dark)').matches
@@ -1100,8 +1117,11 @@ export function App() {
   useEffect(() => {
     const pointerQuery = window.matchMedia?.(FINE_POINTER_QUERY);
     const hoverQuery = window.matchMedia?.(FINE_HOVER_QUERY);
+    const reducedMotionQuery = window.matchMedia?.('(prefers-reduced-motion: reduce)');
     const onPointerChange = () => setFinePointer(hasFinePointer());
     const onHoverChange = () => setFineHover(hasFineHover());
+    const onReducedMotionChange = () =>
+      setPrefersReducedMotion(Boolean(reducedMotionQuery?.matches));
     const onResize = () => {
       setViewport(getViewportMode());
       onPointerChange();
@@ -1109,12 +1129,15 @@ export function App() {
     window.addEventListener('resize', onResize);
     pointerQuery?.addEventListener('change', onPointerChange);
     hoverQuery?.addEventListener('change', onHoverChange);
+    reducedMotionQuery?.addEventListener('change', onReducedMotionChange);
     onPointerChange();
     onHoverChange();
+    onReducedMotionChange();
     return () => {
       window.removeEventListener('resize', onResize);
       pointerQuery?.removeEventListener('change', onPointerChange);
       hoverQuery?.removeEventListener('change', onHoverChange);
+      reducedMotionQuery?.removeEventListener('change', onReducedMotionChange);
     };
   }, []);
 
@@ -1181,6 +1204,7 @@ export function App() {
             mode: updated.themeMode,
             paletteId: normalizePaletteId(updated.paletteId),
             bulletThreads: updated.bulletThreads,
+            smoothCursor: normalizeSmoothCursorMode(updated.smoothCursor),
           };
           lastConfirmedAppearanceRef.current = nextAppearance;
           saveThemeMode(nextAppearance.mode);
@@ -1211,6 +1235,16 @@ export function App() {
     setCommittedAppearance((prev) => ({ ...prev, bulletThreads: next }));
     saveBulletThreads(next);
   }, [committedAppearance.bulletThreads]);
+
+  const handleToggleSmoothCursor = useCallback(() => {
+    if (IS_DESKTOP_APP) return;
+    const nextEnabled = committedAppearance.smoothCursor === 'off';
+    setCommittedAppearance((prev) => ({
+      ...prev,
+      smoothCursor: nextEnabled ? 'normal' : 'off',
+    }));
+    saveSmoothCursor(nextEnabled);
+  }, [committedAppearance.smoothCursor]);
 
   const getAiDocMutationCount = useCallback(
     () => editorHandleRef.current?.getDocMutationCount() ?? 0,
@@ -2809,6 +2843,7 @@ export function App() {
                 mode: rawLocalMode,
                 paletteId: filePalette,
                 bulletThreads: settings.bulletThreads,
+                smoothCursor: normalizeSmoothCursorMode(settings.smoothCursor),
               };
               lastConfirmedAppearanceRef.current = migratedDraft;
               setCommittedAppearance(migratedDraft);
@@ -2820,6 +2855,7 @@ export function App() {
                     mode: migrated.themeMode,
                     paletteId: normalizePaletteId(migrated.paletteId),
                     bulletThreads: migrated.bulletThreads,
+                    smoothCursor: normalizeSmoothCursorMode(migrated.smoothCursor),
                   };
                   lastConfirmedAppearanceRef.current = confirmed;
                   saveThemeMode(confirmed.mode);
@@ -2834,6 +2870,7 @@ export function App() {
                 mode: settings.themeMode,
                 paletteId: filePalette,
                 bulletThreads: settings.bulletThreads,
+                smoothCursor: normalizeSmoothCursorMode(settings.smoothCursor),
               };
               lastConfirmedAppearanceRef.current = confirmed;
               setCommittedAppearance(confirmed);
@@ -5709,6 +5746,7 @@ export function App() {
             mode: updated.themeMode,
             paletteId: normalizePaletteId(updated.paletteId),
             bulletThreads: updated.bulletThreads,
+            smoothCursor: normalizeSmoothCursorMode(updated.smoothCursor),
           };
           lastConfirmedAppearanceRef.current = nextAppearance;
           setCommittedAppearance(nextAppearance);
@@ -6438,6 +6476,12 @@ export function App() {
             themeMode={activeAppearance.mode}
             bulletThreads={activeAppearance.bulletThreads}
             onToggleBulletThreads={!IS_DESKTOP_APP && fineHover ? handleToggleBulletThreads : undefined}
+            smoothCursor={activeAppearance.smoothCursor !== 'off'}
+            onToggleSmoothCursor={
+              !IS_DESKTOP_APP && viewport === 'desktop' && finePointer
+                ? handleToggleSmoothCursor
+                : undefined
+            }
             menuOpen={menuOpen}
             menuRef={menuRef}
             isDesktopApp={IS_DESKTOP_APP}
@@ -6936,6 +6980,7 @@ export function App() {
                         isCodeFont={!doc.isDraft && isCodeFontTextFile(doc.name)}
                         bulletThreadsEnabled={!reading && bulletThreadsEnabled}
                         bulletThreadsHover={fineHover}
+                        smoothCursorMode={effectiveSmoothCursorMode}
                         lineWidth={lineWidth}
                         focusMode={focusMode}
                         typewriterMode={typewriterMode}

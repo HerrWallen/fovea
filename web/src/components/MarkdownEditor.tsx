@@ -34,6 +34,12 @@ import {
 import { createListHelpersExtension } from '../editor/listHelpers';
 import { createLivePreviewExtension, setExcalidrawVersionsEffect } from '../editor/livePreview';
 import { createRichCopyExtension } from '../editor/richCopy';
+import '../editor/smoothCursor.css';
+import {
+  createSmoothCursorExtension,
+  suppressCursorTransitionAnnotation,
+  type SmoothCursorMode,
+} from '../editor/smoothCursor';
 import { createTableWidgetExtension } from '../editor/tableWidget';
 import { createWordHighlightExtension } from '../editor/wordHighlight';
 import {
@@ -150,6 +156,7 @@ interface MarkdownEditorProps {
   readOnly?: boolean;
   bulletThreadsEnabled?: boolean;
   bulletThreadsHover?: boolean;
+  smoothCursorMode?: SmoothCursorMode;
   isCodeFont?: boolean;
   lineWidth: LineWidthMode;
   focusMode: boolean;
@@ -267,6 +274,7 @@ export function MarkdownEditor({
   readOnly = false,
   bulletThreadsEnabled = true,
   bulletThreadsHover = false,
+  smoothCursorMode = 'off',
   isCodeFont = false,
   lineWidth,
   focusMode,
@@ -318,6 +326,9 @@ export function MarkdownEditor({
   const typewriterCompartmentRef = useRef<Compartment>(new Compartment());
   const desktopHelpersCompartmentRef = useRef<Compartment>(new Compartment());
   const bulletThreadsCompartmentRef = useRef(new Compartment());
+  const smoothCursorCompartmentRef = useRef(new Compartment());
+  const smoothCursorModeRef = useRef<SmoothCursorMode>(smoothCursorMode);
+  smoothCursorModeRef.current = smoothCursorMode;
   const uploadSeqRef = useRef(0);
   const lastShiftPasteAtRef = useRef(0);
   const externalReloadCountRef = useRef(0);
@@ -1000,6 +1011,9 @@ export function MarkdownEditor({
               },
         ),
         editorTheme,
+        smoothCursorCompartmentRef.current.of(
+          createSmoothCursorExtension(smoothCursorModeRef.current),
+        ),
         aiSelectionIndicator,
         ...(isMarkdown
           ? [
@@ -1536,6 +1550,7 @@ export function MarkdownEditor({
                 anchor: Math.max(0, Math.min(saved.anchor, maxPos)),
                 head: Math.max(0, Math.min(saved.head, maxPos)),
               },
+              annotations: suppressCursorTransitionAnnotation.of(true),
             });
           }
           if (typeof saved.scrollTop === 'number') {
@@ -1629,6 +1644,15 @@ export function MarkdownEditor({
     });
   }, [mode, readOnly, bulletThreadsEnabled, bulletThreadsHover]);
 
+  // Dynamically reconfigure smooth cursor without recreating EditorView
+  useEffect(() => {
+    viewRef.current?.dispatch({
+      effects: smoothCursorCompartmentRef.current.reconfigure(
+        createSmoothCursorExtension(smoothCursorMode),
+      ),
+    });
+  }, [smoothCursorMode]);
+
   // Execute pending scroll-to-line jump after opening a content-search hit
   useEffect(() => {
     if (!pendingJump) return;
@@ -1636,7 +1660,10 @@ export function MarkdownEditor({
     if (!view) return;
     const rafId = requestAnimationFrame(() => {
       if (!view.dom.isConnected) return;
-      view.dispatch(computeJumpToLineTransaction(view.state, pendingJump.line, pendingJump.query));
+      view.dispatch({
+        ...computeJumpToLineTransaction(view.state, pendingJump.line, pendingJump.query),
+        annotations: suppressCursorTransitionAnnotation.of(true),
+      });
       onJumpHandledRef.current?.();
     });
     return () => cancelAnimationFrame(rafId);

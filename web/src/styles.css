@@ -3601,6 +3601,10 @@ html[data-desktop='true'] #root {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
+.desktop-settings-segmented.is-four {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
 .desktop-settings-segment-btn {
   display: inline-flex;
   align-items: center;

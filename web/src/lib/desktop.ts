@@ -1,3 +1,4 @@
+import type { SmoothCursorMode } from '../editor/smoothCursor';
 import {
   isAiProviderId,
   loadPreferredAiModel,
@@ -31,6 +32,7 @@ export interface DesktopSettings {
   themeModePresent: boolean;
   paletteId: string;
   bulletThreads: boolean;
+  smoothCursor: SmoothCursorMode;
   excalidrawOpenMode: 'modal' | 'tab';
   corruptReset: boolean;
 }
@@ -45,6 +47,7 @@ export interface UpdateDesktopSettingsInput {
   themeMode?: 'system' | 'light' | 'dark';
   paletteId?: string;
   bulletThreads?: boolean;
+  smoothCursor?: SmoothCursorMode;
   excalidrawOpenMode?: 'modal' | 'tab';
 }
 

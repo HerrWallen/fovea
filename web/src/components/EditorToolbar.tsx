@@ -10,6 +10,7 @@ import {
   CloudSlash,
   Code,
   CornersOut,
+  CursorText,
   DotsThree,
   FolderOpen,
   Folders,
@@ -57,6 +58,8 @@ interface EditorToolbarProps {
   themeMode: ThemeMode;
   bulletThreads?: boolean;
   onToggleBulletThreads?: () => void;
+  smoothCursor?: boolean;
+  onToggleSmoothCursor?: () => void;
   menuOpen: boolean;
   menuRef: RefObject<HTMLDivElement | null>;
   isDesktopApp?: boolean;
@@ -110,6 +113,8 @@ export function EditorToolbar({
   themeMode,
   bulletThreads = true,
   onToggleBulletThreads,
+  smoothCursor = true,
+  onToggleSmoothCursor,
   menuOpen,
   menuRef,
   isDesktopApp = false,
@@ -637,6 +642,22 @@ export function EditorToolbar({
                     <span>{translate('settings.bulletThreads')}</span>
                   </span>
                   {bulletThreads && <Check size={14} weight="bold" />}
+                </button>
+              )}
+
+              {!isDesktopApp && onToggleSmoothCursor && (
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={smoothCursor}
+                  className={`dropdown-item dropdown-item-row ${smoothCursor ? 'active' : ''}`}
+                  onClick={onToggleSmoothCursor}
+                >
+                  <span className="dropdown-item-left">
+                    <CursorText size={15} weight={smoothCursor ? 'duotone' : 'regular'} />
+                    <span>{translate('settings.smoothCursor')}</span>
+                  </span>
+                  {smoothCursor && <Check size={14} weight="bold" />}
                 </button>
               )}
 

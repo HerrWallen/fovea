@@ -28,12 +28,14 @@ import type {
   UpdateDesktopSettingsInput,
 } from '../lib/desktop';
 import { PALETTES, normalizePaletteId, type PaletteId } from '../lib/palettes';
+import type { SmoothCursorMode } from '../editor/smoothCursor';
 import type { ThemeMode } from '../lib/storage';
 
 export interface AppearanceSettings {
   mode: ThemeMode;
   paletteId: PaletteId;
   bulletThreads: boolean;
+  smoothCursor: SmoothCursorMode;
 }
 
 type SettingsTabId = 'general' | 'appearance' | 'ai';
@@ -87,6 +89,13 @@ const THEME_OPTIONS: readonly { mode: ThemeMode; label: TranslationKey; Icon: ty
   { mode: 'dark', label: 'settings.dark', Icon: Moon },
 ];
 
+const SMOOTH_CURSOR_OPTIONS: readonly { mode: SmoothCursorMode; label: TranslationKey }[] = [
+  { mode: 'off', label: 'settings.off' },
+  { mode: 'fast', label: 'settings.smoothCursorFast' },
+  { mode: 'normal', label: 'settings.smoothCursorNormal' },
+  { mode: 'smooth', label: 'settings.smoothCursorSmooth' },
+];
+
 export function DesktopSettingsModal({
   settings,
   aiConfig,
@@ -114,6 +123,10 @@ export function DesktopSettingsModal({
     normalizePaletteId(committedAppearance.paletteId),
   );
   const [draftBulletThreads, setDraftBulletThreads] = useState(committedAppearance.bulletThreads);
+  const [draftSmoothCursor, setDraftSmoothCursor] = useState<SmoothCursorMode>(
+    committedAppearance.smoothCursor,
+  );
+  const [cursorPreviewToggle, setCursorPreviewToggle] = useState(false);
   const [aiDraft, setAiDraft] = useState<AiDraftMap>(() => buildInitialAiDraft(aiConfig));
 
   const chatGpt = aiConfig?.providers.find((provider) => provider.id === 'chatgpt');
@@ -164,6 +177,7 @@ export function DesktopSettingsModal({
   const withoutTypewriterBtnRef = useRef<HTMLButtonElement | null>(null);
   const withTypewriterBtnRef = useRef<HTMLButtonElement | null>(null);
   const modeBtnRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const smoothCursorBtnRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const paletteCardRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   // Sync folder fields only when mainFolder actually changes via "Byt mapp…"
@@ -225,13 +239,30 @@ export function DesktopSettingsModal({
       mode: nextMode,
       paletteId: nextPaletteId,
       bulletThreads: draftBulletThreads,
+      smoothCursor: draftSmoothCursor,
     });
   };
 
   const toggleBulletThreads = () => {
     const next = !draftBulletThreads;
     setDraftBulletThreads(next);
-    onPreviewAppearance({ mode: draftMode, paletteId: draftPaletteId, bulletThreads: next });
+    onPreviewAppearance({
+      mode: draftMode,
+      paletteId: draftPaletteId,
+      bulletThreads: next,
+      smoothCursor: draftSmoothCursor,
+    });
+  };
+
+  const updateSmoothCursorDraft = (nextSmoothCursor: SmoothCursorMode) => {
+    setDraftSmoothCursor(nextSmoothCursor);
+    setCursorPreviewToggle((v) => !v);
+    onPreviewAppearance({
+      mode: draftMode,
+      paletteId: draftPaletteId,
+      bulletThreads: draftBulletThreads,
+      smoothCursor: nextSmoothCursor,
+    });
   };
 
   const handleSubmit = (e: FormEvent) => {
@@ -262,6 +293,9 @@ export function DesktopSettingsModal({
     }
     if (draftBulletThreads !== committedAppearance.bulletThreads) {
       payload.bulletThreads = draftBulletThreads;
+    }
+    if (draftSmoothCursor !== committedAppearance.smoothCursor) {
+      payload.smoothCursor = draftSmoothCursor;
     }
 
     const aiProvidersUpdates: UpdateAiProviderInput[] = [];
@@ -350,6 +384,27 @@ export function DesktopSettingsModal({
     const nextMode = THEME_OPTIONS[nextIndex].mode;
     updateAppearanceDraft(nextMode, draftPaletteId);
     modeBtnRefs.current[nextIndex]?.focus();
+  };
+
+  const handleSmoothCursorRadioKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (busy) return;
+    const currentIndex = SMOOTH_CURSOR_OPTIONS.findIndex((o) => o.mode === draftSmoothCursor);
+    let nextIndex = -1;
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+      nextIndex =
+        (currentIndex - 1 + SMOOTH_CURSOR_OPTIONS.length) % SMOOTH_CURSOR_OPTIONS.length;
+    } else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+      nextIndex = (currentIndex + 1) % SMOOTH_CURSOR_OPTIONS.length;
+    } else if (e.key === 'Home') {
+      nextIndex = 0;
+    } else if (e.key === 'End') {
+      nextIndex = SMOOTH_CURSOR_OPTIONS.length - 1;
+    }
+    if (nextIndex === -1) return;
+    e.preventDefault();
+    const nextMode = SMOOTH_CURSOR_OPTIONS[nextIndex].mode;
+    updateSmoothCursorDraft(nextMode);
+    smoothCursorBtnRefs.current[nextIndex]?.focus();
   };
 
   const handlePaletteGridKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -701,6 +756,51 @@ export function DesktopSettingsModal({
                   <span className="desktop-settings-hint" id="desktop-settings-bullet-threads-hint">
                     {translate('settings.bulletThreadsHint')}
                   </span>
+                </div>
+
+                <div className="desktop-settings-field">
+                  <span className="desktop-settings-label" id="desktop-settings-smooth-cursor-label">
+                    {translate('settings.smoothCursor')}
+                  </span>
+                  <div
+                    className="desktop-settings-segmented is-four"
+                    role="radiogroup"
+                    aria-labelledby="desktop-settings-smooth-cursor-label"
+                    aria-describedby="desktop-settings-smooth-cursor-hint"
+                    onKeyDown={handleSmoothCursorRadioKeyDown}
+                  >
+                    {SMOOTH_CURSOR_OPTIONS.map(({ mode, label }, idx) => {
+                      const active = draftSmoothCursor === mode;
+                      return (
+                        <button
+                          key={mode}
+                          ref={(el) => {
+                            smoothCursorBtnRefs.current[idx] = el;
+                          }}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          tabIndex={active ? 0 : -1}
+                          className={`desktop-settings-segment-btn ${active ? 'is-active' : ''}`}
+                          onClick={() => updateSmoothCursorDraft(mode)}
+                          disabled={busy}
+                        >
+                          {translate(label)}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <span className="desktop-settings-hint" id="desktop-settings-smooth-cursor-hint">
+                    {translate('settings.smoothCursorHint')}
+                  </span>
+                  <div className="desktop-settings-cursor-preview" aria-hidden="true">
+                    <span className="desktop-settings-cursor-preview-text">Fovea</span>
+                    <span
+                      className={`desktop-settings-cursor-preview-caret is-${draftSmoothCursor} ${
+                        cursorPreviewToggle ? 'is-step-b' : 'is-step-a'
+                      }`}
+                    />
+                  </div>
                 </div>
 
                 <div className="desktop-settings-field">
