@@ -1,6 +1,6 @@
 export const ABOUT_LINKS = {
-  repository: 'https://github.com/HerrWallen/simpMD',
-  issues: 'https://github.com/HerrWallen/simpMD/issues',
+  repository: 'https://github.com/HerrWallen/fovea',
+  issues: 'https://github.com/HerrWallen/fovea/issues',
 } as const;
 
 export const EASTER_EGG_THRESHOLD = 5;
