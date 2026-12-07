@@ -1,6 +1,6 @@
 import { translate } from '../i18n/translations';
 import { useEffect, useRef, useState } from 'react';
-import { Check, Kanban, Plus, Tabs, X } from '@phosphor-icons/react';
+import { Check, ClockCounterClockwise, Kanban, Plus, Tabs, X } from '@phosphor-icons/react';
 import { isMarkdownFileName } from '../lib/file-types';
 import { getParentDir } from '../lib/storage';
 import {
@@ -8,6 +8,7 @@ import {
   isTabAttentionNeeded,
   RecentlyClosedTab,
   TabDocState,
+  type TabKind,
 } from '../lib/tabs';
 import { FileTypeIcon } from './FileTypeIcon';
 
@@ -19,7 +20,13 @@ interface DesktopTabBarProps {
   onSelectTab: (tabId: string) => void;
   onCloseTab: (tabId: string) => void;
   onNewDraftTab: () => void;
-  onReopenClosedTab: (targetPath: string, kind?: 'doc' | 'board') => void;
+  onReopenClosedTab: (targetPath: string, kind?: TabKind) => void;
+}
+
+function getFolderViewIcon(kind: TabKind | undefined) {
+  if (kind === 'timeline') return ClockCounterClockwise;
+  if (kind === 'board') return Kanban;
+  return null;
 }
 
 function ActiveTabFlare({ side }: { side: 'left' | 'right' }) {
@@ -134,6 +141,7 @@ export function DesktopTabBar({
           const isActive = tab.id === activeTabId;
           const needsAttention = isTabAttentionNeeded(tab);
           const title = getTabTitle(tab);
+          const FolderViewIcon = getFolderViewIcon(tab.kind);
           return (
             <div
               key={tab.id}
@@ -161,8 +169,8 @@ export function DesktopTabBar({
                 className="desktop-tab-main"
                 onClick={() => onSelectTab(tab.id)}
               >
-                {tab.kind === 'board' ? (
-                  <Kanban
+                {FolderViewIcon ? (
+                  <FolderViewIcon
                     size={13}
                     weight={isActive ? 'duotone' : 'regular'}
                     className="desktop-tab-icon"
@@ -280,6 +288,7 @@ export function DesktopTabBar({
                                   aria-label={translate('desktopTabBar.conflictOrError')}
                                 />
                               )}
+                              {tab.kind === 'timeline' && <ClockCounterClockwise size={12} aria-hidden="true" />}
                               <span>{title}</span>
                             </span>
                             {parent && <span className="tab-overview-item-path">{parent}</span>}
@@ -314,10 +323,8 @@ export function DesktopTabBar({
               ) : (
                 <ul className="tab-overview-list">
                   {recentlyClosed.map((item) => {
-                    const isBoardItem = item.kind === 'board';
-                    const title = isBoardItem
-                      ? item.name || translate('desktopTabBar.kanbanBoard')
-                      : item.name.replace(/\.md$/i, '') || item.name;
+                    const FolderViewIcon = getFolderViewIcon(item.kind);
+                    const title = getTabTitle({ ...item, isDraft: false });
                     const parent = getParentDir(item.path);
                     return (
                       <li key={`${item.kind ?? 'doc'}:${item.path}`} className="tab-overview-item-row">
@@ -332,8 +339,8 @@ export function DesktopTabBar({
                         >
                           <span className="tab-overview-item-text">
                             <span className="tab-overview-item-title">
-                              {isBoardItem && (
-                                <Kanban size={12} weight="regular" aria-hidden="true" style={{ marginRight: 5 }} />
+                              {FolderViewIcon && (
+                                <FolderViewIcon size={12} weight="regular" aria-hidden="true" />
                               )}
                               <span>{title}</span>
                             </span>

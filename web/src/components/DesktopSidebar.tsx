@@ -13,6 +13,7 @@ import {
   ArrowsOutSimple,
   CaretDown,
   CaretRight,
+  ClockCounterClockwise,
   FilePlus,
   Folder,
   FolderOpen,
@@ -39,6 +40,7 @@ import {
   isPathInsideDir,
   matchesSearch,
 } from '../lib/storage';
+import { canOpenTimelineFolder } from '../lib/timeline';
 import { FileTypeIcon } from './FileTypeIcon';
 import { FoveaLogo } from './FoveaLogo';
 
@@ -48,6 +50,7 @@ interface DesktopSidebarProps {
   files: string[];
   kanbanDirs?: Set<string>;
   assetsDir?: string;
+  activeTemplatesDir?: string;
   activeFilePath: string | null;
   activeBoardPath?: string | null;
   expandedDirs: Set<string>;
@@ -76,6 +79,7 @@ interface DesktopSidebarProps {
   onTrashFile?: (filePath: string) => void;
   onDeleteEmptyFolder?: (dirPath: string) => void;
   onOpenKanbanBoard?: (dirPath: string) => void;
+  onOpenTimelineView?: (dirPath: string) => void;
   onConvertToKanban?: (dirPath: string) => void;
   onDeactivateKanban?: (dirPath: string) => void;
 }
@@ -96,6 +100,7 @@ export function DesktopSidebar({
   files,
   kanbanDirs,
   assetsDir = '',
+  activeTemplatesDir = '',
   activeFilePath,
   activeBoardPath = null,
   expandedDirs,
@@ -124,6 +129,7 @@ export function DesktopSidebar({
   onTrashFile,
   onDeleteEmptyFolder,
   onOpenKanbanBoard,
+  onOpenTimelineView,
   onConvertToKanban,
   onDeactivateKanban,
 }: DesktopSidebarProps) {
@@ -518,6 +524,8 @@ export function DesktopSidebar({
   };
 
   const zoomedName = zoomedDir ? getBaseName(zoomedDir) : '';
+  const canOpenTimeline = (path: string) =>
+    Boolean(onOpenTimelineView && canOpenTimelineFolder(path, assetsDir, activeTemplatesDir));
   const shortcutLabel = IS_MAC_PLATFORM ? '⌘K' : 'Ctrl K';
 
   return (
@@ -616,10 +624,18 @@ export function DesktopSidebar({
 
       {zoomedDir && (
         <div className="sidebar-zoom-bar" role="group" aria-label={translate('toolbar.folderZoom')}>
-          <span className="sidebar-zoom-name" title={zoomedDir}>
+          <button
+            type="button"
+            className="sidebar-zoom-name"
+            disabled={!canOpenTimeline(zoomedDir)}
+            title={canOpenTimeline(zoomedDir)
+              ? translate('desktopSidebar.openTimelineFor', { name: zoomedName })
+              : zoomedDir}
+            onClick={() => onOpenTimelineView?.(zoomedDir)}
+          >
             <FolderOpen size={13} weight="duotone" aria-hidden="true" />
             <span className="sidebar-zoom-name-text">{zoomedName}</span>
-          </span>
+          </button>
           <button
             type="button"
             className="sidebar-zoom-reset"
@@ -962,6 +978,22 @@ export function DesktopSidebar({
                   <span>{translate('desktopSidebar.zoomIntoFolder')}</span>
                 </span>
               </button>
+              {canOpenTimeline(contextMenu.path) && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="dropdown-item dropdown-item-row"
+                  onClick={() => {
+                    setContextMenu(null);
+                    onOpenTimelineView?.(contextMenu.path);
+                  }}
+                >
+                  <span className="dropdown-item-left">
+                    <ClockCounterClockwise size={15} aria-hidden="true" />
+                    <span>{translate('desktopSidebar.showTimelineView')}</span>
+                  </span>
+                </button>
+              )}
               <button
                 type="button"
                 role="menuitem"

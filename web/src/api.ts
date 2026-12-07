@@ -66,6 +66,24 @@ export interface IndexResponse {
   templatesDirStatus: 'configured' | 'autodetected' | 'missing' | 'none';
 }
 
+export interface TimelineFileItem {
+  path: string;
+  name: string;
+  relativeDir: string;
+  title: string;
+  tags: string[];
+  mtime: string;
+  birthtime?: string;
+  wordCount: number;
+  excerpt: string;
+}
+
+export interface TimelineResponse {
+  folderPath: string;
+  files: TimelineFileItem[];
+  truncated: boolean;
+}
+
 export interface FolderResponse {
   name: string;
   path: string;
@@ -150,6 +168,17 @@ export class ApiError extends Error {
 
 let apiBaseUrl = '';
 let apiSessionToken: string | null = null;
+const fileChangeListeners = new Set<(paths: string[]) => void>();
+
+export function subscribeToFileChanges(listener: (paths: string[]) => void): () => void {
+  fileChangeListeners.add(listener);
+  return () => { fileChangeListeners.delete(listener); };
+}
+
+function notifyFileChanges<T>(result: T, ...paths: string[]): T {
+  for (const listener of fileChangeListeners) listener(paths);
+  return result;
+}
 
 export function configureApiClient(baseUrl: string, token: string | null = null): void {
   apiBaseUrl = baseUrl.replace(/\/+$/, '');
@@ -251,21 +280,21 @@ export function renameFile(filePath: string, newName: string): Promise<MoveRenam
   return requestJson<MoveRenameResponse>('/api/file/rename', {
     method: 'POST',
     body: JSON.stringify({ path: filePath, newName }),
-  });
+  }).then((result) => notifyFileChanges(result, result.oldPath, result.path));
 }
 
 export function moveFile(filePath: string, targetDir: string): Promise<MoveRenameResponse> {
   return requestJson<MoveRenameResponse>('/api/file/move', {
     method: 'POST',
     body: JSON.stringify({ path: filePath, targetDir }),
-  });
+  }).then((result) => notifyFileChanges(result, result.oldPath, result.path));
 }
 
 export function trashFile(filePath: string): Promise<TrashFileResponse> {
   return requestJson<TrashFileResponse>('/api/trash/file', {
     method: 'POST',
     body: JSON.stringify({ path: filePath }),
-  });
+  }).then((result) => notifyFileChanges(result, result.originalPath));
 }
 
 export function deleteEmptyFolder(dirPath: string): Promise<{ deletedPath: string }> {
@@ -283,7 +312,7 @@ export function restoreTrashFile(trashPath: string): Promise<TrashRestoreRespons
   return requestJson<TrashRestoreResponse>('/api/trash/restore', {
     method: 'POST',
     body: JSON.stringify({ trashPath, language: getActiveLanguage() }),
-  });
+  }).then((result) => notifyFileChanges(result, result.restoredPath));
 }
 
 export interface SearchContentOptions {
@@ -317,7 +346,7 @@ export function createInboxFile(content: string): Promise<FileResponse> {
   return requestJson<FileResponse>('/api/inbox', {
     method: 'POST',
     body: JSON.stringify({ content }),
-  });
+  }).then((result) => notifyFileChanges(result, result.path));
 }
 
 export function createExcalidraw(
@@ -332,6 +361,10 @@ export function createExcalidraw(
 
 export function getKanbanBoard(folderPath: string): Promise<KanbanBoardResponse> {
   return requestJson<KanbanBoardResponse>(`/api/board?path=${encodeURIComponent(folderPath)}`);
+}
+
+export function getTimeline(folderPath: string, signal?: AbortSignal): Promise<TimelineResponse> {
+  return requestJson<TimelineResponse>(`/api/timeline?path=${encodeURIComponent(folderPath)}`, { signal });
 }
 
 export function createOrConvertKanbanBoard(
@@ -362,7 +395,7 @@ export function updateKanbanConfig(params: {
   return requestJson<KanbanConfigUpdateResponse>('/api/board/config', {
     method: 'PUT',
     body: JSON.stringify(params),
-  });
+  }).then((result) => notifyFileChanges(result, ...result.updatedCards));
 }
 
 export function updateKanbanCardMetadata(params: {
@@ -373,7 +406,7 @@ export function updateKanbanCardMetadata(params: {
   return requestJson<KanbanCardItem>('/api/board/card-metadata', {
     method: 'PUT',
     body: JSON.stringify(params),
-  });
+  }).then((result) => notifyFileChanges(result, params.path));
 }
 
 export function getKanbanCardDependents(cardPath: string): Promise<KanbanCardDependentsResponse> {
@@ -394,7 +427,7 @@ export function createFile(dir: string, name: string, content = ''): Promise<Fil
   return requestJson<FileResponse>('/api/file', {
     method: 'POST',
     body: JSON.stringify({ dir, name, content }),
-  });
+  }).then((result) => notifyFileChanges(result, result.path));
 }
 
 export function saveFile(
@@ -406,7 +439,7 @@ export function saveFile(
   return requestJson<FileMeta>('/api/file', {
     method: 'PUT',
     body: JSON.stringify({ path: filePath, content, etag, force }),
-  });
+  }).then((result) => notifyFileChanges(result, result.path));
 }
 
 /**
@@ -424,12 +457,13 @@ export async function saveFileKeepalive(
     const res = await desktopApiRequest('PUT', '/api/file', payload, {
       'content-type': 'application/json',
     });
-    return new Response(res.body, {
+    const response = new Response(res.body, {
       status: res.status,
       headers: { 'Content-Type': 'application/json' },
     });
+    return response.ok ? notifyFileChanges(response, filePath) : response;
   }
-  return fetch(resolveApiUrl('/api/file'), {
+  const response = await fetch(resolveApiUrl('/api/file'), {
     method: 'PUT',
     headers: {
       'Content-Type': 'application/json',
@@ -437,6 +471,7 @@ export async function saveFileKeepalive(
     body: payload,
     keepalive: true,
   });
+  return response.ok ? notifyFileChanges(response, filePath) : response;
 }
 
 export interface AuthMeResponse {

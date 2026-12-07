@@ -17,6 +17,7 @@ import {
   serializeNewKanbanBoardFile,
   updateKanbanBoardFile,
 } from './kanban.js';
+import { getTimeline, type TimelineResponse } from './timeline.js';
 
 export class HttpError extends Error {
   readonly statusCode: number;
@@ -334,11 +335,11 @@ function formatEtag(stat: { mtimeNs: bigint; size: bigint; ino: bigint }): strin
   return `${stat.mtimeNs.toString(36)}-${stat.size.toString(36)}-${stat.ino.toString(36)}`;
 }
 
-function formatMtime(stat: { mtimeMs: bigint }): string {
+export function formatMtime(stat: { mtimeMs: bigint }): string {
   return new Date(Number(stat.mtimeMs)).toISOString();
 }
 
-function formatBirthtime(stat: { birthtimeMs?: bigint }): string | undefined {
+export function formatBirthtime(stat: { birthtimeMs?: bigint }): string | undefined {
   if (typeof stat.birthtimeMs !== 'bigint' || stat.birthtimeMs <= 0n) {
     return undefined;
   }
@@ -414,7 +415,7 @@ export function isSearchableTextFile(fileName: string): boolean {
   return cat === 'markdown' || cat === 'text' || cat === 'log';
 }
 
-function isInsideAssetsDir(relPath: string, normalizedAssetsDir: string): boolean {
+export function isInsideAssetsDir(relPath: string, normalizedAssetsDir: string): boolean {
   return Boolean(
     normalizedAssetsDir &&
       (relPath === normalizedAssetsDir || relPath.startsWith(`${normalizedAssetsDir}/`)),
@@ -447,7 +448,7 @@ function getDownloadMime(fileName: string): string {
   return DOWNLOAD_MIME_TYPES[ext] ?? 'application/octet-stream';
 }
 
-function isMarkdownFile(name: string): boolean {
+export function isMarkdownFile(name: string): boolean {
   return name.toLowerCase().endsWith('.md');
 }
 
@@ -1209,6 +1210,14 @@ export class FsService {
       assetsDir: normalizedAssetsDir,
       ...templates,
     };
+  }
+
+  async getTimeline(
+    rawPath: string,
+    assetsDir = 'attachments',
+    templatesDir = '',
+  ): Promise<TimelineResponse> {
+    return getTimeline(this.rootRealPath, rawPath, assetsDir, () => this.resolveTemplatesDir(templatesDir));
   }
 
   async createFolder(

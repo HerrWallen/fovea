@@ -21,6 +21,7 @@ import {
   getFileMeta,
   getIndex,
   getKanbanCardDependents,
+  type IndexResponse,
   logout,
   moveFile,
   readFile,
@@ -28,6 +29,7 @@ import {
   restoreTrashFile,
   saveFile,
   saveFileKeepalive,
+  subscribeToFileChanges,
   trashFile,
   uploadAsset,
 } from './api';
@@ -56,6 +58,7 @@ import { FolderPickerModal } from './components/FolderPickerModal';
 import { ImageLightbox } from './components/ImageLightbox';
 import { ImageViewer } from './components/ImageViewer';
 import { KanbanBoardView } from './components/KanbanBoardView';
+import { TimelineView } from './components/TimelineView';
 import { LoginForm } from './components/LoginForm';
 import {
   MarkdownEditor,
@@ -125,6 +128,7 @@ import {
   filterPersistedSnapshot,
   findTabByBoardPath,
   findTabByPath,
+  findTabByTimelinePath,
   generateTabId,
   getActiveTab,
   getAdjacentTabId,
@@ -138,15 +142,19 @@ import {
   openDraftTab,
   openFileInActiveTab,
   openFileInNewTab,
+  openTimelineInTab,
   promoteDraftTab,
+  pruneMissingTimelineTabs,
   removeRecentlyClosed,
   savePersistedTabs,
   serializeTabsState,
   switchTab,
+  type TabKind,
   TabDocState,
   TabsState,
   updateTab,
 } from './lib/tabs';
+import { canOpenTimelineFolder } from './lib/timeline';
 import { DocumentStats } from './lib/editor-stats';
 import {
   extractTextFormatMeta,
@@ -183,12 +191,15 @@ import {
 import {
   buildFileTree,
   buildFileUrl,
+  buildTimelineUrl,
   clearLastOpenFile,
   clearZoomedDir,
   getBaseName,
   getBoardFromUrl,
   getFileFromUrl,
   getParentDir,
+  getTimelineFromUrl,
+  isPathInsideDir,
   LineWidthMode,
   loadExpandedDirs,
   loadLastOpenFile,
@@ -213,14 +224,27 @@ import {
   ThemeMode,
   updateBoardUrl,
   updateFileUrl,
+  updateTimelineUrl,
   validateZoomedDir,
 } from './lib/storage';
 
 const POLL_INTERVAL_MS = 4000;
 const AUTOSAVE_DELAY_MS = 1700;
+const TIMELINE_FOCUS_REFRESH_COOLDOWN_MS = 15_000;
 const IS_DESKTOP_APP = isTauriDesktop();
 
 type ViewportMode = 'mobile' | 'tablet' | 'desktop';
+
+function getActiveTemplatesDir({ templatesDir, templatesDirStatus }: Omit<TemplateIndex, 'files'>): string {
+  return templatesDirStatus === 'configured' || templatesDirStatus === 'autodetected' ? templatesDir : '';
+}
+
+function replaceWithLoginUrl(): void {
+  if (window.location.pathname === '/login') return;
+  const timeline = getTimelineFromUrl();
+  const search = timeline ? buildTimelineUrl(timeline).slice(1) : '';
+  window.history.replaceState(null, '', `/login${search}`);
+}
 
 function getViewportMode(): ViewportMode {
   if (IS_DESKTOP_APP) return 'desktop';
@@ -453,7 +477,7 @@ export function App() {
     getFileFromUrl() ? 'editor' : getBoardFromUrl() ? 'browser' : 'start',
   );
   const [mobileBrowserInitialDir, setMobileBrowserInitialDir] = useState<string>(() =>
-    !IS_DESKTOP_APP && getBoardFromUrl() ? getBoardFromUrl()! : '',
+    IS_DESKTOP_APP ? '' : getBoardFromUrl() ?? '',
   );
 
   // Recursive file index and tree state
@@ -468,12 +492,26 @@ export function App() {
     templatesDirStatus: 'none',
   });
   const templateIndex = useMemo(() => ({ ...templateFolder, files }), [templateFolder, files]);
+  const activeTemplatesDir = getActiveTemplatesDir(templateFolder);
   const [templateInsertion, setTemplateInsertion] = useState<TemplateInsertion | null>(null);
   const templateMenuInsertRef = useRef<TemplateInsertion | null>(null);
   const [inboxDir, setInboxDir] = useState<string>('');
   const [activeBoardPath, setActiveBoardPath] = useState<string | null>(() =>
     !IS_DESKTOP_APP ? getBoardFromUrl() : null,
   );
+  const [activeTimelinePath, setTimelinePath] = useState<string | null>(null);
+  const activeTimelinePathRef = useRef<string | null>(null);
+  const setActiveTimelinePath = useCallback((path: string | null) => {
+    activeTimelinePathRef.current = path;
+    setTimelinePath(path);
+  }, []);
+  const [timelineRefreshNonce, setTimelineRefreshNonce] = useState(0);
+  const lastTimelineFocusRefreshRef = useRef(-Infinity);
+  const activeTab = IS_DESKTOP_APP ? getActiveTab(tabsState) : null;
+  const timelineTab = activeTab?.kind === 'timeline' ? activeTab : null;
+  const visibleTimelinePath = viewport === 'desktop' && hasMainFolder
+    ? timelineTab?.path ?? activeTimelinePath
+    : null;
   const [browserOnline, setBrowserOnline] = useState<boolean>(() =>
     typeof navigator === 'undefined' ? true : navigator.onLine !== false,
   );
@@ -507,7 +545,7 @@ export function App() {
     const set = new Set<string>();
     if (IS_DESKTOP_APP) {
       for (const tab of tabsState.tabs) {
-        if (tab.kind !== 'board' && !tab.isDraft && tab.path && isTabDirty(tab)) {
+        if (!tab.isDraft && tab.path && isTabDirty(tab)) {
           set.add(tab.path);
         }
       }
@@ -756,6 +794,7 @@ export function App() {
   const dirsRef = useRef<string[]>(dirs);
   const filesRef = useRef<string[]>(files);
   const viewportRef = useRef<ViewportMode>(viewport);
+  const visibleTimelinePathRef = useRef(visibleTimelinePath);
   const zoomedDirRef = useRef<string | null>(zoomedDir);
   const compareSessionRef = useRef<CompareSession | null>(compareSession);
   const saveQueueRef = useRef<SaveQueueItem[]>(saveQueue);
@@ -776,6 +815,9 @@ export function App() {
   const lastPersistedTabsJsonRef = useRef<string>('');
   const openCompareForActiveRef = useRef<((currentEtag?: string) => Promise<void>) | null>(null);
   const refreshIndexRef = useRef<(() => Promise<unknown>) | null>(null);
+  const indexRequestIdRef = useRef(0);
+  const latestIndexRef = useRef<{ id: number; data: IndexResponse } | null>(null);
+  const hydrateEditorFromTabRef = useRef<((tab: TabDocState | null) => void) | null>(null);
   const modalSubmitLockRef = useRef<boolean>(false);
   const hasBlockingModalRef = useRef<boolean>(false);
   hasBlockingModalRef.current = Boolean(
@@ -894,6 +936,7 @@ export function App() {
   dirsRef.current = dirs;
   filesRef.current = files;
   viewportRef.current = viewport;
+  visibleTimelinePathRef.current = visibleTimelinePath;
   zoomedDirRef.current = zoomedDir;
   compareSessionRef.current = compareSession;
   saveQueueRef.current = saveQueue;
@@ -1216,11 +1259,10 @@ export function App() {
     bigSearchMemoryRef.current = null;
     bigSearchReturnFocusRef.current = null;
     setBigSearchState(null);
-    if (window.location.pathname !== '/login') {
-      window.history.replaceState(null, '', '/login');
-    }
+    setActiveTimelinePath(null);
+    replaceWithLoginUrl();
     setAuthState('unauthenticated');
-  }, []);
+  }, [setActiveTimelinePath]);
 
   const handleImageUploadUnauthorized = useCallback(() => {
     handleUnauthorized();
@@ -1237,7 +1279,7 @@ export function App() {
     saveZoomedDir(nextDir);
   }, []);
 
-  const refreshIndex = useCallback(async (): Promise<string[] | null> => {
+  const refreshIndex = useCallback(async () => {
     if (IS_DESKTOP_APP && !hasMainFolderRef.current) {
       setDirs([]);
       setFiles([]);
@@ -1250,12 +1292,16 @@ export function App() {
       return null;
     }
     const folderAtStart = mainFolderRef.current;
+    const requestId = ++indexRequestIdRef.current;
     setIndexError(null);
     try {
       const data = await getIndex();
       if (IS_DESKTOP_APP && mainFolderRef.current !== folderAtStart) {
         return null;
       }
+      const latest = latestIndexRef.current;
+      if (latest && latest.id > requestId) return latest.data;
+      latestIndexRef.current = { id: requestId, data };
       setDirs((prev) =>
         prev.length === data.dirs.length && prev.every((v, i) => v === data.dirs[i])
           ? prev
@@ -1292,7 +1338,21 @@ export function App() {
       });
       const fileSet = new Set(data.files);
       pruneScopedRecentFiles(fileSet);
-      return data.files;
+      const existingDirs = new Set(data.dirs);
+      if (IS_DESKTOP_APP) {
+        const previousActiveId = tabsStateRef.current.activeTabId;
+        const next = commitTabsState((prev) => pruneMissingTimelineTabs(prev, existingDirs));
+        if (next.activeTabId !== previousActiveId) {
+          hydrateEditorFromTabRef.current?.(getActiveTab(next));
+        }
+      } else {
+        const timelinePath = activeTimelinePathRef.current;
+        if (timelinePath && !existingDirs.has(timelinePath)) {
+          setActiveTimelinePath(null);
+          if (getTimelineFromUrl() === timelinePath) updateTimelineUrl(null, true);
+        }
+      }
+      return data;
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         if (!IS_DESKTOP_APP) {
@@ -1305,7 +1365,7 @@ export function App() {
     } finally {
       setIndexLoading(false);
     }
-  }, [handleUnauthorized, pruneScopedRecentFiles]);
+  }, [handleUnauthorized, pruneScopedRecentFiles, commitTabsState, setActiveTimelinePath]);
   refreshIndexRef.current = refreshIndex;
 
   const toggleDir = useCallback((dirPath: string) => {
@@ -1620,14 +1680,14 @@ export function App() {
         return;
       }
 
-      if (tab.kind === 'board') {
+      if (tab.kind === 'board' || tab.kind === 'timeline') {
         autosaveRef.current?.pause();
         setDoc(null);
         setConflictActive(false);
         setMissingOnDisk(false);
         setEditorError(null);
         setPendingJump(null);
-        setActiveBoardPath(tab.path);
+        setActiveBoardPath(tab.kind === 'board' ? tab.path : null);
         return;
       }
 
@@ -1713,6 +1773,7 @@ export function App() {
     },
     [expandDir, pushScopedRecentFile],
   );
+  hydrateEditorFromTabRef.current = hydrateEditorFromTab;
 
   const snapshotActiveTabView = useCallback(() => {
     if (!IS_DESKTOP_APP) return;
@@ -1746,7 +1807,7 @@ export function App() {
       }
       const tab = tabsStateRef.current.tabs.find((t) => t.id === tabId);
       if (!tab) return 'ok';
-      if (tab.kind === 'board') return 'ok';
+      if (tab.kind === 'board' || tab.kind === 'timeline') return 'ok';
 
       if (tab.isDraft) {
         if (tab.content.length === 0) return 'ok';
@@ -1924,6 +1985,7 @@ export function App() {
       options: { target?: { line: number; query: string }; openCompareIfConflict?: boolean } = {},
     ) => {
       if (!IS_DESKTOP_APP) return;
+      const requestId = ++openRequestIdRef.current;
       const prevActiveId = tabsStateRef.current.activeTabId;
       if (prevActiveId === targetTabId) {
         if (options.target) {
@@ -1937,7 +1999,6 @@ export function App() {
         return;
       }
 
-      const requestId = ++openRequestIdRef.current;
       if (prevActiveId) {
         snapshotActiveTabView();
         await saveTabRecord(prevActiveId);
@@ -1950,7 +2011,7 @@ export function App() {
       commitTabsState((prev) => switchTab(prev, targetTabId));
       hydrateEditorFromTab(targetTab, { target: options.target });
 
-      if (targetTab.kind === 'board' || targetTab.isDraft || !targetTab.path) return;
+      if (targetTab.kind === 'board' || targetTab.kind === 'timeline' || targetTab.isDraft || !targetTab.path) return;
 
       // Immediately verify target tab against disk on switch
       if (targetTab.hasConflict) {
@@ -2050,9 +2111,23 @@ export function App() {
     [snapshotActiveTabView, saveTabRecord, commitTabsState, hydrateEditorFromTab, showToast],
   );
 
+  const clearWebDocument = useCallback(() => {
+    autosaveRef.current?.pause();
+    setDoc(null);
+    setActiveBoardPath(null);
+    setActiveTimelinePath(null);
+    setCompareSession(null);
+    setConflictActive(false);
+    setMissingOnDisk(false);
+    setShowSaveAs(false);
+    setEditorError(null);
+    setMenuOpen(false);
+  }, [setActiveTimelinePath]);
+
   const openKanbanBoard = useCallback(
     async (dirPath: string) => {
       if (viewportRef.current !== 'desktop') return;
+      const requestId = ++openRequestIdRef.current;
       if (IS_DESKTOP_APP) {
         if (!hasMainFolderRef.current) return;
         const existing = findTabByBoardPath(tabsStateRef.current, dirPath);
@@ -2065,6 +2140,7 @@ export function App() {
           snapshotActiveTabView();
           await saveTabRecord(activeId);
         }
+        if (requestId !== openRequestIdRef.current) return;
         const nextId = generateTabId();
         let openedTabId = nextId;
         commitTabsState((prev) => {
@@ -2078,19 +2154,47 @@ export function App() {
       }
 
       const savedOk = await ensureCurrentSaved();
-      if (!savedOk) return;
-      autosaveRef.current?.pause();
-      setDoc(null);
-      setCompareSession(null);
-      setConflictActive(false);
-      setMissingOnDisk(false);
-      setShowSaveAs(false);
-      setEditorError(null);
-      setMenuOpen(false);
+      if (!savedOk || requestId !== openRequestIdRef.current) return;
+      clearWebDocument();
       setActiveBoardPath(dirPath);
       updateBoardUrl(dirPath, false);
     },
-    [switchToDesktopTab, snapshotActiveTabView, saveTabRecord, commitTabsState, hydrateEditorFromTab, ensureCurrentSaved],
+    [switchToDesktopTab, snapshotActiveTabView, saveTabRecord, commitTabsState, hydrateEditorFromTab, ensureCurrentSaved, clearWebDocument],
+  );
+
+  const openTimelineView = useCallback(
+    async (dirPath: string) => {
+      if (viewportRef.current !== 'desktop' || !canOpenTimelineFolder(dirPath, assetsDir, activeTemplatesDir)) return;
+      const requestId = ++openRequestIdRef.current;
+      if (IS_DESKTOP_APP) {
+        if (!hasMainFolderRef.current) return;
+        const existing = findTabByTimelinePath(tabsStateRef.current, dirPath);
+        if (existing) {
+          await switchToDesktopTab(existing.id);
+          return;
+        }
+        const activeId = tabsStateRef.current.activeTabId;
+        if (activeId) {
+          snapshotActiveTabView();
+          await saveTabRecord(activeId);
+        }
+        if (requestId !== openRequestIdRef.current) return;
+        const nextId = generateTabId();
+        const next = commitTabsState((prev) => openTimelineInTab(prev, dirPath, getBaseName(dirPath), nextId).state);
+        hydrateEditorFromTab(getActiveTab(next));
+        return;
+      }
+
+      const savedOk = await ensureCurrentSaved();
+      if (!savedOk || requestId !== openRequestIdRef.current || viewportRef.current !== 'desktop') return;
+      clearWebDocument();
+      setActiveTimelinePath(dirPath);
+      updateTimelineUrl(dirPath, false);
+    },
+    [
+      assetsDir, activeTemplatesDir, switchToDesktopTab, snapshotActiveTabView, saveTabRecord,
+      commitTabsState, hydrateEditorFromTab, ensureCurrentSaved, clearWebDocument, setActiveTimelinePath,
+    ],
   );
 
   const openFile = useCallback(
@@ -2103,6 +2207,12 @@ export function App() {
       } = {},
     ): Promise<BigSearchOpenResult> => {
       const { updateHistory = true, target, mode = 'active' } = options;
+      const refreshTimelineForMissingFile = () => {
+        const timelinePath = visibleTimelinePathRef.current;
+        if (timelinePath && isPathInsideDir(filePath, timelinePath)) {
+          setTimelineRefreshNonce((n) => n + 1);
+        }
+      };
 
       if (IS_DESKTOP_APP) {
         if (!hasMainFolderRef.current) {
@@ -2117,8 +2227,10 @@ export function App() {
         }
 
         const requestId = ++openRequestIdRef.current;
-        const activeId = tabsStateRef.current.activeTabId;
-        let effectiveMode = mode;
+        const active = getActiveTab(tabsStateRef.current);
+        const activeId = active?.id;
+        // A timeline can be closed while the file is loading, activating another document.
+        let effectiveMode = active?.kind === 'timeline' ? 'new-tab' : mode;
         if (activeId) {
           snapshotActiveTabView();
           const saveRes = await saveTabRecord(activeId);
@@ -2154,6 +2266,7 @@ export function App() {
             return { ok: true };
           }
           if (err instanceof ApiError && err.status === 404) {
+            refreshTimelineForMissingFile();
             commitTabsState((prev) => removeRecentlyClosed(prev, filePath));
             removeScopedRecentFile(filePath);
             if (loadLastOpenFile() === filePath) {
@@ -2223,6 +2336,7 @@ export function App() {
           docVersion: (prev?.docVersion ?? 0) + 1,
         }));
         setActiveBoardPath(null);
+        setActiveTimelinePath(null);
         setPendingJump(
           target
             ? { line: target.line, query: target.query, key: Date.now() + Math.random() }
@@ -2345,6 +2459,7 @@ export function App() {
             return { ok: false, error: translate('workspace.yourSessionHasExpiredSignIn') };
           }
           if (err instanceof ApiError && err.status === 404) {
+            refreshTimelineForMissingFile();
             applyQueueWrite(markQueuedFileBlocked(filePath, 'missing'));
             finishOpen(queuedOfflineDoc, 'missing');
             return { ok: true };
@@ -2378,6 +2493,7 @@ export function App() {
           return { ok: false, error: translate('workspace.yourSessionHasExpiredSignIn') };
         }
         if (err instanceof ApiError && err.status === 404) {
+          refreshTimelineForMissingFile();
           removeScopedRecentFile(filePath);
           if (loadLastOpenFile() === filePath) {
             clearLastOpenFile();
@@ -2399,6 +2515,7 @@ export function App() {
       refreshIndex,
       showToast,
       applyQueueWrite,
+      setActiveTimelinePath,
       switchToDesktopTab,
       snapshotActiveTabView,
       saveTabRecord,
@@ -2448,6 +2565,7 @@ export function App() {
 
   // Open quick-inbox empty draft (file is NOT created on disk until >= 1 character is typed!)
   const startQuickInbox = useCallback(async () => {
+    const requestId = ++openRequestIdRef.current;
     if (IS_DESKTOP_APP) {
       if (!hasMainFolderRef.current) return;
       const active = getActiveTab(tabsStateRef.current);
@@ -2459,6 +2577,7 @@ export function App() {
         snapshotActiveTabView();
         await saveTabRecord(active.id);
       }
+      if (requestId !== openRequestIdRef.current) return;
       const nextId = generateTabId();
       let draftTabId = nextId;
       commitTabsState((prev) => {
@@ -2472,7 +2591,7 @@ export function App() {
     }
 
     const savedOk = await ensureCurrentSaved();
-    if (!savedOk) return;
+    if (!savedOk || requestId !== openRequestIdRef.current) return;
 
     setEditorError(null);
     setConflictActive(false);
@@ -2480,6 +2599,9 @@ export function App() {
     setMissingOnDisk(false);
     setShowSaveAs(false);
     setMenuOpen(false);
+    setActiveBoardPath(null);
+    setActiveTimelinePath(null);
+    autosaveRef.current?.resume();
     setDoc((prev) => ({
       path: '',
       name: '',
@@ -2493,6 +2615,7 @@ export function App() {
     setMobileScreen('editor');
   }, [
     ensureCurrentSaved,
+    setActiveTimelinePath,
     snapshotActiveTabView,
     saveTabRecord,
     commitTabsState,
@@ -2537,12 +2660,17 @@ export function App() {
   );
 
   const handleReopenClosedTab = useCallback(
-    async (filePath?: string, kind?: 'doc' | 'board') => {
+    async (filePath?: string, kind?: TabKind) => {
       if (!IS_DESKTOP_APP || !hasMainFolderRef.current) return;
       const fallbackItem = tabsStateRef.current.recentlyClosed[0];
       const targetPath = filePath ?? fallbackItem?.path;
-      const targetKind = kind ?? fallbackItem?.kind ?? 'doc';
+      const targetKind = kind ?? (filePath === undefined ? fallbackItem?.kind : undefined) ?? 'doc';
       if (!targetPath) return;
+
+      if (targetKind === 'timeline') {
+        await openTimelineView(targetPath);
+        return;
+      }
 
       if (targetKind === 'board') {
         await openKanbanBoard(targetPath);
@@ -2583,6 +2711,7 @@ export function App() {
     },
     [
       openKanbanBoard,
+      openTimelineView,
       snapshotActiveTabView,
       saveTabRecord,
       switchToDesktopTab,
@@ -2726,9 +2855,7 @@ export function App() {
         } catch {
           // Ignore
         }
-        if (window.location.pathname !== '/login') {
-          window.history.replaceState(null, '', '/login');
-        }
+        replaceWithLoginUrl();
         setAuthState('unauthenticated');
       });
     return () => {
@@ -2736,7 +2863,27 @@ export function App() {
     };
   }, [authState]);
 
-  // Bootstrap file index and open ?file=... (or restored desktop tabs / last open file) once authenticated
+  const restoreTimelineRoute = useCallback((dirPath: string, index: IndexResponse | null) => {
+    if (
+      !canOpenTimelineFolder(dirPath, index?.assetsDir ?? '', index ? getActiveTemplatesDir(index) : '') ||
+      (index && !index.dirs.includes(dirPath))
+    ) {
+      updateTimelineUrl(null, true);
+      return;
+    }
+
+    if (viewportRef.current === 'mobile') {
+      setMobileBrowserInitialDir(dirPath);
+      setMobileScreen('browser');
+    } else if (viewportRef.current === 'tablet') {
+      expandDir(dirPath);
+      setTabletDrawerOpen(true);
+    } else {
+      setActiveTimelinePath(dirPath);
+    }
+  }, [expandDir, setActiveTimelinePath]);
+
+  // Bootstrap the file index and restore the location or desktop tabs once authenticated
   useEffect(() => {
     if (authState !== 'authenticated') {
       bootstrappedAuthRef.current = false;
@@ -2753,16 +2900,17 @@ export function App() {
 
     let cancelled = false;
     void (async () => {
-      const existingFiles = await refreshIndex();
+      const data = await refreshIndex();
       if (cancelled) return;
 
       if (IS_DESKTOP_APP) {
         const folder = mainFolderRef.current;
         const persisted = folder ? loadPersistedTabs(folder) : null;
-        const existingSet = new Set(existingFiles ?? []);
-        const existingBoardsSet = new Set(kanbanDirsRef.current);
+        const existingSet = new Set(data?.files);
+        const existingBoardsSet = new Set(data?.kanbanDirs);
+        const existingDirs = data ? new Set(data.dirs) : undefined;
         const filtered = persisted
-          ? filterPersistedSnapshot(persisted, existingSet, existingBoardsSet)
+          ? filterPersistedSnapshot(persisted, existingSet, existingBoardsSet, existingDirs)
           : { openPaths: [], activePath: null, openEntries: [], activeEntry: null, recentlyClosed: [] };
 
         const entriesToRestore =
@@ -2786,10 +2934,10 @@ export function App() {
 
           const restoredTabs: TabDocState[] = [];
           for (const entry of entriesToRestore) {
-            if (entry.kind === 'board') {
+            if (entry.kind !== 'doc') {
               restoredTabs.push({
                 id: generateTabId(),
-                kind: 'board',
+                kind: entry.kind,
                 path: entry.path,
                 name: getBaseName(entry.path),
                 etag: '',
@@ -2856,6 +3004,12 @@ export function App() {
 
       const urlFile = getFileFromUrl();
       const urlBoard = getBoardFromUrl();
+      const urlTimeline = getTimelineFromUrl();
+      if (urlTimeline && !urlFile) {
+        clearWebDocument();
+        restoreTimelineRoute(urlTimeline, data);
+        return;
+      }
       if (urlBoard && !urlFile) {
         if (viewportRef.current === 'mobile') {
           setMobileBrowserInitialDir(urlBoard);
@@ -2881,7 +3035,10 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [authState, hasMainFolder, refreshIndex, openFile, commitTabsState, hydrateEditorFromTab]);
+  }, [
+    authState, hasMainFolder, refreshIndex, openFile, commitTabsState, hydrateEditorFromTab,
+    clearWebDocument, restoreTimelineRoute, expandDir, showToast,
+  ]);
 
   // Listen to native macOS window close / Cmd+Q and File menu tab actions in Tauri desktop app
   useEffect(() => {
@@ -2951,42 +3108,46 @@ export function App() {
       void (async () => {
         const urlFile = getFileFromUrl();
         const urlBoard = getBoardFromUrl();
+        const urlTimeline = getTimelineFromUrl();
         if (urlFile) {
-          const res = await openFile(urlFile, { updateHistory: false });
-          if (res.ok) {
-            setActiveBoardPath(null);
-          }
+          await openFile(urlFile, { updateHistory: false });
           return;
         }
+        const requestId = ++openRequestIdRef.current;
         const savedOk = await ensureCurrentSaved();
-        if (!savedOk) return;
-        autosaveRef.current?.pause();
-        setDoc(null);
-        setCompareSession(null);
-        setConflictActive(false);
-        setMissingOnDisk(false);
-        setShowSaveAs(false);
-        if (urlBoard) {
+        if (!savedOk || requestId !== openRequestIdRef.current) return;
+        clearWebDocument();
+        if (urlTimeline) {
+          restoreTimelineRoute(urlTimeline, latestIndexRef.current?.data ?? null);
+        } else if (urlBoard) {
           if (viewportRef.current === 'mobile') {
-            setActiveBoardPath(null);
             setMobileBrowserInitialDir(urlBoard);
             setMobileScreen('browser');
           } else if (viewportRef.current === 'tablet') {
-            setActiveBoardPath(null);
             expandDir(urlBoard);
             setTabletDrawerOpen(true);
           } else {
             setActiveBoardPath(urlBoard);
           }
         } else {
-          setActiveBoardPath(null);
           setMobileScreen('start');
         }
       })();
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, [authState, openFile, ensureCurrentSaved, expandDir]);
+  }, [authState, openFile, ensureCurrentSaved, expandDir, clearWebDocument, restoreTimelineRoute]);
+
+  const previousTimelineViewportRef = useRef(viewport);
+  useEffect(() => {
+    const previousViewport = previousTimelineViewportRef.current;
+    previousTimelineViewportRef.current = viewport;
+    if (IS_DESKTOP_APP || authState !== 'authenticated' || previousViewport === viewport || getFileFromUrl()) return;
+    const urlTimeline = getTimelineFromUrl();
+    if (!urlTimeline) return;
+    clearWebDocument();
+    restoreTimelineRoute(urlTimeline, latestIndexRef.current?.data ?? null);
+  }, [authState, viewport, clearWebDocument, restoreTimelineRoute]);
 
   // Refresh index when tab regains focus (and gently every 5s in desktop app while visible)
   useEffect(() => {
@@ -3016,6 +3177,35 @@ export function App() {
       }
     };
   }, [authState, hasMainFolder, refreshIndex]);
+
+  useEffect(() => {
+    if (authState !== 'authenticated' || !visibleTimelinePath) return;
+    let timer: number | undefined;
+    const refreshOnFocusOrVisible = () => {
+      if (document.visibilityState !== 'visible') return;
+      const now = performance.now();
+      if (now - lastTimelineFocusRefreshRef.current < TIMELINE_FOCUS_REFRESH_COOLDOWN_MS) return;
+      lastTimelineFocusRefreshRef.current = now;
+      setTimelineRefreshNonce((value) => value + 1);
+    };
+    const unsubscribe = subscribeToFileChanges((paths) => {
+      if (document.visibilityState !== 'visible') return;
+      if (paths.some((path) => isMarkdownFileName(path) && isPathInsideDir(path, visibleTimelinePath))) {
+        window.clearTimeout(timer);
+        timer = window.setTimeout(() => {
+          if (document.visibilityState === 'visible') setTimelineRefreshNonce((value) => value + 1);
+        }, 500);
+      }
+    });
+    window.addEventListener('focus', refreshOnFocusOrVisible);
+    document.addEventListener('visibilitychange', refreshOnFocusOrVisible);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('focus', refreshOnFocusOrVisible);
+      document.removeEventListener('visibilitychange', refreshOnFocusOrVisible);
+      unsubscribe();
+    };
+  }, [authState, visibleTimelinePath, timelineTab?.id]);
 
   // Warn before closing browser tab with unsaved changes (web only; desktop uses CloseRequested guard)
   useEffect(() => {
@@ -4862,6 +5052,8 @@ export function App() {
       setMissingOnDisk(false);
       setShowSaveAs(false);
       setEditorError(null);
+      setActiveBoardPath(null);
+      setActiveTimelinePath(null);
       setDoc((prev) => ({
         path: created.path,
         name: created.name,
@@ -4884,6 +5076,7 @@ export function App() {
     },
     [
       ensureCurrentSaved,
+      setActiveTimelinePath,
       refreshIndex,
       expandDir,
       snapshotActiveTabView,
@@ -5297,6 +5490,7 @@ export function App() {
     setZoomedDir(null);
     setShowTrashModal(false);
     setDoc(null);
+    setActiveTimelinePath(null);
     setSessionExpired(false);
     setShowReloginModal(false);
     setConflictActive(false);
@@ -5813,7 +6007,7 @@ export function App() {
               // Ignore
             }
             if (window.location.pathname === '/login') {
-              window.history.replaceState(null, '', '/');
+              updateTimelineUrl(getTimelineFromUrl(), true);
             }
             setSessionExpired(false);
             setAuthState('authenticated');
@@ -5835,6 +6029,7 @@ export function App() {
       files={files}
       kanbanDirs={kanbanDirSet}
       assetsDir={assetsDir}
+      activeTemplatesDir={activeTemplatesDir}
       activeFilePath={doc && !doc.isDraft ? doc.path : null}
       activeBoardPath={activeBoardPath}
       expandedDirs={expandedDirs}
@@ -5895,6 +6090,9 @@ export function App() {
       }
       onOpenKanbanBoard={
         viewport === 'desktop' && hasMainFolder ? (d) => void openKanbanBoard(d) : undefined
+      }
+      onOpenTimelineView={
+        viewport === 'desktop' && hasMainFolder ? (d) => void openTimelineView(d) : undefined
       }
       onConvertToKanban={
         viewport === 'desktop' && hasMainFolder ? (d) => void handleConvertToKanban(d) : undefined
@@ -6064,7 +6262,7 @@ export function App() {
             onSelectTab={(id) => void switchToDesktopTab(id)}
             onCloseTab={(id) => void handleCloseDesktopTab(id)}
             onNewDraftTab={() => void startQuickInbox()}
-            onReopenClosedTab={(p) => void handleReopenClosedTab(p)}
+            onReopenClosedTab={(path, kind) => void handleReopenClosedTab(path, kind)}
           />
         )}
         {IS_DESKTOP_APP && focusMode && (
@@ -6748,6 +6946,17 @@ export function App() {
                     </div>
                   )}
                 </>
+              ) : visibleTimelinePath ? (
+                <TimelineView
+                  key={`${timelineTab?.id ?? 'web'}:${visibleTimelinePath}`}
+                  folderPath={visibleTimelinePath}
+                  tabId={timelineTab?.id}
+                  isActive
+                  refreshNonce={timelineRefreshNonce}
+                  onOpenFile={(filePath) => void openFile(filePath, { updateHistory: true })}
+                  onMissingFolder={() => void refreshIndex()}
+                  onUnauthorized={handleUnauthorized}
+                />
               ) : viewport === 'desktop' && activeBoardPath ? (
                 <KanbanBoardView
                   folderPath={activeBoardPath}

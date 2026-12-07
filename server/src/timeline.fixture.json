@@ -1,0 +1,79 @@
+{
+  "folders": ["Empty", "Templates"],
+  "files": [
+    { "path": "Projekt/Nested/Recent.MD", "content": "---\r\ntags: [work, \"#Work\", \"Övning\"]\r\n...\r\n~~~md\r\n# Hidden heading\r\n~~~\r\n# Senaste ###\r\nTvå ord.", "mtime": 1700000100 },
+    { "path": "Projekt/Note 10.md", "content": "---\narchived: true\ntags: [broken\n---\n# Still visible", "mtime": 1700000000 },
+    { "path": "Projekt/Note 2.md", "content": "Plain text", "mtime": 1700000000 },
+    { "path": "Projekt/Unclosed.md", "content": "---\narchived: true\n# Private metadata", "mtime": 1699999900 },
+    { "path": "Projekt/Archived.md", "content": "---\narchived: true\n---\n# Archived", "mtime": 1700000200 },
+    { "path": "Projekt/Drawing.Excalidraw.MD", "content": "# Sketch", "mtime": 1700000200 },
+    { "path": "Projekt/.kanban.md", "content": "# Board", "mtime": 1700000200 },
+    { "path": "Projekt/.hidden/Note.md", "content": "# Hidden", "mtime": 1700000200 },
+    { "path": "Projekt/Readme.txt", "content": "# Text", "mtime": 1700000200 },
+    { "path": "attachments/Note.md", "content": "# Image folder", "mtime": 1700000200 }
+  ],
+  "response": {
+    "folderPath": "Projekt",
+    "files": [
+      {
+        "path": "Projekt/Nested/Recent.MD",
+        "name": "Recent.MD",
+        "relativeDir": "Nested",
+        "title": "Senaste",
+        "tags": ["work", "Övning"],
+        "mtime": "2023-11-14T22:15:00.000Z",
+        "wordCount": 10,
+        "excerpt": "~~~md\n# Hidden heading\n~~~\n# Senaste ###\nTvå ord."
+      },
+      {
+        "path": "Projekt/Note 2.md",
+        "name": "Note 2.md",
+        "relativeDir": "",
+        "title": "Note 2",
+        "tags": [],
+        "mtime": "2023-11-14T22:13:20.000Z",
+        "wordCount": 2,
+        "excerpt": "Plain text"
+      },
+      {
+        "path": "Projekt/Note 10.md",
+        "name": "Note 10.md",
+        "relativeDir": "",
+        "title": "Still visible",
+        "tags": [],
+        "mtime": "2023-11-14T22:13:20.000Z",
+        "wordCount": 3,
+        "excerpt": "# Still visible"
+      },
+      {
+        "path": "Projekt/Unclosed.md",
+        "name": "Unclosed.md",
+        "relativeDir": "",
+        "title": "Unclosed",
+        "tags": [],
+        "mtime": "2023-11-14T22:11:40.000Z",
+        "wordCount": 0,
+        "excerpt": ""
+      }
+    ],
+    "truncated": false
+  },
+  "errors": [
+    { "query": "", "status": 403, "code": "forbidden_timeline_folder" },
+    { "query": "?path=", "status": 403, "code": "forbidden_timeline_folder" },
+    { "query": "?path=%2F", "status": 403, "code": "forbidden_timeline_folder" },
+    { "query": "?path=%2FProjekt", "status": 403, "code": "invalid_path" },
+    { "query": "?path=Projekt%2F..%2FTemplates", "status": 403, "code": "invalid_path" },
+    { "query": "?path=Projekt%5CNested", "status": 403, "code": "invalid_path" },
+    { "query": "?path=Projekt%00", "status": 403, "code": "invalid_path" },
+    { "query": "?path=C%3A%2FProjekt", "status": 403, "code": "invalid_path" },
+    { "query": "?path=Projekt%2FC%3A", "status": 403, "code": "invalid_path" },
+    { "query": "?path=Projekt%2F.hidden", "status": 403, "code": "hidden_path" },
+    { "query": "?path=attachments", "status": 403, "code": "forbidden_timeline_folder" },
+    { "query": "?path=Templates", "status": 403, "code": "forbidden_timeline_folder" },
+    { "query": "?path=Missing", "status": 404, "code": "folder_not_found" },
+    { "query": "?path=Projekt%2FNote%202.md", "status": 400, "code": "not_a_directory" },
+    { "query": "?path=Projekt%2FNote%202.md%2FNested", "status": 400, "code": "not_a_directory" },
+    { "query": "?path=Projekt&path=Empty", "status": 400, "code": "bad_request" }
+  ]
+}

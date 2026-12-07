@@ -6,6 +6,7 @@ import {
   closeTab,
   createEmptyTabsState,
   filterPersistedSnapshot,
+  findTabByTimelinePath,
   getActiveTab,
   getAdjacentTabId,
   getTabIdForShortcut,
@@ -15,10 +16,13 @@ import {
   loadPersistedTabs,
   MAX_RECENTLY_CLOSED_TABS,
   NewTabDocInput,
+  openBoardInTab,
   openDraftTab,
   openFileInActiveTab,
   openFileInNewTab,
+  openTimelineInTab,
   promoteDraftTab,
+  pruneMissingTimelineTabs,
   savePersistedTabs,
   serializeTabsState,
   switchTab,
@@ -246,5 +250,83 @@ describe('desktop tab engine (web/src/lib/tabs.ts)', () => {
     // Clearing removes persisted tabs for that main folder
     clearPersistedTabs('/vault/a', storage);
     expect(loadPersistedTabs('/vault/a', storage)).toBeNull();
+  });
+
+  it('keeps one timeline per folder alongside boards and separate document tabs', () => {
+    let state = openBoardInTab(createEmptyTabsState(), 'A/Project.md', 'Project.md', 'board').state;
+    state = openTimelineInTab(state, 'A/Project.md', 'Project.md', 'timeline-a').state;
+    state = openTimelineInTab(state, 'B/Project.md', 'Project.md', 'timeline-b').state;
+    const reopened = openTimelineInTab(state, 'A/Project.md', 'Project.md', 'unused');
+    expect(reopened).toMatchObject({ reusedExisting: true, tabId: 'timeline-a' });
+    expect(reopened.state.tabs.map(({ id }) => id)).toEqual(['board', 'timeline-a', 'timeline-b']);
+    const timeline = findTabByTimelinePath(reopened.state, 'A/Project.md')!;
+    expect(getTabTitle(timeline)).toBe('Project.md');
+    expect(isTabDirty({ ...timeline, content: 'changed' })).toBe(false);
+
+    state = openFileInActiveTab(reopened.state, makeDoc('A/Project.md/Note.md'), 'doc').state;
+    expect(state.activeTabId).toBe('doc');
+    expect(state.tabs.map(({ kind }) => kind)).toEqual(['board', 'timeline', 'timeline', 'doc']);
+    expect(state.tabs.find(({ id }) => id === 'timeline-a')).toBe(timeline);
+    state = switchTab(state, 'timeline-a');
+    expect(openFileInActiveTab(state, makeDoc('A/Project.md/Note.md'), 'unused')).toMatchObject({
+      tabId: 'doc', reusedExisting: true,
+    });
+  });
+
+  it('persists open, active and recently closed timeline entries by kind and path', () => {
+    const storage = makeMemoryStorage();
+    let state = openFileInNewTab(createEmptyTabsState(), makeDoc('note.md'), 'doc').state;
+    state = openBoardInTab(state, 'shared', 'Shared', 'board').state;
+    state = closeTab(state, 'board', 100);
+    state = openTimelineInTab(state, 'shared', 'Shared', 'timeline-closed').state;
+    state = closeTab(state, 'timeline-closed', 200);
+    state = openTimelineInTab(state, 'open', 'Open', 'timeline-open').state;
+
+    savePersistedTabs('/main/a', state, storage);
+    const snapshot = loadPersistedTabs('/main/a', storage)!;
+    expect(snapshot).toMatchObject({
+      openPaths: ['note.md'],
+      activePath: null,
+      openEntries: [{ kind: 'doc', path: 'note.md' }, { kind: 'timeline', path: 'open' }],
+      activeEntry: { kind: 'timeline', path: 'open' },
+      recentlyClosed: [
+        { kind: 'timeline', path: 'shared', name: 'Shared', closedAt: 200 },
+        { kind: 'board', path: 'shared', name: 'Shared', closedAt: 100 },
+      ],
+    });
+    const docs = new Set(['note.md']);
+    const boards = new Set(['shared']);
+    expect(filterPersistedSnapshot(snapshot, docs, boards)).toMatchObject({
+      activeEntry: snapshot.activeEntry, recentlyClosed: snapshot.recentlyClosed,
+    });
+    expect(filterPersistedSnapshot(snapshot, docs, boards, new Set(['open', 'shared']))).toMatchObject({
+      openEntries: snapshot.openEntries, recentlyClosed: snapshot.recentlyClosed,
+    });
+    const filtered = filterPersistedSnapshot(snapshot, docs, boards, new Set());
+    expect(filtered.openEntries).toEqual([{ kind: 'doc', path: 'note.md' }]);
+    expect(filtered.activeEntry).toEqual({ kind: 'doc', path: 'note.md' });
+    expect(filtered.recentlyClosed.map(({ kind }) => kind)).toEqual(['board']);
+
+    state = openTimelineInTab(state, 'shared', 'Shared', 'timeline-reopened').state;
+    expect(state.recentlyClosed.map(({ kind }) => kind)).toEqual(['board']);
+  });
+
+  it('silently prunes timeline tabs and history for missing folders', () => {
+    let state = openBoardInTab(createEmptyTabsState(), 'missing', 'Missing', 'board').state;
+    state = openTimelineInTab(state, 'keep', 'Keep', 'timeline-keep').state;
+    state = openTimelineInTab(state, 'closed-keep', 'Closed keep', 'closed-keep').state;
+    state = closeTab(state, 'closed-keep', 100);
+    state = openTimelineInTab(state, 'closed-missing', 'Closed missing', 'closed-missing').state;
+    state = closeTab(state, 'closed-missing', 200);
+    state = openTimelineInTab(state, 'missing', 'Missing', 'timeline-missing').state;
+    state = openFileInNewTab(state, makeDoc('note.md'), 'doc').state;
+    state = switchTab(state, 'timeline-missing');
+
+    const dirs = new Set(['keep', 'closed-keep']);
+    const pruned = pruneMissingTimelineTabs(state, dirs);
+    expect(pruned.tabs.map(({ id }) => id)).toEqual(['board', 'timeline-keep', 'doc']);
+    expect(pruned.activeTabId).toBe('doc');
+    expect(pruned.recentlyClosed.map(({ path }) => path)).toEqual(['closed-keep']);
+    expect(pruneMissingTimelineTabs(pruned, dirs)).toBe(pruned);
   });
 });

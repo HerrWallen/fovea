@@ -269,7 +269,7 @@ export function saveExpandedDirs(dirs: Set<string>): void {
   }
 }
 
-// --- URL helpers (/?file=... & /?board=...) ---
+// --- URL helpers (/?file=..., /?board=..., /?timeline=...) ---
 
 export function getFileFromUrl(): string | null {
   const params = new URLSearchParams(window.location.search);
@@ -283,12 +283,22 @@ export function getBoardFromUrl(): string | null {
   return board && board.trim() ? board : null;
 }
 
+export function getTimelineFromUrl(): string | null {
+  const params = new URLSearchParams(window.location.search);
+  const timeline = params.get('timeline');
+  return timeline && timeline.trim() ? timeline : null;
+}
+
 export function buildFileUrl(filePath: string): string {
   return `/?file=${encodeURIComponent(filePath)}`;
 }
 
 export function buildBoardUrl(boardPath: string): string {
   return `/?board=${encodeURIComponent(boardPath)}`;
+}
+
+export function buildTimelineUrl(dirPath: string): string {
+  return `/?timeline=${encodeURIComponent(dirPath)}`;
 }
 
 export function updateFileUrl(filePath: string | null, replace = false): void {
@@ -304,6 +314,17 @@ export function updateFileUrl(filePath: string | null, replace = false): void {
 
 export function updateBoardUrl(boardPath: string | null, replace = false): void {
   const nextUrl = boardPath ? buildBoardUrl(boardPath) : '/';
+  const currentUrl = window.location.pathname + window.location.search;
+  if (currentUrl === nextUrl) return;
+  if (replace) {
+    window.history.replaceState(null, '', nextUrl);
+  } else {
+    window.history.pushState(null, '', nextUrl);
+  }
+}
+
+export function updateTimelineUrl(dirPath: string | null, replace = false): void {
+  const nextUrl = dirPath ? buildTimelineUrl(dirPath) : '/';
   const currentUrl = window.location.pathname + window.location.search;
   if (currentUrl === nextUrl) return;
   if (replace) {

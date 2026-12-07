@@ -59,6 +59,12 @@ function getPathname(rawUrl: string): string {
   return qIndex === -1 ? rawUrl : rawUrl.slice(0, qIndex);
 }
 
+function getTimelineSearch(rawUrl: string, pathname: string): string {
+  if (pathname !== '/' && pathname !== '/login') return '';
+  const timeline = new URLSearchParams(rawUrl.slice(pathname.length)).get('timeline');
+  return timeline?.trim() ? `?timeline=${encodeURIComponent(timeline)}` : '';
+}
+
 function setSessionCookie(reply: FastifyReply, auth: AuthConfig): void {
   const payload = createSessionPayload(auth);
   reply.setCookie(SESSION_COOKIE_NAME, payload, {
@@ -140,7 +146,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
 
       // Already logged-in user visiting /login → redirect to app
       if (pathname === '/login' && request.method === 'GET') {
-        return reply.redirect('/', 302);
+        return reply.redirect(`/${getTimelineSearch(request.url, pathname)}`, 302);
       }
       return;
     }
@@ -157,7 +163,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
       });
     }
 
-    return reply.redirect('/login', 302);
+    return reply.redirect(`/login${getTimelineSearch(request.url, pathname)}`, 302);
   });
 
   app.setErrorHandler((err, _request, reply) => {
@@ -445,6 +451,14 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
       body.etag,
       Boolean(body.force),
     );
+  });
+
+  app.get<{ Querystring: { path?: string } }>('/api/timeline', async (request) => {
+    const folderPath = request.query.path ?? '';
+    if (typeof folderPath !== 'string') {
+      throw new HttpError(400, 'bad_request', 'Ange en sökväg för tidslinjevyn.');
+    }
+    return fsService.getTimeline(folderPath, normalizedAssetsDir, templatesDir);
   });
 
   // --- Kanbanbräda ---

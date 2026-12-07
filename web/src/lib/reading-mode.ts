@@ -75,6 +75,33 @@ export function lexReadingMarkdown(source: string, links: Links): Token[] {
   return lexer.lex(source);
 }
 
+export function lexTimelinePreview(excerpt: string): { tokens: Token[]; links: Links } {
+  const lines = excerpt.replace(/^\uFEFF/, '').split(/\r\n?|\n/);
+  if (/^---[ \t]*$/.test(lines[0])) {
+    const closing = lines.findIndex((line, index) => index > 0 && /^(?:---|\.\.\.)[ \t]*$/.test(line));
+    if (closing >= 0) {
+      lines.splice(0, closing + 1);
+    } else {
+      // Recover at a heading after broken YAML, or preserve prose after a leading rule.
+      const heading = lines.findIndex((line) => /^ {0,3}#{1,6}[ \t]+\S/.test(line));
+      const firstContent = lines.find((line, index) => index > 0 && /\S/.test(line));
+      const looksLikeYaml = firstContent && /^\s*(?:[#\[{]|[-?][ \t]|[^:]+:(?:[ \t]|$))/.test(firstContent);
+      if (heading >= 0) lines.splice(0, heading);
+      else if (firstContent && !looksLikeYaml) lines.shift();
+      else lines.length = 0;
+    }
+  }
+
+  const source = lines.join('\n');
+  const blocks = markdown.lexer(source);
+  const headingIndex = blocks.findIndex(isReadingHeading);
+  const body = headingIndex < 0 ? source : blocks.slice(headingIndex + 1).map((token) => token.raw).join('');
+  const preview = body.replace(/^([ \t]*\n)+/, '').split('\n', 10).join('\n');
+  const tokens = [...lexReadingMarkdown(preview, blocks.links)];
+  if (headingIndex >= 0) tokens.unshift(blocks[headingIndex]);
+  return { tokens, links: blocks.links };
+}
+
 export function hasReadingToken(tokens: Token[], match: (token: Token) => boolean): boolean {
   let found = false;
   markdown.walkTokens(tokens, (token) => {

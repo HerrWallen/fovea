@@ -546,7 +546,7 @@ pub fn validate_relative_dir_path(raw: &str, label: &str) -> Result<Vec<String>,
     Ok(segments)
 }
 
-fn is_windows_drive_prefix(s: &str) -> bool {
+pub(crate) fn is_windows_drive_prefix(s: &str) -> bool {
     let bytes = s.as_bytes();
     bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }
@@ -610,13 +610,13 @@ pub fn is_searchable_text_file(name: &str) -> bool {
     )
 }
 
-fn is_inside_assets_dir(rel_path: &str, normalized_assets_dir: &str) -> bool {
+pub(crate) fn is_inside_assets_dir(rel_path: &str, normalized_assets_dir: &str) -> bool {
     !normalized_assets_dir.is_empty()
         && (rel_path == normalized_assets_dir
             || rel_path.starts_with(&format!("{normalized_assets_dir}/")))
 }
 
-fn is_markdown_file(name: &str) -> bool {
+pub(crate) fn is_markdown_file(name: &str) -> bool {
     name.to_ascii_lowercase().ends_with(".md")
 }
 
@@ -681,13 +681,13 @@ fn format_iso_time(t: SystemTime) -> String {
     dt.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-fn format_mtime(meta: &Metadata) -> String {
+pub(crate) fn format_mtime(meta: &Metadata) -> String {
     meta.modified()
         .map(format_iso_time)
         .unwrap_or_else(|_| Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true))
 }
 
-fn format_birthtime(meta: &Metadata) -> Option<String> {
+pub(crate) fn format_birthtime(meta: &Metadata) -> Option<String> {
     let created = meta.created().ok()?;
     let dur = created.duration_since(UNIX_EPOCH).ok()?;
     if dur.as_millis() == 0 {
@@ -765,7 +765,7 @@ fn natural_sort_key(s: &str) -> Vec<NaturalPart> {
 }
 
 /// Strictly total-ordered natural case-insensitive comparison with Swedish å/ä/ö order.
-fn natural_cmp(a: &str, b: &str) -> Ordering {
+pub(crate) fn natural_cmp(a: &str, b: &str) -> Ordering {
     natural_sort_key(a)
         .cmp(&natural_sort_key(b))
         .then_with(|| a.cmp(b))
@@ -1601,6 +1601,16 @@ impl FsService {
         Ok(match candidates.into_iter().next() {
             Some(name) => (name, "autodetected"),
             None => (String::new(), "none"),
+        })
+    }
+
+    pub(crate) fn get_timeline(
+        &self,
+        raw_path: &str,
+        assets_dir: &str,
+    ) -> Result<crate::timeline::TimelineResponse, ApiError> {
+        crate::timeline::get_timeline(&self.root_real_path, raw_path, assets_dir, || {
+            self.resolve_templates_dir()
         })
     }
 

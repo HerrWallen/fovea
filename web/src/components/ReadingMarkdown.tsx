@@ -7,6 +7,7 @@ import { lexReadingMarkdown, readingHeadingId } from '../lib/reading-mode';
 
 export interface ReadingMarkdownOptions {
   filePath: string;
+  disableImages?: boolean;
   excalidrawVersions: Record<string, string>;
   onOpenImage: (src: string, alt: string) => void;
   onOpenLink: (href: string) => void;
@@ -23,11 +24,9 @@ function hasScheme(href: string) {
 
 // Decode character references only. The resulting text is always escaped by React.
 function decodeEntities(value: string) {
-  return value.replace(/&(?:#[0-9]+|#x[0-9a-f]+|[a-z][a-z0-9]*);/gi, (entity) => {
-    const decoder = document.createElement('textarea');
-    decoder.innerHTML = entity;
-    return decoder.value;
-  });
+  return value.replace(/&(?:#[0-9]+|#x[0-9a-f]+|[a-z][a-z0-9]*);/gi, (entity) =>
+    new DOMParser().parseFromString(`<body>${entity}</body>`, 'text/html').body.textContent ?? entity,
+  );
 }
 
 export function readingMarkdown(tokens: Token[], options: ReadingMarkdownOptions, inHeading = false): ReactNode {
@@ -125,6 +124,7 @@ export function readingMarkdown(tokens: Token[], options: ReadingMarkdownOptions
       }
       case 'image': {
         const alt = decodeEntities(String(token.text));
+        if (options.disableImages) return alt || null;
         if (inHeading) return alt;
         const href = decodeEntities(String(token.href)).trim();
         if (hasScheme(href) && !/^https?:\/\/|^data:image\//i.test(href)) return alt;

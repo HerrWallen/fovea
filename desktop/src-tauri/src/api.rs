@@ -149,6 +149,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/health", get(health_handler))
         .route("/api/index", get(index_handler))
         .route("/api/search", get(search_handler))
+        .route("/api/timeline", get(timeline_handler))
         .route("/api/tree", get(tree_handler))
         .route("/api/folder", post(create_folder_handler))
         .route(
@@ -792,6 +793,18 @@ async fn upload_asset_handler(
     let (svc, _, assets_dir) = to_api_result(state.get_service_and_dirs())?;
     let saved = to_api_result(svc.save_image_asset(&assets_dir, &body, decoded_name.as_deref()))?;
     Ok((StatusCode::CREATED, Json(saved)))
+}
+
+async fn timeline_handler(
+    State(state): State<AppState>,
+    Query(query): Query<PathQuery>,
+) -> ApiResult<impl IntoResponse> {
+    let (svc, _, assets_dir) = to_api_result(state.get_service_and_dirs())?;
+    let path = query.path.unwrap_or_default();
+    let res = tokio::task::spawn_blocking(move || svc.get_timeline(&path, &assets_dir))
+        .await
+        .map_err(|_| error_response(ApiError::internal("Kunde inte läsa tidslinjevyn.")))?;
+    Ok(Json(to_api_result(res)?))
 }
 
 async fn get_board_handler(
@@ -1536,6 +1549,74 @@ mod tests {
         assert_eq!(ipc_resp.status, 200);
         let ipc_parsed: serde_json::Value = serde_json::from_str(&ipc_resp.body).unwrap();
         assert!(ipc_parsed["files"].is_array());
+    }
+
+    #[tokio::test]
+    async fn timeline_api_matches_the_node_contract() {
+        use serde_json::{json, Value};
+        use std::fs;
+        use std::time::{Duration, UNIX_EPOCH};
+
+        let (dir, router, token) = make_test_app();
+        let fixture: Value =
+            serde_json::from_str(include_str!("../../../server/src/timeline.fixture.json"))
+                .unwrap();
+        for folder in fixture["folders"].as_array().unwrap() {
+            fs::create_dir(dir.path().join(folder.as_str().unwrap())).unwrap();
+        }
+        for file in fixture["files"].as_array().unwrap() {
+            let path = dir.path().join(file["path"].as_str().unwrap());
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, file["content"].as_str().unwrap()).unwrap();
+            let mtime = UNIX_EPOCH + Duration::from_secs(file["mtime"].as_u64().unwrap());
+            fs::File::open(path).unwrap().set_modified(mtime).unwrap();
+        }
+
+        let get = |query: &str| {
+            let path = format!("/api/timeline{query}");
+            let router = router.clone();
+            let token = &token;
+            async move { dispatch_ipc_request(router, token, "GET", &path, Vec::new(), None).await }
+        };
+        let unauthorized = dispatch_ipc_request(
+            router.clone(),
+            "invalid",
+            "GET",
+            "/api/timeline?path=Projekt",
+            Vec::new(),
+            None,
+        )
+        .await;
+        assert_eq!(unauthorized.status, 401);
+
+        let response = get("?path=Projekt").await;
+        assert_eq!(response.status, 200);
+        let mut actual: Value = serde_json::from_str(&response.body).unwrap();
+        for file in actual["files"].as_array_mut().unwrap() {
+            let path = dir.path().join(file["path"].as_str().unwrap());
+            let expected = crate::fs_service::format_birthtime(&fs::metadata(path).unwrap());
+            let birthtime = file.as_object_mut().unwrap().remove("birthtime");
+            assert_eq!(birthtime, expected.map(Value::String));
+        }
+        assert_eq!(actual, fixture["response"]);
+        let empty = get("?path=Empty").await;
+        assert_eq!(empty.status, 200);
+        assert_eq!(
+            serde_json::from_str::<Value>(&empty.body).unwrap(),
+            json!({ "folderPath": "Empty", "files": [], "truncated": false }),
+        );
+
+        for error in fixture["errors"].as_array().unwrap() {
+            let query = error["query"].as_str().unwrap();
+            let response = get(query).await;
+            assert_eq!(
+                u64::from(response.status),
+                error["status"].as_u64().unwrap(),
+                "{query}",
+            );
+            let body: Value = serde_json::from_str(&response.body).unwrap();
+            assert_eq!(body["error"], error["code"], "{query}");
+        }
     }
 
     #[tokio::test]

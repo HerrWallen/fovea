@@ -5,9 +5,11 @@ export const MAX_RECENTLY_CLOSED_TABS = 15;
 
 const TABS_STORAGE_PREFIX = 'fovea:desktop-tabs:';
 
+export type TabKind = 'doc' | 'board' | 'timeline';
+
 export interface TabDocState {
   id: string;
-  kind?: 'doc' | 'board';
+  kind?: TabKind;
   path: string;
   name: string;
   etag: string;
@@ -56,7 +58,7 @@ export interface RecentlyClosedTab {
   path: string;
   name: string;
   closedAt: number;
-  kind?: 'doc' | 'board';
+  kind?: TabKind;
 }
 
 export interface TabsState {
@@ -66,7 +68,7 @@ export interface TabsState {
 }
 
 export interface PersistedTabEntry {
-  kind: 'doc' | 'board';
+  kind: TabKind;
   path: string;
 }
 
@@ -97,6 +99,9 @@ export function getTabTitle(tab: Pick<TabDocState, 'name' | 'isDraft' | 'kind'>)
   if (tab.kind === 'board') {
     return tab.name || translate('desktopTabBar.kanbanBoard');
   }
+  if (tab.kind === 'timeline') {
+    return tab.name || translate('desktopTabBar.timelineView');
+  }
   if (tab.isDraft) {
     return translate('workspace.newNote');
   }
@@ -105,7 +110,7 @@ export function getTabTitle(tab: Pick<TabDocState, 'name' | 'isDraft' | 'kind'>)
 }
 
 export function isTabDirty(tab: TabDocState): boolean {
-  if (tab.kind === 'board') return false;
+  if ((tab.kind ?? 'doc') !== 'doc') return false;
   if (tab.isDraft) {
     return tab.content.length > 0;
   }
@@ -131,6 +136,10 @@ export function findTabByPath(state: TabsState, filePath: string): TabDocState |
 
 export function findTabByBoardPath(state: TabsState, boardPath: string): TabDocState | undefined {
   return state.tabs.find((t) => t.kind === 'board' && t.path === boardPath);
+}
+
+export function findTabByTimelinePath(state: TabsState, dirPath: string): TabDocState | undefined {
+  return state.tabs.find((t) => t.kind === 'timeline' && t.path === dirPath);
 }
 
 function makeSavedTab(id: string, doc: NewTabDocInput): TabDocState {
@@ -160,12 +169,12 @@ function makeSavedTab(id: string, doc: NewTabDocInput): TabDocState {
   };
 }
 
-function makeBoardTab(id: string, boardPath: string, boardName: string): TabDocState {
+function makeFolderTab(id: string, kind: 'board' | 'timeline', path: string, name: string): TabDocState {
   return {
     id,
-    kind: 'board',
-    path: boardPath,
-    name: boardName,
+    kind,
+    path,
+    name,
     etag: '',
     savedContent: '',
     content: '',
@@ -179,7 +188,7 @@ function makeBoardTab(id: string, boardPath: string, boardName: string): TabDocS
 function removePathFromRecentlyClosed(
   list: RecentlyClosedTab[],
   targetPath: string,
-  kind: 'doc' | 'board' = 'doc',
+  kind: TabKind = 'doc',
 ): RecentlyClosedTab[] {
   if (!targetPath) return list;
   const filtered = list.filter(
@@ -191,7 +200,7 @@ function removePathFromRecentlyClosed(
 /**
  * Opens a saved file in the active tab (single-click in sidebar/search or wikilink).
  * Deduplicates: if the file is already open in any tab, switches to that tab instead.
- * Never overwrites an active kanban board tab — opens a separate tab instead.
+ * Opens a separate document tab when a folder view is active.
  */
 export function openFileInActiveTab(
   state: TabsState,
@@ -216,7 +225,7 @@ export function openFileInActiveTab(
     ? state.tabs.findIndex((t) => t.id === state.activeTabId)
     : -1;
 
-  if (activeIdx === -1 || state.tabs[activeIdx].kind === 'board') {
+  if (activeIdx === -1 || (state.tabs[activeIdx].kind ?? 'doc') !== 'doc') {
     const tab = makeSavedTab(nextId, doc);
     return {
       state: {
@@ -255,28 +264,35 @@ export function openBoardInTab(
   boardName: string,
   nextId: string,
 ): { state: TabsState; tabId: string; reusedExisting: boolean } {
-  const existing = findTabByBoardPath(state, boardPath);
-  if (existing) {
-    return {
-      state: {
-        ...state,
-        activeTabId: existing.id,
-        recentlyClosed: removePathFromRecentlyClosed(state.recentlyClosed, boardPath, 'board'),
-      },
-      tabId: existing.id,
-      reusedExisting: true,
-    };
-  }
+  return openFolderInTab(state, 'board', boardPath, boardName, nextId);
+}
 
-  const tab = makeBoardTab(nextId, boardPath, boardName);
+export function openTimelineInTab(
+  state: TabsState,
+  dirPath: string,
+  dirName: string,
+  nextId: string,
+): { state: TabsState; tabId: string; reusedExisting: boolean } {
+  return openFolderInTab(state, 'timeline', dirPath, dirName, nextId);
+}
+
+function openFolderInTab(
+  state: TabsState,
+  kind: 'board' | 'timeline',
+  path: string,
+  name: string,
+  nextId: string,
+): { state: TabsState; tabId: string; reusedExisting: boolean } {
+  const existing = kind === 'board' ? findTabByBoardPath(state, path) : findTabByTimelinePath(state, path);
+  const tab = existing ?? makeFolderTab(nextId, kind, path, name);
   return {
     state: {
-      tabs: [...state.tabs, tab],
+      tabs: existing ? state.tabs : [...state.tabs, tab],
       activeTabId: tab.id,
-      recentlyClosed: removePathFromRecentlyClosed(state.recentlyClosed, boardPath, 'board'),
+      recentlyClosed: removePathFromRecentlyClosed(state.recentlyClosed, path, kind),
     },
     tabId: tab.id,
-    reusedExisting: false,
+    reusedExisting: Boolean(existing),
   };
 }
 
@@ -447,15 +463,13 @@ export function closeTab(
   let nextRecentlyClosed = state.recentlyClosed;
   if (recordInHistory && !target.isDraft && target.path) {
     const targetKind = target.kind ?? 'doc';
-    const deduped = state.recentlyClosed.filter(
-      (item) => !(item.path === target.path && (item.kind ?? 'doc') === targetKind),
-    );
+    const deduped = removePathFromRecentlyClosed(state.recentlyClosed, target.path, targetKind);
     nextRecentlyClosed = [
       {
         path: target.path,
         name: target.name,
         closedAt: now,
-        ...(targetKind === 'board' ? { kind: 'board' as const } : {}),
+        ...(targetKind !== 'doc' ? { kind: targetKind } : {}),
       },
       ...deduped,
     ].slice(0, MAX_RECENTLY_CLOSED_TABS);
@@ -471,7 +485,7 @@ export function closeTab(
 export function removeRecentlyClosed(
   state: TabsState,
   filePath: string,
-  kind: 'doc' | 'board' = 'doc',
+  kind: TabKind = 'doc',
 ): TabsState {
   const next = removePathFromRecentlyClosed(state.recentlyClosed, filePath, kind);
   return next === state.recentlyClosed ? state : { ...state, recentlyClosed: next };
@@ -487,7 +501,7 @@ export function applyFileRenamedOrMoved(
   next: { path: string; name: string; etag?: string; mtime?: string; birthtime?: string },
 ): TabsState {
   const nextTabs = state.tabs.map((tab) => {
-    if (tab.kind === 'board' || tab.isDraft || tab.path !== oldPath) return tab;
+    if ((tab.kind ?? 'doc') !== 'doc' || tab.isDraft || tab.path !== oldPath) return tab;
     return {
       ...tab,
       path: next.path,
@@ -545,6 +559,21 @@ export function applyBoardDeactivated(state: TabsState, boardPath: string): Tabs
   return removeRecentlyClosed(nextState, boardPath, 'board');
 }
 
+export function pruneMissingTimelineTabs(state: TabsState, existingDirs: Set<string>): TabsState {
+  let nextState = state;
+  for (const tab of state.tabs) {
+    if (tab.kind === 'timeline' && !existingDirs.has(tab.path)) {
+      nextState = closeTab(nextState, tab.id, 0, { recordInHistory: false });
+    }
+  }
+  const recentlyClosed = nextState.recentlyClosed.filter(
+    (item) => item.kind !== 'timeline' || existingDirs.has(item.path),
+  );
+  return recentlyClosed.length === nextState.recentlyClosed.length
+    ? nextState
+    : { ...nextState, recentlyClosed };
+}
+
 /**
  * Maps Cmd+1..Cmd+9 to a tab id (Cmd+9 jumps to the last tab when >= 9 tabs are open).
  */
@@ -577,7 +606,7 @@ export function serializeTabsState(state: TabsState): PersistedTabsSnapshot {
   const seen = new Set<string>();
   for (const tab of state.tabs) {
     if (tab.isDraft || !tab.path) continue;
-    const kind: 'doc' | 'board' = tab.kind === 'board' ? 'board' : 'doc';
+    const kind = tab.kind ?? 'doc';
     const key = `${kind}:${tab.path}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -588,7 +617,7 @@ export function serializeTabsState(state: TabsState): PersistedTabsSnapshot {
   }
 
   const active = getActiveTab(state);
-  const activeKind: 'doc' | 'board' = active?.kind === 'board' ? 'board' : 'doc';
+  const activeKind = active?.kind ?? 'doc';
   const activeEntry: PersistedTabEntry | null =
     active && !active.isDraft && active.path ? { kind: activeKind, path: active.path } : null;
   const activePath =
@@ -596,7 +625,7 @@ export function serializeTabsState(state: TabsState): PersistedTabsSnapshot {
 
   const recentlyClosed = state.recentlyClosed
     .filter((item) => {
-      const k: 'doc' | 'board' = item.kind === 'board' ? 'board' : 'doc';
+      const k = item.kind ?? 'doc';
       return item.path && !seen.has(`${k}:${item.path}`);
     })
     .slice(0, MAX_RECENTLY_CLOSED_TABS);
@@ -611,14 +640,20 @@ export function serializeTabsState(state: TabsState): PersistedTabsSnapshot {
 }
 
 /**
- * Filters persisted open tabs & recently closed tabs against the current file and board index,
- * silently dropping any files/boards deleted or deactivated on disk since the previous session.
+ * Drops persisted entries whose document or folder view no longer exists in the index.
  */
 export function filterPersistedSnapshot(
   snapshot: PersistedTabsSnapshot,
   existingFiles: Set<string>,
   existingBoards: Set<string> = new Set(),
+  existingDirs?: Set<string>,
 ): PersistedTabsSnapshot {
+  function exists(kind: TabKind, path: string): boolean {
+    if (kind === 'timeline') return existingDirs?.has(path) ?? true;
+    if (kind === 'board') return existingBoards.has(path);
+    return existingFiles.has(path);
+  }
+
   const rawEntries: PersistedTabEntry[] =
     Array.isArray(snapshot.openEntries) && snapshot.openEntries.length > 0
       ? snapshot.openEntries
@@ -629,10 +664,9 @@ export function filterPersistedSnapshot(
   const seenOpen = new Set<string>();
   for (const entry of rawEntries) {
     if (!entry || !entry.path) continue;
-    const kind: 'doc' | 'board' = entry.kind === 'board' ? 'board' : 'doc';
-    const exists = kind === 'board' ? existingBoards.has(entry.path) : existingFiles.has(entry.path);
+    const { kind } = entry;
     const key = `${kind}:${entry.path}`;
-    if (!exists || seenOpen.has(key)) continue;
+    if (!exists(kind, entry.path) || seenOpen.has(key)) continue;
     seenOpen.add(key);
     openEntries.push({ kind, path: entry.path });
     if (kind === 'doc') {
@@ -659,14 +693,13 @@ export function filterPersistedSnapshot(
   const seenClosed = new Set<string>();
   for (const item of snapshot.recentlyClosed) {
     if (!item || typeof item.path !== 'string') continue;
-    const kind: 'doc' | 'board' = item.kind === 'board' ? 'board' : 'doc';
+    const kind = item.kind ?? 'doc';
     const key = `${kind}:${item.path}`;
-    const exists = kind === 'board' ? existingBoards.has(item.path) : existingFiles.has(item.path);
-    if (!exists || seenOpen.has(key) || seenClosed.has(key)) {
+    if (!exists(kind, item.path) || seenOpen.has(key) || seenClosed.has(key)) {
       continue;
     }
     seenClosed.add(key);
-    recentlyClosed.push(kind === 'board' ? { ...item, kind: 'board' } : item);
+    recentlyClosed.push(item);
     if (recentlyClosed.length >= MAX_RECENTLY_CLOSED_TABS) break;
   }
 
@@ -681,6 +714,10 @@ export function filterPersistedSnapshot(
 
 function tabsStorageKey(mainFolder: string): string {
   return `${TABS_STORAGE_PREFIX}${mainFolder}`;
+}
+
+function isTabKind(kind: unknown): kind is TabKind {
+  return kind === 'doc' || kind === 'board' || kind === 'timeline';
 }
 
 export function loadPersistedTabs(
@@ -706,14 +743,14 @@ export function loadPersistedTabs(
               Boolean(x) &&
               typeof x.path === 'string' &&
               x.path.length > 0 &&
-              (x.kind === 'doc' || x.kind === 'board'),
+              isTabKind(x.kind),
           )
       : undefined;
     const activeEntry =
       parsed.activeEntry &&
       typeof parsed.activeEntry.path === 'string' &&
       parsed.activeEntry.path.length > 0 &&
-      (parsed.activeEntry.kind === 'doc' || parsed.activeEntry.kind === 'board')
+      isTabKind(parsed.activeEntry.kind)
         ? parsed.activeEntry
         : undefined;
     const recentlyClosed = Array.isArray(parsed.recentlyClosed)
@@ -726,6 +763,7 @@ export function loadPersistedTabs(
               typeof x.name === 'string',
           )
           .slice(0, MAX_RECENTLY_CLOSED_TABS)
+          .map(({ kind, ...item }) => isTabKind(kind) ? { ...item, kind } : item)
       : [];
     return { openPaths, activePath, openEntries, activeEntry, recentlyClosed };
   } catch {

@@ -121,6 +121,27 @@ describe('Åtkomst, inloggning, glidande session och rate limiting', () => {
     }
   });
 
+  it('bevarar en bokmärkt tidslinjevy genom omdirigeringarna för inloggning', async () => {
+    const search = `?timeline=${encodeURIComponent('Projekt/År & dag#1')}`;
+    const page = await app.inject({ method: 'GET', url: `/${search}` });
+    expect(page.statusCode).toBe(302);
+    expect(page.headers.location).toBe(`/login${search}`);
+
+    const login = await app.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      payload: { username: 'jorgen', password: PASSWORD },
+    });
+    const sessionCookie = login.cookies.find((cookie) => cookie.name === SESSION_COOKIE_NAME)!;
+    const loginPage = await app.inject({
+      method: 'GET',
+      url: `/login${search}`,
+      cookies: { [SESSION_COOKIE_NAME]: sessionCookie.value },
+    });
+    expect(loginPage.statusCode).toBe(302);
+    expect(loginPage.headers.location).toBe(`/${search}`);
+  });
+
   it('sätter HttpOnly + Secure + SameSite=Lax-cookie med 30 dagars TTL vid inloggning och förlänger glidande', async () => {
     const loginRes = await app.inject({
       method: 'POST',

@@ -4,6 +4,7 @@ mod chatgpt_oauth;
 pub mod fs_service;
 pub mod kanban;
 pub mod settings;
+mod timeline;
 
 use axum::Router;
 use rand::RngCore;

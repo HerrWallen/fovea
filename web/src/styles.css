@@ -189,6 +189,20 @@ input {
   min-width: 0;
   color: var(--sm-text);
   font-weight: 600;
+  font-size: inherit;
+  background: transparent;
+  border: none;
+  border-radius: 5px;
+  padding: 2px 4px;
+}
+
+.sidebar-zoom-name:enabled {
+  cursor: pointer;
+}
+
+.sidebar-zoom-name:enabled:hover {
+  background: var(--sm-hover);
+  text-decoration: underline;
 }
 
 .sidebar-zoom-name-text {
