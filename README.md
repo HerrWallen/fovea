@@ -11,6 +11,10 @@
 
 Fovea works directly on a regular folder of `.md` files. There is no proprietary database or lock-in — your notes stay plain Markdown files on your own machine or server, ready to use alongside Obsidian or any other text editor.
 
+## Why "Fovea"?
+
+The **fovea** (*fovea centralis*) is the tiny spot at the center of the human eye responsible for sharp, focused vision — the exact part you rely on when reading and writing. That is the idea behind Fovea (and its eye-inspired logo): a quiet space that keeps your attention on your words, without clutter getting in the way.
+
 ## What Fovea does
 
 - **Live-view Markdown editor & Reading Mode:** Write in a clean live-view editor with autosave, or switch to Reading Mode (`⌘/Ctrl+E`) with collapsible sections. Includes focus and typewriter mode, smooth cursor, callouts, tables, and an image lightbox.
