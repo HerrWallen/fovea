@@ -975,5 +975,13 @@
   "readingMode.oneAtATime": "En i taget",
   "readingMode.freeSections": "Fria sektioner",
   "readingMode.expandAll": "Fäll ut alla",
-  "readingMode.collapseAll": "Fäll ihop alla"
+  "readingMode.collapseAll": "Fäll ihop alla",
+  "desktopSidebar.revealInExplorer": "Visa i Utforskaren",
+  "workspace.couldNotRevealTheFileInExplorer": "Kunde inte visa filen i Utforskaren.",
+  "about.foss.roleTauriWindows": "Skal för Windows-datorappen",
+  "windowControls.group": "Fönsterkontroller",
+  "windowControls.minimize": "Minimera",
+  "windowControls.maximize": "Maximera",
+  "windowControls.restore": "Återställ",
+  "windowControls.close": "Stäng"
 }

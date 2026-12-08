@@ -2,6 +2,12 @@
 
 User-facing highlights for each release of Fovea.
 
+## 0.1.54
+
+- Added **Windows 10/11 (x64)** desktop app support with frameless integrated tab bar, custom window controls, hidden Win32 menu bar, `Ctrl` shortcuts, Windows Explorer/OS integration, and `%LOCALAPPDATA%` AI settings storage.
+- Added cross-platform Windows-safe filename and folder validation across macOS, Windows, and web for reliable Syncthing sync.
+- Added a unified GitHub Actions release workflow building macOS (`.dmg`) and Windows (NSIS `.exe`) installers in parallel.
+
 ## 0.1.53
 
 - Added **Cursor Style** (*Line* or *Block*) in the desktop editor with character-width adaptation, inverted character contrast across all palettes, and smooth or standard blinking.

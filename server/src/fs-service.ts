@@ -514,6 +514,37 @@ export async function validateDataDir(dataDir: string): Promise<string> {
   return realRoot;
 }
 
+const WINDOWS_RESERVED_NAMES = new Set([
+  'CON', 'PRN', 'AUX', 'NUL',
+  'COM1', 'COM2', 'COM3', 'COM4', 'COM5', 'COM6', 'COM7', 'COM8', 'COM9',
+  'LPT1', 'LPT2', 'LPT3', 'LPT4', 'LPT5', 'LPT6', 'LPT7', 'LPT8', 'LPT9',
+]);
+
+export function validateWindowsSafeName(rawName: string | undefined, code: string, label: string): string {
+  const raw = rawName ?? '';
+  if (raw.endsWith(' ')) {
+    throw new HttpError(400, code, `${label} får inte sluta med mellanslag eller punkt.`);
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    throw new HttpError(400, code, `${label} får inte vara tomt.`);
+  }
+  if (trimmed.endsWith('.') || trimmed.endsWith(' ')) {
+    throw new HttpError(400, code, `${label} får inte sluta med mellanslag eller punkt.`);
+  }
+  if (trimmed.includes('..') || /[<>:"/\\|?*\x00-\x1f]/.test(trimmed)) {
+    throw new HttpError(400, code, `${label} innehåller ogiltiga tecken.`);
+  }
+  if (trimmed.startsWith('.')) {
+    throw new HttpError(400, code, `${label} får inte börja med punkt.`);
+  }
+  const baseUpper = (trimmed.split('.')[0] ?? '').trimEnd().toUpperCase();
+  if (WINDOWS_RESERVED_NAMES.has(baseUpper)) {
+    throw new HttpError(400, code, `${label} använder ett reserverat systemnamn (${baseUpper}).`);
+  }
+  return trimmed;
+}
+
 export class FsService {
   readonly rootRealPath: string;
   private readonly pathLocks = new Map<string, Promise<void>>();
@@ -578,27 +609,9 @@ export class FsService {
    * Auto-appends ".md" if omitted.
    */
   private normalizeNewFileName(rawName: string | undefined): string {
-    const trimmed = (rawName ?? '').trim();
-    if (!trimmed) {
-      throw new HttpError(400, 'invalid_filename', 'Filnamn får inte vara tomt.');
-    }
-    if (
-      trimmed.includes('/') ||
-      trimmed.includes('\\') ||
-      trimmed.includes(':') ||
-      trimmed.includes('\0') ||
-      trimmed.includes('..')
-    ) {
-      throw new HttpError(400, 'invalid_filename', 'Filnamnet innehåller ogiltiga tecken.');
-    }
-    if (trimmed.startsWith('.')) {
-      throw new HttpError(400, 'invalid_filename', 'Filnamnet får inte börja med punkt.');
-    }
+    const trimmed = validateWindowsSafeName(rawName, 'invalid_filename', 'Filnamnet');
     if (isMarkdownFile(trimmed)) {
-      const stem = trimmed.slice(0, -3).trim();
-      if (!stem) {
-        throw new HttpError(400, 'invalid_filename', 'Filnamnet saknar namn före filändelsen.');
-      }
+      const stem = validateWindowsSafeName(trimmed.slice(0, -3), 'invalid_filename', 'Filnamnet');
       return `${stem}${trimmed.slice(-3)}`;
     }
     return `${trimmed}.md`;
@@ -1239,21 +1252,7 @@ export class FsService {
     autoCreateInboxDir = '',
   ): Promise<FolderResponse> {
     const parentSegments = this.parseRelativePath(rawParentDir, true);
-    const trimmed = rawName.trim();
-    if (!trimmed) {
-      throw new HttpError(400, 'invalid_folder_name', 'Mappnamn får inte vara tomt.');
-    }
-    if (
-      trimmed.includes('/') ||
-      trimmed.includes('\\') ||
-      trimmed.includes('\0') ||
-      trimmed.includes('..')
-    ) {
-      throw new HttpError(400, 'invalid_folder_name', 'Mappnamnet innehåller ogiltiga tecken.');
-    }
-    if (trimmed.startsWith('.')) {
-      throw new HttpError(400, 'invalid_folder_name', 'Mappnamnet får inte börja med punkt.');
-    }
+    const trimmed = validateWindowsSafeName(rawName, 'invalid_folder_name', 'Mappnamnet');
 
     const parentRealPath = await this.resolveOrAutoCreateParentDir(
       parentSegments,
@@ -1289,31 +1288,13 @@ export class FsService {
   }
 
   private normalizeRenamedFileName(oldName: string, rawNewName: string | undefined): string {
-    const trimmed = (rawNewName ?? '').trim();
-    if (!trimmed) {
-      throw new HttpError(400, 'invalid_filename', 'Filnamn får inte vara tomt.');
-    }
-    if (
-      trimmed.includes('/') ||
-      trimmed.includes('\\') ||
-      trimmed.includes(':') ||
-      trimmed.includes('\0') ||
-      trimmed.includes('..')
-    ) {
-      throw new HttpError(400, 'invalid_filename', 'Filnamnet innehåller ogiltiga tecken.');
-    }
-    if (trimmed.startsWith('.')) {
-      throw new HttpError(400, 'invalid_filename', 'Filnamnet får inte börja med punkt.');
-    }
+    const trimmed = validateWindowsSafeName(rawNewName, 'invalid_filename', 'Filnamnet');
 
     const [, oldExt] = splitFileExt(oldName);
 
     if (isMarkdownFile(oldName)) {
       if (trimmed.toLowerCase().endsWith('.md')) {
-        const stem = trimmed.slice(0, -3).trim();
-        if (!stem) {
-          throw new HttpError(400, 'invalid_filename', 'Filnamnet saknar namn före filändelsen.');
-        }
+        const stem = validateWindowsSafeName(trimmed.slice(0, -3), 'invalid_filename', 'Filnamnet');
         return `${stem}${oldExt || '.md'}`;
       }
       const [, typedExtRaw] = splitFileExt(trimmed);
@@ -1333,7 +1314,12 @@ export class FsService {
       if (trimmed.length <= oldExt.length) {
         throw new HttpError(400, 'invalid_filename', 'Filnamnet saknar namn före filändelsen.');
       }
-      return `${trimmed.slice(0, trimmed.length - oldExt.length)}${oldExt}`;
+      const stem = validateWindowsSafeName(
+        trimmed.slice(0, trimmed.length - oldExt.length),
+        'invalid_filename',
+        'Filnamnet',
+      );
+      return `${stem}${oldExt}`;
     }
 
     if (typedExt) {
@@ -1602,6 +1588,7 @@ export class FsService {
       if (!stem) {
         throw new HttpError(400, 'invalid_filename', 'Filnamnet får inte vara tomt.');
       }
+      stem = validateWindowsSafeName(stem, 'invalid_filename', 'Filnamnet');
     } else if (stem) {
       if (
         stem.includes('/') ||
@@ -2861,7 +2848,11 @@ export class FsService {
     let dirRealPath: string;
     let createdNewDir = false;
     if (createFolder) {
-      const folderName = segments[segments.length - 1];
+      const folderName = validateWindowsSafeName(
+        segments[segments.length - 1],
+        'invalid_folder_name',
+        'Mappnamnet',
+      );
       const parentSegments = segments.slice(0, -1);
       const { realPath: parentRealPath } = await this.resolveExistingPath(parentSegments);
       const parentStat = await fs.stat(parentRealPath);

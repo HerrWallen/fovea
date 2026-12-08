@@ -865,6 +865,28 @@ async fn open_browser(url: Url) -> ChatGptResult<()> {
             return Ok(());
         }
     }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        let success = tokio::task::spawn_blocking(move || {
+            Command::new("rundll32.exe")
+                .arg("url.dll,FileProtocolHandler")
+                .arg(url.as_str())
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW)
+                .status()
+                .is_ok_and(|status| status.success())
+        })
+        .await
+        .unwrap_or(false);
+        if success {
+            return Ok(());
+        }
+    }
     Err("Kunde inte öppna webbläsaren för inloggning med ChatGPT.")
 }
 

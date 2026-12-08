@@ -46,9 +46,10 @@ describe('parseChangelogForVersion', () => {
 });
 
 describe('formatVersionInfo', () => {
-  it('formats web and macOS desktop strings without extra metadata', () => {
+  it('formats web, macOS desktop, and Windows desktop strings without extra metadata', () => {
     expect(formatVersionInfo('0.1.39', false)).toBe('Fovea 0.1.39 (Web)');
-    expect(formatVersionInfo('0.1.39', true)).toBe('Fovea 0.1.39 (macOS Desktop)');
+    expect(formatVersionInfo('0.1.39', true, 'macos')).toBe('Fovea 0.1.39 (macOS Desktop)');
+    expect(formatVersionInfo('0.1.39', true, 'windows')).toBe('Fovea 0.1.39 (Windows Desktop)');
   });
 });
 

@@ -515,8 +515,9 @@ export function buildFileTree(dirs: string[], files: string[]): TreeNode[] {
 }
 
 export function getBaseName(filePath: string): string {
-  const idx = filePath.lastIndexOf('/');
-  return idx === -1 ? filePath : filePath.slice(idx + 1);
+  const trimmed = filePath.replace(/[\\/]+$/, '');
+  const idx = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+  return idx === -1 ? trimmed : trimmed.slice(idx + 1);
 }
 
 export function getParentDir(filePath: string): string {

@@ -11,6 +11,8 @@ import {
   type TabKind,
 } from '../lib/tabs';
 import { FileTypeIcon } from './FileTypeIcon';
+import { WindowControls } from './WindowControls';
+import { IS_WINDOWS } from '../lib/platform';
 
 interface DesktopTabBarProps {
   tabs: TabDocState[];
@@ -358,6 +360,7 @@ export function DesktopTabBar({
           </div>
         )}
       </div>
+      {IS_WINDOWS && <WindowControls />}
     </div>
   );
 }

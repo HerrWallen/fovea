@@ -12,7 +12,7 @@ export function ReadingModeButton({ active, onToggle }: { active: boolean; onTog
   const label = translate('readingMode.label');
   return (
     <button type="button" className={`sm-icon-btn ${active ? 'active' : ''}`}
-      title={`${label} (⌘/Ctrl+E)`} aria-label={label} aria-pressed={active}
+      title={`${label} (${/mac/i.test(typeof navigator !== 'undefined' ? navigator.platform ?? '' : '') ? '⌘E' : 'Ctrl+E'})`} aria-label={label} aria-pressed={active}
       aria-keyshortcuts="Meta+E Control+E" onClick={onToggle}>
       <BookOpen size={16} weight={active ? 'duotone' : 'regular'} />
     </button>

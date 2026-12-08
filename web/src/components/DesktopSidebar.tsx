@@ -50,6 +50,7 @@ import {
 } from '../lib/path-normalize';
 import { canOpenTimelineFolder } from '../lib/timeline';
 import { FileTypeIcon } from './FileTypeIcon';
+import { IS_WINDOWS } from '../lib/platform';
 import { FoveaLogo } from './FoveaLogo';
 
 interface DesktopSidebarProps {
@@ -1246,7 +1247,7 @@ export function DesktopSidebar({
                 >
                   <span className="dropdown-item-left">
                     <FolderOpen size={15} weight="regular" />
-                    <span>{translate('desktopSidebar.revealInFinder')}</span>
+                    <span>{translate(IS_WINDOWS ? 'desktopSidebar.revealInExplorer' : 'desktopSidebar.revealInFinder')}</span>
                   </span>
                 </button>
               )}

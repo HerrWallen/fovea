@@ -1,5 +1,6 @@
 import en from './locales/en.json';
 import sv from './locales/sv.json';
+import { adaptShortcutText } from '../lib/platform';
 
 export type Language = 'en' | 'sv';
 export type TranslationKey = keyof typeof en;
@@ -15,9 +16,10 @@ function isTranslationKey(key: string): key is TranslationKey {
 export function createTranslator(language: Language = 'en') {
   function t(key: TranslationKey, params?: TranslationParams): string {
     const message = locales[language]?.[key] ?? en[key];
-    return message.replace(placeholder, (token, name: string) =>
+    const formatted = message.replace(placeholder, (token, name: string) =>
       params && Object.hasOwn(params, name) ? String(params[name]) : token,
     );
+    return adaptShortcutText(formatted);
   }
 
   function translateErrorCode(code: string | null | undefined, fallback?: string): string {

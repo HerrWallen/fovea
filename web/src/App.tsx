@@ -43,6 +43,8 @@ import {
 } from './components/DesktopSettingsModal';
 import { DesktopSidebar } from './components/DesktopSidebar';
 import { DesktopTabBar } from './components/DesktopTabBar';
+import { WindowControls } from './components/WindowControls';
+import { DESKTOP_PLATFORM, IS_WINDOWS, isPrimaryModifier } from './lib/platform';
 import { ConflictCompareView } from './components/ConflictCompareView';
 import { CreateItemModal } from './components/CreateItemModal';
 import { InsertTemplateDialog } from './components/TemplatePicker';
@@ -1117,8 +1119,10 @@ export function App() {
   useEffect(() => {
     if (!IS_DESKTOP_APP) return;
     document.documentElement.setAttribute('data-desktop', 'true');
+    document.documentElement.setAttribute('data-desktop-platform', DESKTOP_PLATFORM);
     return () => {
       document.documentElement.removeAttribute('data-desktop');
+      document.documentElement.removeAttribute('data-desktop-platform');
     };
   }, []);
 
@@ -4425,6 +4429,18 @@ export function App() {
   useEffect(() => {
     if (authState !== 'authenticated') return;
     const onKeyDown = (e: KeyboardEvent) => {
+      // Block disruptive built-in WebView2 browser shortcuts on Windows desktop
+      if (IS_DESKTOP_APP && IS_WINDOWS) {
+        const lowerKey = e.key.toLowerCase();
+        if (
+          e.key === 'F5' ||
+          (e.ctrlKey && !e.metaKey && !e.altKey && ['r', 'p', 'u', 'j'].includes(lowerKey))
+        ) {
+          e.preventDefault();
+          return;
+        }
+      }
+
       // While Storsök is open, block all global shortcuts except Cmd/Ctrl+Shift+F (re-focus input)
       if (bigSearchOpenRef.current) {
         const mod = e.metaKey || e.ctrlKey;
@@ -4437,8 +4453,7 @@ export function App() {
         if (
           (mod && ['f', 'k', 'b', 's', 'h'].includes(lower)) ||
           (IS_DESKTOP_APP &&
-            e.metaKey &&
-            !e.ctrlKey &&
+            isPrimaryModifier(e) &&
             !e.altKey &&
             (['n', 't', 'w'].includes(lower) || (lower >= '1' && lower <= '9'))) ||
           (IS_DESKTOP_APP && e.ctrlKey && !e.metaKey && !e.altKey && e.key === 'Tab')
@@ -4463,7 +4478,7 @@ export function App() {
           }
           return;
         }
-        if (e.metaKey && !e.ctrlKey && !e.altKey) {
+        if (isPrimaryModifier(e) && !e.altKey) {
           const lower = e.key.toLowerCase();
           if (!e.shiftKey && lower === 'n') {
             e.preventDefault();
@@ -6231,7 +6246,14 @@ export function App() {
         showToast(
           typeof err === 'string'
             ? err
-            : translateError(err, translate('workspace.couldNotRevealTheFileIn')),
+            : translateError(
+                err,
+                translate(
+                  IS_WINDOWS
+                    ? 'workspace.couldNotRevealTheFileInExplorer'
+                    : 'workspace.couldNotRevealTheFileIn',
+                ),
+              ),
         );
       }
     },
@@ -6617,7 +6639,9 @@ export function App() {
           />
         )}
         {IS_DESKTOP_APP && focusMode && (
-          <div className="desktop-titlebar-focus" data-tauri-drag-region />
+          <div className="desktop-titlebar-focus" data-tauri-drag-region>
+            {IS_WINDOWS && <WindowControls className="is-focus" />}
+          </div>
         )}
 
         <div className={`chassis-card${hasStatusFloor ? ' has-status-floor' : ''}`}>

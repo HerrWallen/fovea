@@ -1,3 +1,5 @@
+import { DESKTOP_PLATFORM, IS_WINDOWS, type DesktopPlatform } from './platform';
+
 export const ABOUT_LINKS = {
   repository: 'https://github.com/HerrWallen/fovea',
   issues: 'https://github.com/HerrWallen/fovea/issues',
@@ -15,6 +17,7 @@ export interface OpenSourceProject {
     | 'about.foss.roleDndKit'
     | 'about.foss.roleFastify'
     | 'about.foss.roleTauri'
+    | 'about.foss.roleTauriWindows'
     | 'about.foss.roleAxum'
     | 'about.foss.roleVite'
     | 'about.foss.roleFonts';
@@ -61,7 +64,7 @@ export const OPEN_SOURCE_PROJECTS: readonly OpenSourceProject[] = [
   },
   {
     name: 'Tauri',
-    roleKey: 'about.foss.roleTauri',
+    roleKey: IS_WINDOWS ? 'about.foss.roleTauriWindows' : 'about.foss.roleTauri',
     license: 'MIT / Apache-2.0',
     url: 'https://tauri.app',
   },
@@ -132,8 +135,16 @@ export function parseChangelogForVersion(markdown: string, version: string): str
 /**
  * Formats the clipboard version string containing only app name, build version, and platform.
  */
-export function formatVersionInfo(version: string, isDesktopApp: boolean): string {
-  const platform = isDesktopApp ? 'macOS Desktop' : 'Web';
+export function formatVersionInfo(
+  version: string,
+  isDesktopApp: boolean,
+  desktopPlatform: DesktopPlatform = DESKTOP_PLATFORM,
+): string {
+  const platform = !isDesktopApp
+    ? 'Web'
+    : desktopPlatform === 'windows'
+      ? 'Windows Desktop'
+      : 'macOS Desktop';
   return `Fovea ${version} (${platform})`;
 }
 

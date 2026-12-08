@@ -3418,6 +3418,74 @@ html[data-desktop='true'] #root {
   background: transparent;
 }
 
+/* Windows frameless desktop chrome & caption controls */
+html[data-desktop='true'][data-desktop-platform='windows'],
+html[data-desktop='true'][data-desktop-platform='windows'] body,
+html[data-desktop='true'][data-desktop-platform='windows'] #root,
+html[data-desktop='true'][data-desktop-platform='windows'] .editor-pane {
+  background: var(--sm-app-frame);
+}
+
+html[data-desktop='true'][data-desktop-platform='windows'] .desktop-titlebar {
+  padding: 10px 0 0 9px;
+}
+
+html[data-desktop='true'][data-desktop-platform='windows'] .desktop-tabstrip {
+  /* Reserve 48px drag-spacer + two 26px buttons + 138px window controls + gaps */
+  max-width: calc(100% - 256px);
+}
+
+html[data-desktop='true'][data-desktop-platform='windows'] .desktop-titlebar-focus {
+  display: flex;
+  justify-content: flex-end;
+  align-items: flex-start;
+}
+
+.window-controls {
+  display: flex;
+  align-items: stretch;
+  align-self: stretch;
+  flex-shrink: 0;
+  margin-top: -10px;
+  height: 41px;
+}
+
+.window-controls.is-focus {
+  margin-top: 0;
+  height: 36px;
+  opacity: 0.25;
+  transition: opacity 150ms ease;
+}
+
+.window-controls.is-focus:hover,
+.window-controls.is-focus:focus-within {
+  opacity: 1;
+}
+
+.window-control-btn {
+  width: 46px;
+  height: 100%;
+  border: none;
+  background: transparent;
+  color: var(--sm-ink-muted, var(--sm-ink));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.window-control-btn:hover {
+  background: var(--sm-hover-bg, rgba(127, 127, 127, 0.14));
+  color: var(--sm-ink);
+}
+
+.window-control-btn.is-close:hover {
+  background: #c42b1c;
+  color: #ffffff;
+}
+
 [data-desktop='true'] .sidebar {
   background: var(--sm-panel);
 }

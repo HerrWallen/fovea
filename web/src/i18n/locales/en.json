@@ -975,5 +975,13 @@
   "readingMode.oneAtATime": "One at a time",
   "readingMode.freeSections": "Independent sections",
   "readingMode.expandAll": "Expand all",
-  "readingMode.collapseAll": "Collapse all"
+  "readingMode.collapseAll": "Collapse all",
+  "desktopSidebar.revealInExplorer": "Reveal in File Explorer",
+  "workspace.couldNotRevealTheFileInExplorer": "Could not reveal the file in File Explorer.",
+  "about.foss.roleTauriWindows": "Windows desktop app shell",
+  "windowControls.group": "Window controls",
+  "windowControls.minimize": "Minimize",
+  "windowControls.maximize": "Maximize",
+  "windowControls.restore": "Restore",
+  "windowControls.close": "Close"
 }

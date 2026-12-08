@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, RwLock};
+#[cfg(target_os = "macos")]
 use tauri::menu::{Menu, MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
 use tauri::window::{Effect, EffectState, EffectsBuilder};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -149,6 +150,7 @@ fn get_desktop_settings(runtime: State<'_, DesktopRuntime>) -> Result<DesktopSet
 
 #[tauri::command]
 fn update_desktop_settings(
+    #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
     app: AppHandle,
     runtime: State<'_, DesktopRuntime>,
     input: UpdateSettingsInput,
@@ -158,11 +160,14 @@ fn update_desktop_settings(
         .write()
         .map_err(|_| ApiError::internal("Kunde inte låsa inställningar."))?;
     let updated = apply_settings_update(&guard.stored, input)?;
+    #[cfg(target_os = "macos")]
     let language = updated.stored.language;
+    #[cfg(target_os = "macos")]
     let language_changed = language != guard.stored.language;
     save_stored_settings(&runtime.config_dir, &updated.stored)?;
     let response = updated.to_response();
     *guard = updated;
+    #[cfg(target_os = "macos")]
     if language_changed {
         if let Err(error) = build_app_menu(&app, language).and_then(|menu| app.set_menu(menu)) {
             eprintln!("[Fovea] Could not update the application menu: {error}");
@@ -339,6 +344,18 @@ fn resolve_main_folder_file(
         .map_err(|e| e.message)
 }
 
+#[cfg(any(target_os = "windows", test))]
+fn strip_windows_verbatim_prefix(path: &std::path::Path) -> String {
+    let raw = path.to_string_lossy();
+    if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+        stripped.to_string()
+    } else {
+        raw.into_owned()
+    }
+}
+
 #[tauri::command]
 async fn open_in_default_app(
     runtime: State<'_, DesktopRuntime>,
@@ -357,10 +374,30 @@ async fn open_in_default_app(
             }
             return Ok(());
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            use std::process::Stdio;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            let display_path = strip_windows_verbatim_prefix(&real_path);
+            let status = std::process::Command::new("rundll32.exe")
+                .arg("url.dll,FileProtocolHandler")
+                .arg(&display_path)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW)
+                .status()
+                .map_err(|e| format!("Kunde inte starta standardapp: {e}"))?;
+            if !status.success() {
+                return Err("Kunde inte öppna filen i standardapp.".to_string());
+            }
+            return Ok(());
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {
             let _ = real_path;
-            Err("Stöds enbart på macOS.".to_string())
+            Err("Stöds enbart på macOS och Windows.".to_string())
         }
     })
     .await
@@ -386,14 +423,31 @@ async fn reveal_in_finder(
             }
             return Ok(());
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            use std::process::Stdio;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            let display_path = strip_windows_verbatim_prefix(&real_path);
+            let escaped = display_path.replace('"', "");
+            std::process::Command::new("explorer.exe")
+                .raw_arg(format!("/select,\"{escaped}\""))
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+                .map_err(|e| format!("Kunde inte öppna Utforskaren: {e}"))?;
+            return Ok(());
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {
             let _ = real_path;
-            Err("Stöds enbart på macOS.".to_string())
+            Err("Stöds enbart på macOS och Windows.".to_string())
         }
     })
     .await
-    .map_err(|e| format!("Kunde inte öppna Finder: {e}"))?
+    .map_err(|e| format!("Kunde inte visa filen: {e}"))?
 }
 
 #[tauri::command]
@@ -439,6 +493,7 @@ fn bundled_translations(language: Language) -> HashMap<String, String> {
     serde_json::from_str(source).expect("invalid bundled translations")
 }
 
+#[cfg(target_os = "macos")]
 fn build_app_menu(app: &AppHandle, language: Language) -> tauri::Result<Menu<tauri::Wry>> {
     let english = bundled_translations(Language::En);
     let translations = bundled_translations(language);
@@ -532,9 +587,28 @@ fn open_external_url(url: String) -> Result<(), String> {
         }
         return Ok(());
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
     {
-        Err("Öppning av externa länkar stöds bara på macOS.".to_string())
+        use std::os::windows::process::CommandExt;
+        use std::process::Stdio;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        let status = std::process::Command::new("rundll32.exe")
+            .arg("url.dll,FileProtocolHandler")
+            .arg(parsed.as_str())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .map_err(|err| format!("Kunde inte öppna länken: {err}"))?;
+        if !status.success() {
+            return Err("Kunde inte öppna länken i webbläsaren.".to_string());
+        }
+        return Ok(());
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        Err("Öppning av externa länkar stöds bara på macOS och Windows.".to_string())
     }
 }
 
@@ -598,12 +672,20 @@ pub fn run() {
             let mut resolved = resolve_settings(loaded.stored);
             resolved.theme_mode_present = loaded.theme_mode_present;
             resolved.corrupt_reset = loaded.corrupt_reset;
+            #[cfg(target_os = "macos")]
             let startup_language = resolved.stored.language;
             let startup_theme_mode = resolved.stored.theme_mode.clone();
             if let Ok(mut guard) = shared_settings.write() {
                 *guard = resolved;
             }
-            let ai_state = Arc::new(AiRuntimeState::new(config_dir.clone()));
+            #[cfg(target_os = "windows")]
+            let ai_config_dir = app
+                .path()
+                .app_local_data_dir()
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+            #[cfg(not(target_os = "windows"))]
+            let ai_config_dir = config_dir.clone();
+            let ai_state = Arc::new(AiRuntimeState::new(ai_config_dir));
 
             app.manage(DesktopRuntime {
                 config_dir,
@@ -617,6 +699,7 @@ pub fn run() {
                 allow_close: allow_close_setup.clone(),
             });
 
+            #[cfg(target_os = "macos")]
             app.set_menu(build_app_menu(app.handle(), startup_language)?)?;
 
             if let Some(window) = app.get_webview_window("main") {
@@ -793,5 +876,21 @@ mod tests {
         );
 
         assert_eq!(applied_radii, vec![Some(12.0), Some(0.0), Some(12.0)]);
+    }
+
+    #[test]
+    fn strip_windows_verbatim_prefix_handles_standard_and_unc_paths() {
+        assert_eq!(
+            strip_windows_verbatim_prefix(std::path::Path::new(r"\\?\C:\Users\alice\notes.md")),
+            r"C:\Users\alice\notes.md"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(std::path::Path::new(r"\\?\UNC\server\share\notes.md")),
+            r"\\server\share\notes.md"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(std::path::Path::new(r"C:\Users\alice\notes.md")),
+            r"C:\Users\alice\notes.md"
+        );
     }
 }

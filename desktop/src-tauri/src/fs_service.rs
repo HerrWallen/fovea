@@ -32,13 +32,110 @@ fn lock_real_path(path: &Path) -> Arc<Mutex<()>> {
 }
 
 #[cfg(unix)]
-fn same_file_identity(a: &Metadata, b: &Metadata) -> bool {
+fn same_file_identity(_source_path: &Path, _target_path: &Path, a: &Metadata, b: &Metadata) -> bool {
     a.dev() == b.dev() && a.ino() == b.ino()
 }
 
 #[cfg(not(unix))]
-fn same_file_identity(_a: &Metadata, _b: &Metadata) -> bool {
-    false
+fn same_file_identity(source_path: &Path, target_path: &Path, _a: &Metadata, _b: &Metadata) -> bool {
+    match (fs::canonicalize(source_path), fs::canonicalize(target_path)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+fn is_retryable_rename_error(err: &std::io::Error) -> bool {
+    if err.kind() == std::io::ErrorKind::PermissionDenied {
+        return true;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        matches!(err.raw_os_error(), Some(5 | 32 | 33))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+fn rename_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
+    const MAX_RETRIES: usize = 5;
+    const RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(50);
+    let mut attempt = 0;
+    loop {
+        match fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(err) if attempt < MAX_RETRIES && is_retryable_rename_error(&err) => {
+                attempt += 1;
+                std::thread::sleep(RETRY_DELAY);
+            }
+            Err(err) => return Err(err),
+        }
+    }
+}
+
+const WINDOWS_RESERVED_NAMES: &[&str] = &[
+    "CON", "PRN", "AUX", "NUL",
+    "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+    "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
+fn validate_windows_safe_name(raw_name: &str, code: &str, label: &str) -> Result<String, ApiError> {
+    if raw_name.ends_with(' ') {
+        return Err(ApiError::new(
+            400,
+            code,
+            format!("{label} får inte sluta med mellanslag eller punkt."),
+        ));
+    }
+    let trimmed = raw_name.trim();
+    if trimmed.is_empty() {
+        return Err(ApiError::new(
+            400,
+            code,
+            format!("{label} får inte vara tomt."),
+        ));
+    }
+    if trimmed.ends_with('.') || trimmed.ends_with(' ') {
+        return Err(ApiError::new(
+            400,
+            code,
+            format!("{label} får inte sluta med mellanslag eller punkt."),
+        ));
+    }
+    if trimmed.contains("..")
+        || trimmed.chars().any(|c| {
+            (c as u32) < 0x20
+                || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+        })
+    {
+        return Err(ApiError::new(
+            400,
+            code,
+            format!("{label} innehåller ogiltiga tecken."),
+        ));
+    }
+    if trimmed.starts_with('.') {
+        return Err(ApiError::new(
+            400,
+            code,
+            format!("{label} får inte börja med punkt."),
+        ));
+    }
+    let base_upper = trimmed
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_uppercase();
+    if WINDOWS_RESERVED_NAMES.contains(&base_upper.as_str()) {
+        return Err(ApiError::new(
+            400,
+            code,
+            format!("{label} använder ett reserverat systemnamn ({base_upper})."),
+        ));
+    }
+    Ok(trimmed.to_string())
 }
 
 const TRASH_DIR_NAME: &str = ".trash";
@@ -866,6 +963,14 @@ impl FsService {
                 "Ogiltiga tecken i sökvägen.",
             ));
         }
+        #[cfg(target_os = "windows")]
+        if raw_path.contains(':') {
+            return Err(ApiError::new(
+                403,
+                "forbidden_path",
+                "Ogiltiga tecken i sökvägen.",
+            ));
+        }
         if raw_path.starts_with('/') || is_windows_drive_prefix(raw_path) {
             return Err(ApiError::new(
                 403,
@@ -896,42 +1001,10 @@ impl FsService {
     }
 
     fn normalize_new_file_name(&self, raw_name: &str) -> Result<String, ApiError> {
-        let trimmed = raw_name.trim();
-        if trimmed.is_empty() {
-            return Err(ApiError::new(
-                400,
-                "invalid_filename",
-                "Filnamn får inte vara tomt.",
-            ));
-        }
-        if trimmed.contains('/')
-            || trimmed.contains('\\')
-            || trimmed.contains(':')
-            || trimmed.contains('\0')
-            || trimmed.contains("..")
-        {
-            return Err(ApiError::new(
-                400,
-                "invalid_filename",
-                "Filnamnet innehåller ogiltiga tecken.",
-            ));
-        }
-        if trimmed.starts_with('.') {
-            return Err(ApiError::new(
-                400,
-                "invalid_filename",
-                "Filnamnet får inte börja med punkt.",
-            ));
-        }
-        if is_markdown_file(trimmed) {
-            let stem = trimmed[..trimmed.len() - 3].trim();
-            if stem.is_empty() {
-                return Err(ApiError::new(
-                    400,
-                    "invalid_filename",
-                    "Filnamnet saknar namn före filändelsen.",
-                ));
-            }
+        let trimmed = validate_windows_safe_name(raw_name, "invalid_filename", "Filnamnet")?;
+        if is_markdown_file(&trimmed) {
+            let stem_raw = &trimmed[..trimmed.len() - 3];
+            let stem = validate_windows_safe_name(stem_raw, "invalid_filename", "Filnamnet")?;
             let ext = &trimmed[trimmed.len() - 3..];
             Ok(format!("{stem}{ext}"))
         } else {
@@ -1377,6 +1450,13 @@ impl FsService {
         }
 
         let target_path = parent_real.join(&file_name);
+        if !is_within_root(&self.root_real_path, &target_path) {
+            return Err(ApiError::new(
+                403,
+                "forbidden",
+                "Sökvägen ligger utanför tillåten Huvudmapp.",
+            ));
+        }
         if fs::symlink_metadata(&target_path).is_ok() {
             return Err(ApiError::new(
                 409,
@@ -1551,7 +1631,7 @@ impl FsService {
                 let _ = fs::set_permissions(&tmp_path, perms);
             }
 
-            fs::rename(&tmp_path, &real_path)?;
+            rename_with_retry(&tmp_path, &real_path)?;
             Ok(())
         })();
 
@@ -1777,32 +1857,7 @@ impl FsService {
         auto_create_inbox_dir: &str,
     ) -> Result<FolderResponse, ApiError> {
         let parent_segments = self.parse_relative_path(raw_parent_dir, true)?;
-        let trimmed = raw_name.trim();
-        if trimmed.is_empty() {
-            return Err(ApiError::new(
-                400,
-                "invalid_folder_name",
-                "Mappnamn får inte vara tomt.",
-            ));
-        }
-        if trimmed.contains('/')
-            || trimmed.contains('\\')
-            || trimmed.contains('\0')
-            || trimmed.contains("..")
-        {
-            return Err(ApiError::new(
-                400,
-                "invalid_folder_name",
-                "Mappnamnet innehåller ogiltiga tecken.",
-            ));
-        }
-        if trimmed.starts_with('.') {
-            return Err(ApiError::new(
-                400,
-                "invalid_folder_name",
-                "Mappnamnet får inte börja med punkt.",
-            ));
-        }
+        let trimmed = validate_windows_safe_name(raw_name, "invalid_folder_name", "Mappnamnet")?;
 
         let parent_real =
             self.resolve_or_auto_create_parent_dir(&parent_segments, auto_create_inbox_dir)?;
@@ -1816,7 +1871,14 @@ impl FsService {
             ));
         }
 
-        let target_path = parent_real.join(trimmed);
+        let target_path = parent_real.join(&trimmed);
+        if !is_within_root(&self.root_real_path, &target_path) {
+            return Err(ApiError::new(
+                403,
+                "forbidden",
+                "Sökvägen ligger utanför tillåten Huvudmapp.",
+            ));
+        }
         if fs::symlink_metadata(&target_path).is_ok() {
             return Err(ApiError::new(
                 409,
@@ -1846,54 +1908,22 @@ impl FsService {
     }
 
     fn normalize_renamed_file_name(&self, old_name: &str, raw_new_name: &str) -> Result<String, ApiError> {
-        let trimmed = raw_new_name.trim();
-        if trimmed.is_empty() {
-            return Err(ApiError::new(
-                400,
-                "invalid_filename",
-                "Filnamn får inte vara tomt.",
-            ));
-        }
-        if trimmed.contains('/')
-            || trimmed.contains('\\')
-            || trimmed.contains(':')
-            || trimmed.contains('\0')
-            || trimmed.contains("..")
-        {
-            return Err(ApiError::new(
-                400,
-                "invalid_filename",
-                "Filnamnet innehåller ogiltiga tecken.",
-            ));
-        }
-        if trimmed.starts_with('.') {
-            return Err(ApiError::new(
-                400,
-                "invalid_filename",
-                "Filnamnet får inte börja med punkt.",
-            ));
-        }
+        let trimmed = validate_windows_safe_name(raw_new_name, "invalid_filename", "Filnamnet")?;
 
         let (_, old_ext) = split_ext(old_name);
 
         if is_markdown_file(old_name) {
             let lower = trimmed.to_ascii_lowercase();
             if lower.ends_with(".md") {
-                let stem = trimmed[..trimmed.len() - 3].trim();
-                if stem.is_empty() {
-                    return Err(ApiError::new(
-                        400,
-                        "invalid_filename",
-                        "Filnamnet saknar namn före filändelsen.",
-                    ));
-                }
+                let stem_raw = &trimmed[..trimmed.len() - 3];
+                let stem = validate_windows_safe_name(stem_raw, "invalid_filename", "Filnamnet")?;
                 let ext = if old_ext.is_empty() { ".md" } else { old_ext };
                 return Ok(format!("{stem}{ext}"));
             }
-            let (_, typed_ext) = split_ext(trimmed);
+            let (_, typed_ext) = split_ext(&trimmed);
             if !typed_ext.is_empty()
                 && !typed_ext.eq_ignore_ascii_case(".md")
-                && get_file_category(trimmed).is_some()
+                && get_file_category(&trimmed).is_some()
             {
                 return Err(ApiError::new(
                     400,
@@ -1905,7 +1935,7 @@ impl FsService {
             return Ok(format!("{trimmed}{ext}"));
         }
 
-        let (_, typed_ext) = split_ext(trimmed);
+        let (_, typed_ext) = split_ext(&trimmed);
         if !old_ext.is_empty() && typed_ext.eq_ignore_ascii_case(old_ext) {
             if trimmed.len() <= old_ext.len() {
                 return Err(ApiError::new(
@@ -1914,7 +1944,11 @@ impl FsService {
                     "Filnamnet saknar namn före filändelsen.",
                 ));
             }
-            let stem = &trimmed[..trimmed.len() - old_ext.len()];
+            let stem = validate_windows_safe_name(
+                &trimmed[..trimmed.len() - old_ext.len()],
+                "invalid_filename",
+                "Filnamnet",
+            )?;
             return Ok(format!("{stem}{old_ext}"));
         }
 
@@ -1986,11 +2020,20 @@ impl FsService {
         };
 
         let target_path = parent_dir.join(&new_name);
+        if !is_within_root(&self.root_real_path, &target_path) {
+            return Err(ApiError::new(
+                403,
+                "forbidden",
+                "Sökvägen ligger utanför tillåten Huvudmapp.",
+            ));
+        }
         let is_case_only = old_name.nfc().collect::<String>().to_lowercase()
             == new_name.nfc().collect::<String>().to_lowercase();
 
         if let Ok(target_lmeta) = fs::symlink_metadata(&target_path) {
-            if !is_case_only || !same_file_identity(&source_meta, &target_lmeta) {
+            if !is_case_only
+                || !same_file_identity(&source_real, &target_path, &source_meta, &target_lmeta)
+            {
                 return Err(ApiError::new(
                     409,
                     "already_exists",
@@ -1999,7 +2042,7 @@ impl FsService {
             }
         }
 
-        fs::rename(&source_real, &target_path)
+        rename_with_retry(&source_real, &target_path)
             .map_err(|e| ApiError::internal(format!("Kunde inte döpa om filen: {e}")))?;
         let updated_meta = fs::metadata(&target_path)
             .map_err(|e| ApiError::internal(format!("Kunde inte läsa filmetadata: {e}")))?;
@@ -2066,6 +2109,13 @@ impl FsService {
         new_segs.push(file_name.clone());
         let new_path = new_segs.join("/");
         let target_path = target_dir_real.join(&file_name);
+        if !is_within_root(&self.root_real_path, &target_path) {
+            return Err(ApiError::new(
+                403,
+                "forbidden",
+                "Sökvägen ligger utanför tillåten Huvudmapp.",
+            ));
+        }
 
         if source_real.parent() == Some(target_dir_real.as_path()) {
             return Ok(MoveRenameResponse {
@@ -2087,7 +2137,7 @@ impl FsService {
             ));
         }
 
-        fs::rename(&source_real, &target_path)
+        rename_with_retry(&source_real, &target_path)
             .map_err(|e| ApiError::internal(format!("Kunde inte flytta filen: {e}")))?;
         let updated_meta = fs::metadata(&target_path)
             .map_err(|e| ApiError::internal(format!("Kunde inte läsa filmetadata: {e}")))?;
@@ -2262,7 +2312,7 @@ impl FsService {
                     "Filnamnet får inte vara tomt.",
                 ));
             }
-            sanitized.to_string()
+            validate_windows_safe_name(sanitized, "invalid_filename", "Filnamnet")?
         } else if !trimmed.is_empty() {
             if trimmed.contains('/')
                 || trimmed.contains('\\')
@@ -2709,7 +2759,7 @@ impl FsService {
         let (dest_file_name, dest_path, _) =
             self.pick_unique_path(&dest_dir_real, &file_name, None)?;
 
-        fs::rename(&source_real, &dest_path)
+        rename_with_retry(&source_real, &dest_path)
             .map_err(|e| ApiError::internal(format!("Kunde inte flytta till papperskorgen: {e}")))?;
 
         // Update mtime to now so newest trashed files sort first
@@ -2908,7 +2958,7 @@ impl FsService {
         let (restored_name, dest_path, renamed) =
             self.pick_unique_path(&dest_dir_real, &file_name, Some(language))?;
 
-        fs::rename(&source_real, &dest_path)
+        rename_with_retry(&source_real, &dest_path)
             .map_err(|e| ApiError::internal(format!("Kunde inte återställa filen: {e}")))?;
 
         // Clean up empty parent folders inside .trash/ (never deleting .trash itself)
@@ -3447,7 +3497,7 @@ impl FsService {
             if let Some(p) = perms {
                 let _ = fs::set_permissions(&tmp_path, p);
             }
-            fs::rename(&tmp_path, real_path)?;
+            rename_with_retry(&tmp_path, real_path)?;
             Ok(())
         })();
         if let Err(e) = write_result {
@@ -3794,7 +3844,11 @@ impl FsService {
             self.validate_board_dir_segments(raw_path, assets_dir)?;
         let mut created_new_dir = false;
         let dir_real = if create_folder {
-            let folder_name = segments.last().unwrap().clone();
+            let folder_name = validate_windows_safe_name(
+                segments.last().unwrap(),
+                "invalid_folder_name",
+                "Mappnamnet",
+            )?;
             let parent_segments = &segments[..segments.len() - 1];
             let parent_real = self.resolve_existing_path(parent_segments)?;
             let parent_meta = fs::metadata(&parent_real)
@@ -4994,5 +5048,111 @@ mod tests {
         let asset = svc.read_asset_with_options(&renamed.path, "", false).unwrap();
         assert!(asset.is_svg);
         assert_eq!(asset.content_type, "image/svg+xml");
+    }
+
+    #[test]
+    fn windows_safe_filenames_and_case_only_rename() {
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = FsService::new(fs::canonicalize(tmp.path()).unwrap());
+
+        let invalid_names = [
+            "C:evil.md",
+            "note:stream.md",
+            "bad<name>.md",
+            "bad\"quote.md",
+            "bad|pipe.md",
+            "bad?mark.md",
+            "bad*star.md",
+            "ctrl\x07char.md",
+            "CON",
+            "con.md",
+            "NUL",
+            "aux.md",
+            "COM1",
+            "lpt9.md",
+            "trailing.",
+            "trailing ",
+            "trailing..md",
+        ];
+
+        for bad in invalid_names {
+            let err = svc.create_file("", bad, "# test").unwrap_err();
+            assert_eq!(err.status, 400, "create_file should reject {bad:?}");
+            assert_eq!(err.code, "invalid_filename", "create_file code for {bad:?}");
+
+            let ferr = svc.create_folder("", bad).unwrap_err();
+            assert_eq!(ferr.status, 400, "create_folder should reject {bad:?}");
+            assert_eq!(ferr.code, "invalid_folder_name", "create_folder code for {bad:?}");
+        }
+
+        let err_stem_space = svc.create_file("", "trailing .md", "# test").unwrap_err();
+        assert_eq!(err_stem_space.status, 400);
+        assert_eq!(err_stem_space.code, "invalid_filename");
+
+        // Valid create and case-only rename (a.md -> A.md)
+        let created = svc.create_file("", "a.md", "# hello").unwrap();
+        assert_eq!(created.name, "a.md");
+
+        for bad in ["CON.md", "NUL", "bad:stream.md", "trailing.", "trailing "] {
+            let rerr = svc.rename_file(&created.path, bad).unwrap_err();
+            assert_eq!(rerr.status, 400, "rename_file should reject {bad:?}");
+            assert_eq!(rerr.code, "invalid_filename", "rename_file code for {bad:?}");
+        }
+
+        let renamed = svc.rename_file(&created.path, "A.md").unwrap();
+        assert_eq!(renamed.name, "A.md");
+        assert_eq!(renamed.path, "A.md");
+
+        // Excalidraw and Kanban folder creation must also enforce Windows-safe names
+        let exc_err = svc
+            .create_excalidraw("", Some("CON"), "", None, "")
+            .unwrap_err();
+        assert_eq!(exc_err.status, 400);
+        assert_eq!(exc_err.code, "invalid_filename");
+
+        for bad_board in ["CON", "Tavla: Q1", "Board."] {
+            let kb_err = svc
+                .create_or_convert_kanban_board(
+                    bad_board,
+                    true,
+                    "attachments",
+                    crate::settings::Language::Sv,
+                )
+                .unwrap_err();
+            assert_eq!(kb_err.status, 400, "kanban should reject {bad_board:?}");
+            assert_eq!(kb_err.code, "invalid_folder_name");
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_junction_escape_is_blocked() {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+        let root_tmp = tempfile::tempdir().unwrap();
+        let outside_tmp = tempfile::tempdir().unwrap();
+        fs::write(outside_tmp.path().join("secret.md"), "# secret").unwrap();
+
+        let root_real = fs::canonicalize(root_tmp.path()).unwrap();
+        let junction_path = root_real.join("escape");
+        let status = std::process::Command::new("cmd.exe")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junction_path)
+            .arg(outside_tmp.path())
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .expect("mklink /J failed to spawn");
+        assert!(status.success(), "mklink /J should succeed");
+
+        let svc = FsService::new(root_real);
+        let err = svc.read_file("escape/secret.md").unwrap_err();
+        assert_eq!(err.status, 403);
+        assert_eq!(err.code, "forbidden_path");
+
+        // NTFS alternate data stream paths must also be rejected
+        let ads_err = svc.read_file("note.md:stream.md").unwrap_err();
+        assert_eq!(ads_err.status, 403);
+        assert_eq!(ads_err.code, "forbidden_path");
     }
 }
