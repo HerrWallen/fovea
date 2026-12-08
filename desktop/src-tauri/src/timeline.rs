@@ -113,6 +113,20 @@ fn real_relative_path(root: &Path, real_path: &Path) -> Result<String, ApiError>
         .ok_or_else(|| ApiError::new(403, "invalid_path", "Sökvägen pekar utanför Huvudmappen."))
 }
 
+fn has_non_directory_ancestor(root: &Path, rel_path: &str) -> bool {
+    let mut current = root.to_path_buf();
+    let segments: Vec<&str> = rel_path.split('/').collect();
+    for segment in &segments[..segments.len().saturating_sub(1)] {
+        current.push(segment);
+        if let Ok(meta) = fs::metadata(&current) {
+            if !meta.is_dir() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn resolve_path(
     root: &Path,
     rel_path: &str,
@@ -120,7 +134,13 @@ fn resolve_path(
     forbidden_folder: fn() -> ApiError,
 ) -> Result<PathBuf, ApiError> {
     check_path(rel_path, excluded_dirs, forbidden_folder)?;
-    let real_path = fs::canonicalize(root.join(rel_path)).map_err(folder_error)?;
+    let real_path = fs::canonicalize(root.join(rel_path)).map_err(|err| {
+        if err.kind() == io::ErrorKind::NotFound && has_non_directory_ancestor(root, rel_path) {
+            ApiError::new(400, "not_a_directory", "Angiven sökväg är inte en mapp.")
+        } else {
+            folder_error(err)
+        }
+    })?;
     check_path(
         &real_relative_path(root, &real_path)?,
         excluded_dirs,
