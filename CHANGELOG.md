@@ -2,6 +2,10 @@
 
 User-facing highlights for each release of Fovea.
 
+## 0.1.53
+
+- Added **Cursor Style** (*Line* or *Block*) in the desktop editor with character-width adaptation, inverted character contrast across all palettes, and smooth or standard blinking.
+
 ## 0.1.52
 
 - Added **Settings…** (`⌘,`) to the macOS **Fovea** application menu bar, available across all modes including Focus mode and empty state.
