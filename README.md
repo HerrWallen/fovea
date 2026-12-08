@@ -4,20 +4,12 @@
   <p><strong>A calm, simple Markdown editor for your own plain-text files — available as a macOS desktop app and a self-hosted web app / PWA.</strong></p>
 </div>
 
+![Fovea across different color palettes](docs/screenshots/FoveaScreenshot.png)
+
 > [!NOTE]
 > **Built with AI:** This application is coded by AI. A human guided the ideas, design, and testing, while the codebase itself was written with AI coding assistants.
 
 Fovea works directly on a regular folder of `.md` files. There is no proprietary database or lock-in — your notes stay plain Markdown files on your own machine or server, ready to use alongside Obsidian or any other text editor.
-
-## Screenshots
-
-### Light mode (macOS)
-
-![Fovea macOS desktop app in light mode](docs/screenshots/light.png)
-
-### Dark mode (macOS)
-
-![Fovea macOS desktop app in dark mode](docs/screenshots/dark.png)
 
 ## What Fovea does
 
@@ -28,7 +20,28 @@ Fovea works directly on a regular folder of `.md` files. There is no proprietary
 - **Themes & languages:** Switch between light and dark mode, pick from multiple color palettes, and use the interface in English or Swedish.
 - **Optional AI prompt bar:** Off by default. If you want it, you can connect Gemini, OpenAI, OpenRouter, or a local Ollama instance.
 
+## Light & dark mode
+
+| Light mode | Dark mode |
+| :---: | :---: |
+| <img src="docs/screenshots/Lightmode.png" alt="Fovea macOS desktop app in light mode" width="420" /> | <img src="docs/screenshots/Darkmode.png" alt="Fovea macOS desktop app in dark mode" width="420" /> |
+
 ## Getting started
+
+### macOS desktop app
+
+Because I don't have an Apple Developer account, the macOS app is not signed or notarized by Apple. On first launch, macOS Gatekeeper will say the app is damaged or from an unidentified developer.
+
+To open it:
+
+1. Move `Fovea.app` to your `Applications` folder.
+2. Open **Terminal** and clear the macOS quarantine attribute:
+
+   ```bash
+   xattr -dr com.apple.quarantine /Applications/Fovea.app
+   ```
+
+3. Open Fovea normally.
 
 ### Self-hosting with Docker
 
@@ -48,7 +61,7 @@ Fovea ships with [`compose.yaml`](compose.yaml) and [`.env.example`](.env.exampl
    docker compose up -d --build
    ```
 
-### Local development & macOS desktop app
+### Local development & building from source
 
 Requires **Node.js 22+** (and **Rust** + **Xcode Command Line Tools** if building the macOS desktop app).
 
