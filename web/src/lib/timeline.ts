@@ -1,10 +1,10 @@
 import type { TimelineFileItem } from '../api';
-import { isPathInsideDir } from './storage';
+import { isSameOrInsideDirNormalized, normalizePathKey } from './path-normalize';
 
 export function canOpenTimelineFolder(path: string, assetsDir: string, activeTemplatesDir: string): boolean {
   if (!path || path === '/') return false;
   return ![assetsDir, activeTemplatesDir].some((dir) =>
-    dir && (path === dir || isPathInsideDir(path, dir)),
+    dir && isSameOrInsideDirNormalized(path, dir),
   );
 }
 
@@ -240,10 +240,10 @@ export function saveTimelineBalance(balance: TimelineBalance, storage?: Pick<Sto
 }
 
 export function loadTimelineSelection(tabId: string | null, folderPath: string): TimelineSelection | undefined {
-  const selection = sessionSelections.get(JSON.stringify([tabId, folderPath]));
+  const selection = sessionSelections.get(JSON.stringify([tabId, normalizePathKey(folderPath)]));
   return selection && { ...selection };
 }
 
 export function saveTimelineSelection(tabId: string | null, folderPath: string, selection: TimelineSelection): void {
-  sessionSelections.set(JSON.stringify([tabId, folderPath]), { ...selection });
+  sessionSelections.set(JSON.stringify([tabId, normalizePathKey(folderPath)]), { ...selection });
 }

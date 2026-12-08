@@ -1,5 +1,6 @@
 import { translate } from '../i18n/translations';
 import { ApiError } from '../api';
+import { samePath } from './path-normalize';
 
 export const SAVE_QUEUE_KEY = 'fovea:save-queue';
 export const RETRY_DELAYS_MS = [5000, 15000, 30000] as const;
@@ -113,7 +114,7 @@ export function enqueueFileSave(
 ): QueueWriteResult {
   const current = loadSaveQueue(storage);
   const existingIdx = current.findIndex(
-    (item) => item.kind === 'file' && item.path === params.path,
+    (item) => item.kind === 'file' && samePath(item.path, params.path),
   );
   const now = Date.now();
   let next: SaveQueueItem[];
@@ -189,7 +190,7 @@ export function removeQueuedFile(
   storage: StorageLike | null = getDefaultStorage(),
 ): QueueWriteResult {
   const current = loadSaveQueue(storage);
-  const next = current.filter((item) => !(item.kind === 'file' && item.path === filePath));
+  const next = current.filter((item) => !(item.kind === 'file' && samePath(item.path, filePath)));
   if (next.length === current.length) return { items: current, ok: true };
   return persistSaveQueue(next, storage);
 }
@@ -201,7 +202,7 @@ export function removeQueuedFileIfUnchanged(
   storage: StorageLike | null = getDefaultStorage(),
 ): QueueWriteResult {
   const current = loadSaveQueue(storage);
-  const idx = current.findIndex((item) => item.kind === 'file' && item.path === filePath);
+  const idx = current.findIndex((item) => item.kind === 'file' && samePath(item.path, filePath));
   if (idx === -1) return { items: current, ok: true };
   const existing = current[idx] as QueuedFileItem;
   if (existing.content === syncedContent) {
@@ -232,7 +233,7 @@ export function markQueuedFileBlocked(
   storage: StorageLike | null = getDefaultStorage(),
 ): QueueWriteResult {
   const current = loadSaveQueue(storage);
-  const idx = current.findIndex((item) => item.kind === 'file' && item.path === filePath);
+  const idx = current.findIndex((item) => item.kind === 'file' && samePath(item.path, filePath));
   if (idx === -1) return { items: current, ok: true };
   const next = [...current];
   next[idx] = { ...(next[idx] as QueuedFileItem), blocked: reason };
@@ -244,7 +245,7 @@ export function clearSaveQueue(storage: StorageLike | null = getDefaultStorage()
 }
 
 export function findQueuedFile(items: SaveQueueItem[], filePath: string): QueuedFileItem | undefined {
-  return items.find((item): item is QueuedFileItem => item.kind === 'file' && item.path === filePath);
+  return items.find((item): item is QueuedFileItem => item.kind === 'file' && samePath(item.path, filePath));
 }
 
 export function getPendingQueueItems(items: SaveQueueItem[]): SaveQueueItem[] {
@@ -351,7 +352,7 @@ export async function flushSaveQueue(callbacks: FlushQueueCallbacks): Promise<Fl
     const latestQueue = loadSaveQueue(storage);
     const currentItem =
       snapshot.kind === 'file'
-        ? latestQueue.find((i) => i.kind === 'file' && i.path === snapshot.path && !i.blocked)
+        ? latestQueue.find((i) => i.kind === 'file' && samePath(i.path, snapshot.path) && !i.blocked)
         : latestQueue.find((i) => i.kind === 'inbox' && i.id === snapshot.id);
     if (!currentItem) continue;
 

@@ -1,0 +1,7 @@
+{
+  "productName": "Fovea Dev",
+  "identifier": "se.dingus.fovea.dev",
+  "bundle": {
+    "targets": ["app"]
+  }
+}

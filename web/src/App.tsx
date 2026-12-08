@@ -34,6 +34,7 @@ import {
   uploadAsset,
 } from './api';
 import { AboutModal } from './components/AboutModal';
+import { resolveSidePanelTransition } from './lib/side-panel';
 import { AiPromptBar } from './components/AiPromptBar';
 import { BigSearchModal, type BigSearchOpenResult } from './components/BigSearchModal';
 import {
@@ -57,7 +58,7 @@ import { FileCard } from './components/FileCard';
 import { FolderPickerModal } from './components/FolderPickerModal';
 import { ImageLightbox } from './components/ImageLightbox';
 import { ImageViewer } from './components/ImageViewer';
-import { KanbanBoardView } from './components/KanbanBoardView';
+import { KanbanBoardView, type KanbanBoardViewHandle } from './components/KanbanBoardView';
 import { CardsView, type CardsViewSnapshot } from './components/CardsView';
 import { TimelineView } from './components/TimelineView';
 import { LoginForm } from './components/LoginForm';
@@ -149,6 +150,7 @@ import {
   promoteDraftTab,
   pruneMissingTimelineTabs,
   pruneMissingCardsTabs,
+  reconcileTabPathsWithIndex,
   removeRecentlyClosed,
   savePersistedTabs,
   serializeTabsState,
@@ -159,6 +161,13 @@ import {
   updateTab,
 } from './lib/tabs';
 import { canOpenCardsFolder } from './lib/cards';
+import {
+  buildNormalizedPathMap,
+  findMatchingPath,
+  isPathInSet,
+  normalizePathKey,
+  samePath,
+} from './lib/path-normalize';
 import { canOpenTimelineFolder } from './lib/timeline';
 import { DocumentStats } from './lib/editor-stats';
 import {
@@ -444,27 +453,51 @@ export function App() {
   // Desktop app (Tauri) local settings & tab engine state
   const [desktopSettings, setDesktopSettings] = useState<DesktopSettings | null>(null);
   const [showDesktopSettings, setShowDesktopSettings] = useState(false);
+  const showDesktopSettingsRef = useRef(false);
+  showDesktopSettingsRef.current = showDesktopSettings;
   const [showAbout, setShowAbout] = useState(false);
   const showAboutRef = useRef(false);
   showAboutRef.current = showAbout;
+  const [skipSettingsExit, setSkipSettingsExit] = useState(false);
+  const [skipAboutExit, setSkipAboutExit] = useState(false);
+  const paperCardRef = useRef<HTMLDivElement | null>(null);
   const aboutReturnFocusRef = useRef<HTMLElement | null>(null);
 
   const handleOpenAbout = useCallback(() => {
     if (showAboutRef.current) return;
-    const activeEl = document.activeElement;
+    const transition = resolveSidePanelTransition(
+      showDesktopSettingsRef.current ? 'settings' : 'none',
+      'about',
+      { settingsBusy: desktopSettingsBusyRef.current },
+    );
+    if (transition.blocked) return;
     let returnTarget: HTMLElement | null = null;
-    if (activeEl instanceof HTMLElement) {
-      const wrapper = activeEl.closest('.menu-wrapper');
-      const triggerBtn = wrapper?.querySelector<HTMLElement>('button');
-      returnTarget =
-        triggerBtn && activeEl.closest('.dropdown-menu') ? triggerBtn : activeEl;
+    if (transition.skipExitAnimation) {
+      returnTarget = settingsReturnFocusRef.current;
+      settingsReturnFocusRef.current = null;
+      setSkipSettingsExit(true);
+      setShowDesktopSettings(false);
+    } else {
+      const activeEl = document.activeElement;
+      if (activeEl instanceof HTMLElement) {
+        const wrapper = activeEl.closest('.menu-wrapper');
+        const triggerBtn = wrapper?.querySelector<HTMLElement>('button');
+        returnTarget =
+          triggerBtn && activeEl.closest('.dropdown-menu') ? triggerBtn : activeEl;
+      }
+    }
+    if (transition.shouldResetSettingsPreview) {
+      setPreviewAppearance(null);
+      setDesktopSettingsError(null);
     }
     aboutReturnFocusRef.current = returnTarget;
+    setSkipAboutExit(false);
     setMenuOpen(false);
     setShowAbout(true);
   }, []);
 
   const handleCloseAbout = useCallback(() => {
+    setSkipAboutExit(false);
     setShowAbout(false);
     const returnEl = aboutReturnFocusRef.current;
     aboutReturnFocusRef.current = null;
@@ -475,6 +508,8 @@ export function App() {
     }
   }, []);
   const [desktopSettingsBusy, setDesktopSettingsBusy] = useState(false);
+  const desktopSettingsBusyRef = useRef(false);
+  desktopSettingsBusyRef.current = desktopSettingsBusy;
   const [desktopSettingsError, setDesktopSettingsError] = useState<string | null>(null);
   const [aiConfig, setAiConfig] = useState<AiConfigResponse>({ enabled: false, providers: [] });
   const aiConfigGeneration = useRef(0);
@@ -776,6 +811,7 @@ export function App() {
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const editorHandleRef = useRef<MarkdownEditorHandle | null>(null);
+  const kanbanBoardRef = useRef<KanbanBoardViewHandle | null>(null);
   const paperCardMainRef = useRef<HTMLDivElement | null>(null);
   const excalidrawModalPanelRef = useRef<ExcalidrawEditorPanelHandle | null>(null);
   const excalidrawTabPanelRef = useRef<ExcalidrawEditorPanelHandle | null>(null);
@@ -978,7 +1014,7 @@ export function App() {
   const removeScopedRecentFile = useCallback((filePath: string) => {
     if (IS_DESKTOP_APP && !mainFolderRef.current) return;
     const scope = IS_DESKTOP_APP ? mainFolderRef.current : null;
-    setRecentFiles((prev) => saveRecentFiles(prev.filter((p) => p !== filePath), scope));
+    setRecentFiles((prev) => saveRecentFiles(prev.filter((p) => !samePath(p, filePath)), scope));
   }, []);
   const pruneScopedRecentFiles = useCallback((fileSet: Set<string>) => {
     if (IS_DESKTOP_APP && !mainFolderRef.current) return;
@@ -1130,6 +1166,7 @@ export function App() {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (
+          hasBlockingModalRef.current ||
           lightboxImageRef.current ||
           docSearchOpenRef.current ||
           bigSearchOpenRef.current ||
@@ -1441,25 +1478,62 @@ export function App() {
       const fileSet = new Set(data.files);
       pruneScopedRecentFiles(fileSet);
       const existingDirs = new Set(data.dirs);
+      const dirMap = buildNormalizedPathMap(data.dirs);
+      const fileMap = buildNormalizedPathMap(data.files);
+      setExpandedDirs((prev) => {
+        let changed = false;
+        const next = new Set<string>();
+        for (const d of prev) {
+          const canonical = dirMap.get(normalizePathKey(d)) ?? d;
+          if (canonical !== d) changed = true;
+          next.add(canonical);
+        }
+        if (changed) {
+          saveExpandedDirs(next);
+          return next;
+        }
+        return prev;
+      });
+      setDoc((prev) => {
+        if (!prev || prev.isDraft || !prev.path) return prev;
+        const canonical = fileMap.get(normalizePathKey(prev.path));
+        if (canonical && canonical !== prev.path) {
+          return { ...prev, path: canonical, name: getBaseName(canonical) || prev.name };
+        }
+        return prev;
+      });
       if (IS_DESKTOP_APP) {
         const previousActiveId = tabsStateRef.current.activeTabId;
         const next = commitTabsState((prev) =>
-          pruneMissingCardsTabs(pruneMissingTimelineTabs(prev, existingDirs), existingDirs),
+          reconcileTabPathsWithIndex(
+            pruneMissingCardsTabs(pruneMissingTimelineTabs(prev, existingDirs), existingDirs),
+            { files: data.files, dirs: data.dirs, kanbanDirs: nextKanbanDirs },
+          ),
         );
         if (next.activeTabId !== previousActiveId) {
           hydrateEditorFromTabRef.current?.(getActiveTab(next));
         }
       } else {
         const timelinePath = activeTimelinePathRef.current;
-        if (timelinePath && !existingDirs.has(timelinePath)) {
-          setActiveTimelinePath(null);
-          if (getTimelineFromUrl() === timelinePath) updateTimelineUrl(null, true);
+        if (timelinePath) {
+          const canonicalTimeline = dirMap.get(normalizePathKey(timelinePath));
+          if (!canonicalTimeline) {
+            setActiveTimelinePath(null);
+            if (samePath(getTimelineFromUrl(), timelinePath)) updateTimelineUrl(null, true);
+          } else if (canonicalTimeline !== timelinePath) {
+            setActiveTimelinePath(canonicalTimeline);
+          }
         }
         const cardsPath = activeCardsPathRef.current;
-        if (cardsPath && !existingDirs.has(cardsPath)) {
-          setActiveCardsPath(null);
-          if (getCardsFromUrl() === cardsPath) updateCardsUrl(null, true);
-          showToast(() => translate('cards.missingFolder'));
+        if (cardsPath) {
+          const canonicalCards = dirMap.get(normalizePathKey(cardsPath));
+          if (!canonicalCards) {
+            setActiveCardsPath(null);
+            if (samePath(getCardsFromUrl(), cardsPath)) updateCardsUrl(null, true);
+            showToast(() => translate('cards.missingFolder'));
+          } else if (canonicalCards !== cardsPath) {
+            setActiveCardsPath(canonicalCards);
+          }
         }
       }
       return data;
@@ -1481,8 +1555,9 @@ export function App() {
   const toggleDir = useCallback((dirPath: string) => {
     setExpandedDirs((prev) => {
       const next = new Set(prev);
-      if (next.has(dirPath)) {
-        next.delete(dirPath);
+      const existing = findMatchingPath(next, dirPath);
+      if (existing) {
+        next.delete(existing);
       } else {
         next.add(dirPath);
       }
@@ -2106,6 +2181,10 @@ export function App() {
       }
 
       if (prevActiveId) {
+        if (kanbanBoardRef.current) {
+          const ok = await kanbanBoardRef.current.flushPendingSaves();
+          if (!ok) return;
+        }
         snapshotActiveTabView();
         await saveTabRecord(prevActiveId);
         if (requestId !== openRequestIdRef.current) return;
@@ -2234,6 +2313,10 @@ export function App() {
   const openKanbanBoard = useCallback(
     async (dirPath: string) => {
       if (viewportRef.current !== 'desktop') return;
+      if (kanbanBoardRef.current) {
+        const ok = await kanbanBoardRef.current.flushPendingSaves();
+        if (!ok) return;
+      }
       const requestId = ++openRequestIdRef.current;
       if (IS_DESKTOP_APP) {
         if (!hasMainFolderRef.current) return;
@@ -2340,18 +2423,24 @@ export function App() {
         updateHistory?: boolean;
         target?: { line: number; query: string };
         mode?: 'active' | 'new-tab';
+        skipKanbanFlush?: boolean;
       } = {},
     ): Promise<BigSearchOpenResult> => {
-      const { updateHistory = true, target, mode = 'active' } = options;
+      const { updateHistory = true, target, mode = 'active', skipKanbanFlush = false } = options;
       const refreshFolderViewForMissingFile = () => {
         const timelinePath = visibleTimelinePathRef.current;
         if (timelinePath && isPathInsideDir(filePath, timelinePath)) {
           setTimelineRefreshNonce((n) => n + 1);
         }
-        if (getParentDir(filePath) === visibleCardsPathRef.current) {
+        if (samePath(getParentDir(filePath), visibleCardsPathRef.current)) {
           setCardsRefreshNonce((n) => n + 1);
         }
       };
+
+      if (!skipKanbanFlush && kanbanBoardRef.current) {
+        const ok = await kanbanBoardRef.current.flushPendingSaves();
+        if (!ok) return { ok: false };
+      }
 
       if (IS_DESKTOP_APP) {
         if (!hasMainFolderRef.current) {
@@ -3022,22 +3111,24 @@ export function App() {
   }, [authState]);
 
   const restoreTimelineRoute = useCallback((dirPath: string, index: IndexResponse | null) => {
+    const canonicalDir = index ? findMatchingPath(index.dirs, dirPath) : dirPath;
     if (
       !canOpenTimelineFolder(dirPath, index?.assetsDir ?? '', index ? getActiveTemplatesDir(index) : '') ||
-      (index && !index.dirs.includes(dirPath))
+      (index && !canonicalDir)
     ) {
       updateTimelineUrl(null, true);
       return;
     }
+    const targetDir = canonicalDir ?? dirPath;
 
     if (viewportRef.current === 'mobile') {
-      setMobileBrowserInitialDir(dirPath);
+      setMobileBrowserInitialDir(targetDir);
       setMobileScreen('browser');
     } else if (viewportRef.current === 'tablet') {
-      expandDir(dirPath);
+      expandDir(targetDir);
       setTabletDrawerOpen(true);
     } else {
-      setActiveTimelinePath(dirPath);
+      setActiveTimelinePath(targetDir);
     }
   }, [expandDir, setActiveTimelinePath]);
 
@@ -3046,20 +3137,22 @@ export function App() {
       updateCardsUrl(null, true);
       return;
     }
-    if (index && !index.dirs.includes(dirPath)) {
+    const canonicalDir = index ? findMatchingPath(index.dirs, dirPath) : dirPath;
+    if (index && !canonicalDir) {
       updateCardsUrl(null, true);
       showToast(() => translate('cards.missingFolder'));
       return;
     }
+    const targetDir = canonicalDir ?? dirPath;
 
     if (viewportRef.current === 'mobile') {
-      setMobileBrowserInitialDir(dirPath);
+      setMobileBrowserInitialDir(targetDir);
       setMobileScreen('browser');
     } else if (viewportRef.current === 'tablet') {
-      expandDir(dirPath);
+      expandDir(targetDir);
       setTabletDrawerOpen(true);
     } else {
-      setActiveCardsPath(dirPath);
+      setActiveCardsPath(targetDir);
     }
   }, [expandDir, setActiveCardsPath, showToast]);
 
@@ -3150,9 +3243,9 @@ export function App() {
               (activeTarget &&
                 restoredTabs.find(
                   (t) =>
-                    (t.kind ?? 'doc') === activeTarget.kind && t.path === activeTarget.path,
+                    (t.kind ?? 'doc') === activeTarget.kind && samePath(t.path, activeTarget.path),
                 )) ??
-              restoredTabs.find((t) => t.path === filtered.activePath) ??
+              restoredTabs.find((t) => samePath(t.path, filtered.activePath)) ??
               restoredTabs[0];
             commitTabsState(() => ({
               tabs: restoredTabs,
@@ -3175,8 +3268,9 @@ export function App() {
         // First upgrade from single-document mode (no tab snapshot saved yet): restore last open file
         if (persisted === null) {
           const lastOpen = loadLastOpenFile();
-          if (lastOpen && existingSet.has(lastOpen) && !cancelled) {
-            await openFile(lastOpen, { updateHistory: false });
+          const canonicalLastOpen = lastOpen ? findMatchingPath(existingSet, lastOpen) : undefined;
+          if (canonicalLastOpen && !cancelled) {
+            await openFile(canonicalLastOpen, { updateHistory: false });
           }
         }
         return;
@@ -3197,15 +3291,16 @@ export function App() {
         return;
       }
       if (urlBoard && !urlFile) {
+        const canonicalBoard = findMatchingPath(kanbanDirsRef.current, urlBoard);
         if (viewportRef.current === 'mobile') {
-          setMobileBrowserInitialDir(urlBoard);
+          setMobileBrowserInitialDir(canonicalBoard ?? urlBoard);
           setMobileScreen('browser');
         } else if (viewportRef.current === 'tablet') {
           setActiveBoardPath(null);
-          expandDir(urlBoard);
+          expandDir(canonicalBoard ?? urlBoard);
           setTabletDrawerOpen(true);
-        } else if (kanbanDirsRef.current.includes(urlBoard)) {
-          setActiveBoardPath(urlBoard);
+        } else if (canonicalBoard) {
+          setActiveBoardPath(canonicalBoard);
         } else {
           showToast(() => translate('workspace.theKanbanBoardWasNotFound'));
           updateBoardUrl(null, true);
@@ -5784,6 +5879,7 @@ export function App() {
   ]);
 
   const handleCloseDesktopSettings = useCallback(() => {
+    setSkipSettingsExit(false);
     setPreviewAppearance(null);
     setDesktopSettingsError(null);
     setShowDesktopSettings(false);
@@ -5886,9 +5982,9 @@ export function App() {
   );
 
   const handleTrashFile = useCallback(
-    async (filePath: string, skipDependentsCheck = false) => {
-      if (viewport !== 'desktop') return;
-      if (!skipDependentsCheck && kanbanDirSet.has(getParentDir(filePath))) {
+    async (filePath: string, skipDependentsCheck = false): Promise<boolean> => {
+      if (viewport !== 'desktop') return false;
+      if (!skipDependentsCheck && isPathInSet(kanbanDirSet, getParentDir(filePath))) {
         try {
           const deps = await getKanbanCardDependents(filePath);
           if (deps.dependentPaths.length > 0) {
@@ -5897,14 +5993,14 @@ export function App() {
               filePath,
               dependentPaths: deps.dependentPaths,
             });
-            return;
+            return false;
           }
         } catch {
           // Proceed if dependent lookup fails
         }
       }
       const current = docRef.current;
-      const isActive = Boolean(current && !current.isDraft && current.path === filePath);
+      const isActive = Boolean(current && !current.isDraft && samePath(current.path, filePath));
       const openDesktopTab = IS_DESKTOP_APP
         ? findTabByPath(tabsStateRef.current, filePath)
         : undefined;
@@ -5916,13 +6012,13 @@ export function App() {
             await switchToDesktopTab(openDesktopTab.id);
           }
           showToast(() => translate('workspace.resolveTheFileSSaveConflict3'));
-          return;
+          return false;
         }
       } else if (isActive && current && !current.readOnly && !current.tooLargeError) {
         if (current.content !== current.savedContent) {
           if (!IS_DESKTOP_APP && typeof navigator !== 'undefined' && navigator.onLine === false) {
             setEditorError(translate('workspace.reconnectToSaveTheFileAnd'));
-            return;
+            return false;
           }
           setSaving(true);
           setEditorError(null);
@@ -5958,7 +6054,7 @@ export function App() {
             } else {
               setEditorError(translateError(err, translate('workspace.couldNotSaveTheFile')));
             }
-            return;
+            return false;
           } finally {
             setSaving(false);
           }
@@ -6020,12 +6116,14 @@ export function App() {
             }
           },
         });
+        return true;
       } catch (err) {
         if (!IS_DESKTOP_APP && err instanceof ApiError && err.status === 401) {
           handleUnauthorized();
-          return;
+          return false;
         }
         showToast(() => translateError(err, translate('workspace.couldNotMoveTheFileTo')));
+        return false;
       }
     },
     [
@@ -6687,15 +6785,28 @@ export function App() {
             onOpenDesktopSettings={
               IS_DESKTOP_APP
                 ? () => {
-                    const activeEl = document.activeElement;
+                    if (showDesktopSettingsRef.current) return;
+                    const transition = resolveSidePanelTransition(
+                      showAboutRef.current ? 'about' : 'none',
+                      'settings',
+                    );
                     let returnTarget: HTMLElement | null = null;
-                    if (activeEl instanceof HTMLElement) {
-                      const wrapper = activeEl.closest('.menu-wrapper');
-                      const triggerBtn = wrapper?.querySelector<HTMLElement>('button');
-                      returnTarget =
-                        triggerBtn && activeEl.closest('.dropdown-menu') ? triggerBtn : activeEl;
+                    if (transition.skipExitAnimation) {
+                      returnTarget = aboutReturnFocusRef.current;
+                      aboutReturnFocusRef.current = null;
+                      setSkipAboutExit(true);
+                      setShowAbout(false);
+                    } else {
+                      const activeEl = document.activeElement;
+                      if (activeEl instanceof HTMLElement) {
+                        const wrapper = activeEl.closest('.menu-wrapper');
+                        const triggerBtn = wrapper?.querySelector<HTMLElement>('button');
+                        returnTarget =
+                          triggerBtn && activeEl.closest('.dropdown-menu') ? triggerBtn : activeEl;
+                      }
                     }
                     settingsReturnFocusRef.current = returnTarget;
+                    setSkipSettingsExit(false);
                     setMenuOpen(false);
                     setDesktopSettingsError(null);
                     setPreviewAppearance(null);
@@ -6717,6 +6828,7 @@ export function App() {
 
         <div className="paper-stage">
           <div
+            ref={paperCardRef}
             className={
               editorDragActive &&
               doc &&
@@ -7174,6 +7286,7 @@ export function App() {
                 />
               ) : viewport === 'desktop' && activeBoardPath ? (
                 <KanbanBoardView
+                  ref={kanbanBoardRef}
                   folderPath={activeBoardPath}
                   isOnline={IS_DESKTOP_APP || browserOnline}
                   dirtyTabPaths={dirtyTabPaths}
@@ -7188,10 +7301,11 @@ export function App() {
                     const res = await openFile(filePath, {
                       mode: IS_DESKTOP_APP ? 'new-tab' : 'active',
                       updateHistory: true,
+                      skipKanbanFlush: true,
                     });
                     if (!res.ok || mineContentOverride === undefined) return;
                     const loadedDoc = docRef.current;
-                    if (!loadedDoc || loadedDoc.path !== filePath) return;
+                    if (!loadedDoc || !samePath(loadedDoc.path, filePath)) return;
                     const mineNormalized = extractTextFormatMeta(mineContentOverride).normalized;
                     if (mineNormalized !== loadedDoc.content) {
                       const diskContent = loadedDoc.content;
@@ -7199,7 +7313,7 @@ export function App() {
                       const diskMtime = loadedDoc.mtime;
                       const diskBirthtime = loadedDoc.birthtime;
                       setDoc((prev) =>
-                        prev && prev.path === filePath
+                        prev && samePath(prev.path, filePath)
                           ? { ...prev, content: mineNormalized, docVersion: prev.docVersion + 1 }
                           : prev,
                       );
@@ -7236,7 +7350,7 @@ export function App() {
                       );
                     }
                     setDoc((prev) =>
-                      prev && prev.path === oldPath
+                      prev && samePath(prev.path, oldPath)
                         ? { ...prev, path: newPath, name: newName }
                         : prev,
                     );
@@ -7469,15 +7583,19 @@ export function App() {
         </div>
       )}
 
-      {showAbout && (
-        <AboutModal
-          isDesktopApp={IS_DESKTOP_APP}
-          onClose={handleCloseAbout}
-        />
-      )}
+      <AboutModal
+        open={showAbout}
+        skipExitAnimation={skipAboutExit}
+        anchorRef={paperCardRef}
+        isDesktopApp={IS_DESKTOP_APP}
+        onClose={handleCloseAbout}
+      />
 
-      {IS_DESKTOP_APP && showDesktopSettings && desktopSettings && (
+      {IS_DESKTOP_APP && desktopSettings && (
         <DesktopSettingsModal
+          open={showDesktopSettings}
+          skipExitAnimation={skipSettingsExit}
+          anchorRef={paperCardRef}
           settings={desktopSettings}
           aiConfig={aiConfig}
           onChatGptAccountAction={handleChatGptAccountAction}

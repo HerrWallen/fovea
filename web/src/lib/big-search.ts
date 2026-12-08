@@ -1,5 +1,12 @@
 import type { ContentSearchFileHit } from '../api';
 import {
+  buildNormalizedPathMap,
+  hasNormalizedPath,
+  normalizePathKey,
+  samePath,
+  stripDirPrefixNormalized,
+} from './path-normalize';
+import {
   filterDirsForZoom,
   filterFilesForZoom,
   formatZoomSearchParent,
@@ -55,7 +62,7 @@ export interface BigSearchOpenResolution {
 export function isZoomDirAvailable(zoomedDir: string | null, dirs?: string[]): boolean {
   if (!zoomedDir) return false;
   if (!dirs || dirs.length === 0) return true;
-  return dirs.includes(zoomedDir);
+  return hasNormalizedPath(dirs, zoomedDir);
 }
 
 export function getEffectiveSearchDir(
@@ -85,7 +92,8 @@ export function resolveBigSearchOpenState(params: {
 }): BigSearchOpenResolution {
   const zoomAvailable = isZoomDirAvailable(params.zoomedDir, params.dirs);
   const memoryMatchesZoom =
-    params.memory !== null && params.memory.zoomedDir === params.zoomedDir;
+    params.memory !== null &&
+    (params.memory.zoomedDir === params.zoomedDir || samePath(params.memory.zoomedDir, params.zoomedDir));
 
   const scopeMode: BigSearchScopeMode = !zoomAvailable
     ? 'all'
@@ -126,9 +134,10 @@ export function buildBigSearchLeftItems(params: {
   const trimmed = params.query.trim();
 
   if (!trimmed) {
-    const visibleFileSet = new Set(visibleFiles);
+    const visibleFileMap = buildNormalizedPathMap(visibleFiles);
     return params.recentFiles
-      .filter((p) => visibleFileSet.has(p))
+      .map((p) => visibleFileMap.get(normalizePathKey(p)))
+      .filter((p): p is string => Boolean(p))
       .map((filePath) => ({
         kind: 'recent',
         path: filePath,
@@ -138,7 +147,7 @@ export function buildBigSearchLeftItems(params: {
   }
 
   const matchTarget = (fullPath: string) =>
-    params.activeDir ? fullPath.slice(params.activeDir.length + 1) : fullPath;
+    params.activeDir ? (stripDirPrefixNormalized(fullPath, params.activeDir) ?? fullPath) : fullPath;
 
   const matchedDirs: BigSearchLeftItem[] = visibleDirs
     .filter((d) => matchesSearch(matchTarget(d), trimmed))
@@ -338,5 +347,5 @@ export function shouldExitZoomForFolder(
   zoomedDir: string | null,
 ): boolean {
   if (!zoomedDir) return false;
-  return folderPath !== zoomedDir && !isPathInsideDir(folderPath, zoomedDir);
+  return !samePath(folderPath, zoomedDir) && !isPathInsideDir(folderPath, zoomedDir);
 }

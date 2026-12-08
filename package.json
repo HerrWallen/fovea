@@ -16,7 +16,9 @@
     "hash-password": "npm --workspace server run hash-password",
     "palettes:generate": "node -e \"import('./web/src/lib/palettes.ts').then(m => import('node:fs').then(fs => fs.writeFileSync('web/src/palettes.css', m.generatePalettesCss())))\"",
     "desktop:dev": "npm --prefix desktop run dev",
-    "desktop:build": "npm --prefix desktop run build"
+    "desktop:build": "npm --prefix desktop run build",
+    "dev:web-copy": "bash scripts/dev-web.sh",
+    "dev:desktop-copy": "bash scripts/dev-desktop.sh"
   },
   "devDependencies": {
     "concurrently": "^9.1.2"

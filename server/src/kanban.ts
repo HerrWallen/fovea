@@ -1223,9 +1223,10 @@ export function rewriteBoardOrderForRename(
   }
   let changed = false;
   const nextOrder: Record<string, string[]> = {};
+  const oldCardKey = oldCardName.normalize('NFC');
   for (const [col, names] of Object.entries(parsed.order)) {
     nextOrder[col] = names.map((name) => {
-      if (name === oldCardName) {
+      if (name === oldCardName || name.normalize('NFC') === oldCardKey) {
         changed = true;
         return newCardName;
       }

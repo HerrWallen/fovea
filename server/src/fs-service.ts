@@ -585,6 +585,7 @@ export class FsService {
     if (
       trimmed.includes('/') ||
       trimmed.includes('\\') ||
+      trimmed.includes(':') ||
       trimmed.includes('\0') ||
       trimmed.includes('..')
     ) {
@@ -593,7 +594,14 @@ export class FsService {
     if (trimmed.startsWith('.')) {
       throw new HttpError(400, 'invalid_filename', 'Filnamnet får inte börja med punkt.');
     }
-    return isMarkdownFile(trimmed) ? trimmed : `${trimmed}.md`;
+    if (isMarkdownFile(trimmed)) {
+      const stem = trimmed.slice(0, -3).trim();
+      if (!stem) {
+        throw new HttpError(400, 'invalid_filename', 'Filnamnet saknar namn före filändelsen.');
+      }
+      return `${stem}${trimmed.slice(-3)}`;
+    }
+    return `${trimmed}.md`;
   }
 
   private async resolveExistingPath(
@@ -1288,6 +1296,7 @@ export class FsService {
     if (
       trimmed.includes('/') ||
       trimmed.includes('\\') ||
+      trimmed.includes(':') ||
       trimmed.includes('\0') ||
       trimmed.includes('..')
     ) {
@@ -1301,10 +1310,11 @@ export class FsService {
 
     if (isMarkdownFile(oldName)) {
       if (trimmed.toLowerCase().endsWith('.md')) {
-        if (trimmed.length <= 3) {
+        const stem = trimmed.slice(0, -3).trim();
+        if (!stem) {
           throw new HttpError(400, 'invalid_filename', 'Filnamnet saknar namn före filändelsen.');
         }
-        return `${trimmed.slice(0, -3)}${oldExt || '.md'}`;
+        return `${stem}${oldExt || '.md'}`;
       }
       const [, typedExtRaw] = splitFileExt(trimmed);
       const typedExt = typedExtRaw.toLowerCase();
@@ -1379,7 +1389,8 @@ export class FsService {
       : [];
 
     const targetPath = path.join(parentRealPath, newName);
-    const isCaseOnlyRename = oldName.toLowerCase() === newName.toLowerCase();
+    const isCaseOnlyRename =
+      oldName.normalize('NFC').toLowerCase() === newName.normalize('NFC').toLowerCase();
 
     try {
       const targetLstat = await fs.lstat(targetPath, { bigint: true });

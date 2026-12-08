@@ -8,6 +8,7 @@ import { ApiError, getTimeline, type TimelineFileItem, type TimelineResponse } f
 import { useI18n } from '../i18n/I18nProvider';
 import { lexTimelinePreview } from '../lib/reading-mode';
 import { getBaseName } from '../lib/storage';
+import { samePath } from '../lib/path-normalize';
 import {
   buildTimelinePeriods, changeTimelineResolution, getRecentTimelineFiles, groupTimelineFilesByDate,
   loadTimelineBalance, loadTimelineSelection, saveTimelineBalance, saveTimelineSelection,
@@ -265,7 +266,7 @@ function TimelineFolderView({
 
     void getTimeline(folderPath, controller.signal).then((response) => {
       if (!isCurrent()) return;
-      if (response.folderPath !== folderPath) {
+      if (!samePath(response.folderPath, folderPath)) {
         setLoad((current) => ({ response: current.response, status: 'error' }));
         return;
       }

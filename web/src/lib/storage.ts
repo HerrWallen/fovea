@@ -1,4 +1,11 @@
 import { DEFAULT_PALETTE_ID, normalizePaletteId, type PaletteId } from './palettes';
+import {
+  buildNormalizedPathMap,
+  findMatchingPath,
+  normalizePathKey,
+  samePath,
+  stripDirPrefixNormalized,
+} from './path-normalize';
 
 const RECENT_FILES_KEY = 'fovea:recent-files';
 const SIDEBAR_OPEN_KEY = 'fovea:sidebar-open';
@@ -233,7 +240,7 @@ export function pushRecentFile(
   scopeKey?: string | null,
   storage?: Pick<Storage, 'setItem'>,
 ): string[] {
-  const next = [filePath, ...current.filter((p) => p !== filePath)];
+  const next = [filePath, ...current.filter((p) => !samePath(p, filePath))];
   return saveRecentFiles(next, scopeKey, storage);
 }
 
@@ -244,9 +251,16 @@ export function replaceRecentFile(
   scopeKey?: string | null,
   storage?: Pick<Storage, 'setItem'>,
 ): string[] {
-  const next = current.map((p) => (p === oldPath ? newPath : p));
-  // Deduplicate keeping first occurrence
-  const deduped = Array.from(new Set(next));
+  const seen = new Set<string>();
+  const deduped: string[] = [];
+  for (const p of current) {
+    const candidate = samePath(p, oldPath) ? newPath : p;
+    const key = normalizePathKey(candidate);
+    if (!seen.has(key)) {
+      seen.add(key);
+      deduped.push(candidate);
+    }
+  }
   return saveRecentFiles(deduped, scopeKey, storage);
 }
 
@@ -256,9 +270,23 @@ export function pruneRecentFiles(
   scopeKey?: string | null,
   storage?: Pick<Storage, 'setItem'>,
 ): string[] {
-  const filtered = current.filter((p) => existingFiles.has(p));
-  if (filtered.length !== current.length) {
-    return saveRecentFiles(filtered, scopeKey, storage);
+  const normalizedMap = buildNormalizedPathMap(existingFiles);
+  const seen = new Set<string>();
+  const next: string[] = [];
+  let changed = false;
+  for (const p of current) {
+    const key = normalizePathKey(p);
+    const canonical = normalizedMap.get(key);
+    if (!canonical || seen.has(key)) {
+      changed = true;
+      continue;
+    }
+    seen.add(key);
+    if (canonical !== p) changed = true;
+    next.push(canonical);
+  }
+  if (changed || next.length !== current.length) {
+    return saveRecentFiles(next, scopeKey, storage);
   }
   return current;
 }
@@ -389,11 +417,12 @@ function updateFolderViewUrl(nextUrl: string, replace: boolean): void {
 export function matchesSearch(target: string, rawQuery: string): boolean {
   const terms = rawQuery
     .trim()
+    .normalize('NFC')
     .toLowerCase()
     .split(/\s+/)
     .filter(Boolean);
   if (terms.length === 0) return true;
-  const hay = target.toLowerCase();
+  const hay = target.normalize('NFC').toLowerCase();
   return terms.every((term) => hay.includes(term));
 }
 
@@ -479,7 +508,7 @@ export function getParentDir(filePath: string): string {
 
 export function isPathInsideDir(targetPath: string, dirPath: string): boolean {
   if (!dirPath) return true;
-  return targetPath.startsWith(`${dirPath}/`);
+  return stripDirPrefixNormalized(targetPath, dirPath) !== null;
 }
 
 export function filterDirsForZoom(dirs: string[], zoomedDir: string | null): string[] {
@@ -497,7 +526,7 @@ export function getSubtreeForZoom(tree: TreeNode[], zoomedDir: string | null): T
   const parts = zoomedDir.split('/').filter(Boolean);
   let currentNodes = tree;
   for (const part of parts) {
-    const match = currentNodes.find((n) => n.type === 'dir' && n.name === part);
+    const match = currentNodes.find((n) => n.type === 'dir' && samePath(n.name, part));
     if (!match) return [];
     currentNodes = match.children ?? [];
   }
@@ -506,15 +535,16 @@ export function getSubtreeForZoom(tree: TreeNode[], zoomedDir: string | null): T
 
 export function validateZoomedDir(zoomedDir: string | null, dirs: string[]): string | null {
   if (!zoomedDir) return null;
-  return dirs.includes(zoomedDir) ? zoomedDir : null;
+  return findMatchingPath(dirs, zoomedDir) ?? null;
 }
 
 export function formatZoomSearchParent(fullPath: string, zoomedDir: string | null): string {
   const parent = getParentDir(fullPath);
   if (!zoomedDir) return parent;
-  if (parent === zoomedDir) return '';
-  if (isPathInsideDir(parent, zoomedDir)) {
-    return parent.slice(zoomedDir.length + 1);
+  if (samePath(parent, zoomedDir)) return '';
+  const stripped = stripDirPrefixNormalized(parent, zoomedDir);
+  if (stripped !== null) {
+    return stripped;
   }
   return parent;
 }

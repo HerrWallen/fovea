@@ -1,4 +1,5 @@
 import { type TranslationKey } from '../i18n/translations';
+import { normalizePathKey, samePath } from './path-normalize';
 export const KANBAN_POLL_INTERVAL_MS = 4000;
 export const UNKNOWN_STATUS_COLUMN_ID = '__unknown_status__';
 
@@ -188,15 +189,15 @@ export function resolveCardColumnKey(
   if (!rawStatus) {
     return columns[0]?.name ?? UNKNOWN_STATUS_COLUMN_ID;
   }
-  const lowered = rawStatus.toLocaleLowerCase('sv');
-  const matched = columns.find((col) => col.name.toLocaleLowerCase('sv') === lowered);
+  const lowered = rawStatus.normalize('NFC').toLocaleLowerCase('sv');
+  const matched = columns.find((col) => col.name.normalize('NFC').toLocaleLowerCase('sv') === lowered);
   return matched ? matched.name : UNKNOWN_STATUS_COLUMN_ID;
 }
 
 export function isCardInDoneColumn(card: KanbanCardItem, columns: KanbanColumn[]): boolean {
   const colKey = resolveCardColumnKey(card, columns);
   if (colKey === UNKNOWN_STATUS_COLUMN_ID) return false;
-  const col = columns.find((c) => c.name === colKey);
+  const col = columns.find((c) => samePath(c.name, colKey));
   return Boolean(col?.done);
 }
 
@@ -210,9 +211,9 @@ function getColumnOrderList(order: Record<string, string[]>, colName: string): s
   if (Array.isArray(order[colName])) {
     return order[colName];
   }
-  const lower = colName.toLocaleLowerCase('sv');
+  const lower = colName.normalize('NFC').toLocaleLowerCase('sv');
   for (const [k, list] of Object.entries(order)) {
-    if (k.toLocaleLowerCase('sv') === lower && Array.isArray(list)) {
+    if (k.normalize('NFC').toLocaleLowerCase('sv') === lower && Array.isArray(list)) {
       return list;
     }
   }
@@ -247,12 +248,13 @@ export function organizeBoardColumns(board: KanbanBoardResponse): {
     const orderList = getColumnOrderList(board.order, col.name);
     const rankMap = new Map<string, number>();
     orderList.forEach((name, idx) => {
-      if (!rankMap.has(name)) rankMap.set(name, idx);
+      const key = normalizePathKey(name);
+      if (!rankMap.has(key)) rankMap.set(key, idx);
     });
 
     cardsInCol.sort((a, b) => {
-      const rankA = rankMap.get(a.name);
-      const rankB = rankMap.get(b.name);
+      const rankA = rankMap.get(normalizePathKey(a.name));
+      const rankB = rankMap.get(normalizePathKey(b.name));
       if (rankA !== undefined && rankB !== undefined) return rankA - rankB;
       if (rankA !== undefined) return -1;
       if (rankB !== undefined) return 1;
@@ -481,16 +483,16 @@ export function cardMatchesFilter(card: KanbanCardItem, filter: KanbanFilterStat
   }
 
   if (filter.tag) {
-    const tagLower = filter.tag.toLocaleLowerCase('sv');
-    if (!card.metadata.tags.some((t) => t.toLocaleLowerCase('sv') === tagLower)) {
+    const tagLower = filter.tag.normalize('NFC').toLocaleLowerCase('sv');
+    if (!card.metadata.tags.some((t) => t.normalize('NFC').toLocaleLowerCase('sv') === tagLower)) {
       return false;
     }
   }
 
-  const q = filter.query.trim().toLocaleLowerCase('sv');
+  const q = filter.query.trim().normalize('NFC').toLocaleLowerCase('sv');
   if (q) {
     const terms = q.split(/\s+/).filter(Boolean);
-    const hay = `${card.title} ${card.metadata.tags.join(' ')}`.toLocaleLowerCase('sv');
+    const hay = `${card.title} ${card.metadata.tags.join(' ')}`.normalize('NFC').toLocaleLowerCase('sv');
     if (!terms.every((t) => hay.includes(t))) {
       return false;
     }
@@ -503,7 +505,7 @@ export function collectBoardTags(cards: KanbanCardItem[]): string[] {
   const seen = new Map<string, string>();
   for (const card of cards) {
     for (const tag of card.metadata.tags) {
-      const key = tag.toLocaleLowerCase('sv');
+      const key = tag.normalize('NFC').toLocaleLowerCase('sv');
       if (!seen.has(key)) seen.set(key, tag);
     }
   }
@@ -565,7 +567,7 @@ export function mergeColumnOrderDelta(
 ): Record<string, string[]> {
   const merged: Record<string, string[]> = {};
   for (const [col, list] of Object.entries(diskOrder)) {
-    const filtered = list.filter((name) => name !== delta.cardName);
+    const filtered = list.filter((name) => !samePath(name, delta.cardName));
     if (filtered.length > 0) {
       merged[col] = filtered;
     }
@@ -573,10 +575,10 @@ export function mergeColumnOrderDelta(
   const targetList = [...(merged[delta.toCol] ?? [])];
   let insertIdx = targetList.length;
   if (delta.beforeCard) {
-    const idx = targetList.indexOf(delta.beforeCard);
+    const idx = targetList.findIndex((n) => samePath(n, delta.beforeCard!));
     if (idx !== -1) insertIdx = idx;
   } else if (delta.afterCard) {
-    const idx = targetList.indexOf(delta.afterCard);
+    const idx = targetList.findIndex((n) => samePath(n, delta.afterCard!));
     if (idx !== -1) insertIdx = idx + 1;
   }
   targetList.splice(insertIdx, 0, delta.cardName);

@@ -1,4 +1,5 @@
 import { getBaseName, getParentDir, matchesSearch } from './storage';
+import { findMatchingPath, hasNormalizedPath, samePath } from './path-normalize';
 
 export type CreateItemMode = 'file' | 'folder' | 'kanban' | 'sketch';
 
@@ -48,30 +49,32 @@ export function resolveCreateDefaultDir(params: {
   }
 
   const normalizedZoom = normalizeDirPath(zoomedDir);
+  const canonicalZoom = normalizedZoom ? (findMatchingPath(dirs, normalizedZoom) ?? normalizedZoom) : '';
   const normalizedInbox = normalizeDirPath(inboxDir);
+  const canonicalInbox = normalizedInbox ? (findMatchingPath(dirs, normalizedInbox) ?? normalizedInbox) : '';
 
-  if (normalizedZoom) {
+  if (canonicalZoom) {
     if (mode === 'folder' || mode === 'kanban') {
-      return normalizedZoom;
+      return canonicalZoom;
     }
-    if (!normalizedInbox) {
-      return normalizedZoom;
+    if (!canonicalInbox) {
+      return canonicalZoom;
     }
     // Match last segment of configured inboxDir case-insensitively against direct children of zoomedDir
-    const inboxLeaf = getBaseName(normalizedInbox).toLocaleLowerCase('sv');
+    const inboxLeaf = getBaseName(canonicalInbox).normalize('NFC').toLocaleLowerCase('sv');
     const localInbox = dirs.find(
       (d) =>
-        getParentDir(d) === normalizedZoom &&
-        getBaseName(d).toLocaleLowerCase('sv') === inboxLeaf,
+        samePath(getParentDir(d), canonicalZoom) &&
+        getBaseName(d).normalize('NFC').toLocaleLowerCase('sv') === inboxLeaf,
     );
-    return localInbox ?? normalizedZoom;
+    return localInbox ?? canonicalZoom;
   }
 
   // No Mappzoom active
   if (mode === 'folder' || mode === 'kanban') {
     return '';
   }
-  return normalizedInbox;
+  return canonicalInbox;
 }
 
 /**
@@ -113,8 +116,8 @@ export function isVirtualInboxDir(
   const normalizedDir = normalizeDirPath(dirPath);
   const normalizedInbox = normalizeDirPath(inboxDir);
   if (!normalizedDir || !normalizedInbox) return false;
-  if (normalizedDir !== normalizedInbox) return false;
-  return !dirs.includes(normalizedDir);
+  if (!samePath(normalizedDir, normalizedInbox)) return false;
+  return !hasNormalizedPath(dirs, normalizedDir);
 }
 
 /**
@@ -144,7 +147,7 @@ export function getBreadcrumbSegments(
 export function getDirectChildDirs(dirs: string[], currentDir: string): FolderEntry[] {
   const normalized = normalizeDirPath(currentDir);
   return dirs
-    .filter((d) => getParentDir(d) === normalized)
+    .filter((d) => samePath(getParentDir(d), normalized))
     .map((d) => ({ path: d, name: getBaseName(d) }));
 }
 
@@ -188,7 +191,7 @@ export function searchFolders(
   const normalizedInbox = normalizeDirPath(inboxDir);
   if (
     normalizedInbox &&
-    !dirs.includes(normalizedInbox) &&
+    !hasNormalizedPath(dirs, normalizedInbox) &&
     matchesSearch(normalizedInbox, trimmed)
   ) {
     hits.push({

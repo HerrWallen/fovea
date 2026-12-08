@@ -30,6 +30,7 @@ import type {
 import { PALETTES, normalizePaletteId, type PaletteId } from '../lib/palettes';
 import type { SmoothCursorMode } from '../editor/smoothCursor';
 import type { ThemeMode } from '../lib/storage';
+import { SidePanel } from './SidePanel';
 
 export interface AppearanceSettings {
   mode: ThemeMode;
@@ -67,6 +68,9 @@ function buildInitialAiDraft(aiConfig: DesktopAiConfigResponse | null): AiDraftM
 }
 
 interface DesktopSettingsModalProps {
+  open: boolean;
+  skipExitAnimation?: boolean;
+  anchorRef: React.RefObject<HTMLElement | null>;
   settings: DesktopSettings;
   aiConfig: DesktopAiConfigResponse | null;
   onChatGptAccountAction: (action: ChatGptAccountAction) => Promise<void>;
@@ -97,6 +101,34 @@ const SMOOTH_CURSOR_OPTIONS: readonly { mode: SmoothCursorMode; label: Translati
 ];
 
 export function DesktopSettingsModal({
+  open,
+  skipExitAnimation,
+  anchorRef,
+  ...bodyProps
+}: DesktopSettingsModalProps) {
+  useI18n();
+
+  return (
+    <SidePanel
+      open={open}
+      skipExitAnimation={skipExitAnimation}
+      anchorRef={anchorRef}
+      onClose={bodyProps.onClose}
+      canClose={!bodyProps.busy}
+      ariaLabel={translate('settings.localSettings')}
+      className="desktop-settings-panel"
+    >
+      <DesktopSettingsModalBody {...bodyProps} />
+    </SidePanel>
+  );
+}
+
+type DesktopSettingsModalBodyProps = Omit<
+  DesktopSettingsModalProps,
+  'open' | 'skipExitAnimation' | 'anchorRef'
+>;
+
+function DesktopSettingsModalBody({
   settings,
   aiConfig,
   onChatGptAccountAction,
@@ -108,7 +140,7 @@ export function DesktopSettingsModal({
   onPreviewAppearance,
   onSaveSettings,
   onClose,
-}: DesktopSettingsModalProps) {
+}: DesktopSettingsModalBodyProps) {
   const { languageError, t } = useI18n();
   const [activeTab, setActiveTab] = useState<SettingsTabId>('general');
   const [inboxDir, setInboxDir] = useState(settings.inboxDir);
@@ -170,7 +202,6 @@ export function DesktopSettingsModal({
   const assetsTouchedRef = useRef(false);
   const prevMainFolderRef = useRef(settings.mainFolder);
 
-  const modalCardRef = useRef<HTMLDivElement | null>(null);
   const generalTabRef = useRef<HTMLButtonElement | null>(null);
   const appearanceTabRef = useRef<HTMLButtonElement | null>(null);
   const aiTabRef = useRef<HTMLButtonElement | null>(null);
@@ -196,41 +227,6 @@ export function DesktopSettingsModal({
   useEffect(() => {
     generalTabRef.current?.focus();
   }, []);
-
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !busy) {
-        e.preventDefault();
-        onClose();
-        return;
-      }
-      if (e.key === 'Tab') {
-        const root = modalCardRef.current;
-        if (!root) return;
-        const focusables = Array.from(
-          root.querySelectorAll<HTMLElement>(
-            'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-          ),
-        ).filter((el) => el.tabIndex >= 0 && el.offsetParent !== null);
-        if (focusables.length === 0) return;
-        const first = focusables[0];
-        const last = focusables[focusables.length - 1];
-        const active = document.activeElement as HTMLElement | null;
-        if (!active || !root.contains(active)) {
-          e.preventDefault();
-          (e.shiftKey ? last : first).focus();
-        } else if (e.shiftKey && active === first) {
-          e.preventDefault();
-          last.focus();
-        } else if (!e.shiftKey && active === last) {
-          e.preventDefault();
-          first.focus();
-        }
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [busy, onClose]);
 
   const updateAppearanceDraft = (nextMode: ThemeMode, nextPaletteId: PaletteId) => {
     setDraftMode(nextMode);
@@ -433,19 +429,8 @@ export function DesktopSettingsModal({
     draftMode === 'system' ? (systemDark ? 'dark' : 'light') : draftMode;
 
   return (
-    <div
-      className={`modal-backdrop ${activeTab === 'appearance' ? 'is-appearance-preview' : ''}`}
-      role="dialog"
-      aria-modal="true"
-      aria-label={translate('settings.localSettings')}
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !busy) {
-          onClose();
-        }
-      }}
-    >
-      <div ref={modalCardRef} className="modal-card desktop-settings-card">
-        <div className="modal-header">
+    <>
+      <div className="modal-header">
           <h2 className="modal-title desktop-settings-title">
             <GearSix size={16} weight="regular" />
             <span>{translate('settings.settings')}</span>
@@ -1042,7 +1027,6 @@ export function DesktopSettingsModal({
             </button>
           </div>
         </form>
-      </div>
-    </div>
+    </>
   );
 }

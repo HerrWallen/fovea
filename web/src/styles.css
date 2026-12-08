@@ -6665,10 +6665,22 @@ html[data-desktop='true'] #root {
   line-height: 1.5;
 }
 
-.kanban-text-actions {
+.kanban-save-status {
+  font-size: 11.5px;
+  color: var(--sm-text-sec);
+  text-align: right;
+  min-height: 16px;
+}
+
+.kanban-save-status.is-error {
+  color: var(--sm-danger);
+}
+
+.kanban-title-error-box {
   display: flex;
-  justify-content: flex-end;
-  gap: 8px;
+  flex-direction: column;
+  gap: 6px;
+  align-items: flex-start;
 }
 
 .kanban-quick-divider {

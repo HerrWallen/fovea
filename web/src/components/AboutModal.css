@@ -1,17 +1,12 @@
-.about-modal-backdrop {
-  z-index: 80;
-}
-
-.modal-card.about-modal {
-  position: relative;
-  width: min(500px, calc(100vw - 24px));
-  max-width: min(500px, calc(100vw - 24px));
-  max-height: min(640px, calc(100vh - 32px));
-  display: flex;
-  flex-direction: column;
+.side-panel.about-panel {
   padding: 20px 24px 24px;
   gap: 16px;
-  overflow: hidden;
+}
+
+.about-panel .about-modal__top,
+.about-panel .about-modal__hero,
+.about-panel .about-modal__tabs {
+  flex-shrink: 0;
 }
 
 .about-modal__sr-only {
@@ -319,8 +314,8 @@
   border-radius: 8px;
 }
 
-@media (max-width: 520px) {
-  .modal-card.about-modal {
+@media (max-width: 639px) {
+  .side-panel.about-panel {
     padding: 16px 16px 20px;
   }
 

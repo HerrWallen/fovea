@@ -906,6 +906,7 @@ impl FsService {
         }
         if trimmed.contains('/')
             || trimmed.contains('\\')
+            || trimmed.contains(':')
             || trimmed.contains('\0')
             || trimmed.contains("..")
         {
@@ -923,7 +924,16 @@ impl FsService {
             ));
         }
         if is_markdown_file(trimmed) {
-            Ok(trimmed.to_string())
+            let stem = trimmed[..trimmed.len() - 3].trim();
+            if stem.is_empty() {
+                return Err(ApiError::new(
+                    400,
+                    "invalid_filename",
+                    "Filnamnet saknar namn före filändelsen.",
+                ));
+            }
+            let ext = &trimmed[trimmed.len() - 3..];
+            Ok(format!("{stem}{ext}"))
         } else {
             Ok(format!("{trimmed}.md"))
         }
@@ -1846,6 +1856,7 @@ impl FsService {
         }
         if trimmed.contains('/')
             || trimmed.contains('\\')
+            || trimmed.contains(':')
             || trimmed.contains('\0')
             || trimmed.contains("..")
         {
@@ -1868,14 +1879,14 @@ impl FsService {
         if is_markdown_file(old_name) {
             let lower = trimmed.to_ascii_lowercase();
             if lower.ends_with(".md") {
-                if trimmed.len() <= 3 {
+                let stem = trimmed[..trimmed.len() - 3].trim();
+                if stem.is_empty() {
                     return Err(ApiError::new(
                         400,
                         "invalid_filename",
                         "Filnamnet saknar namn före filändelsen.",
                     ));
                 }
-                let stem = &trimmed[..trimmed.len() - 3];
                 let ext = if old_ext.is_empty() { ".md" } else { old_ext };
                 return Ok(format!("{stem}{ext}"));
             }
@@ -1975,7 +1986,8 @@ impl FsService {
         };
 
         let target_path = parent_dir.join(&new_name);
-        let is_case_only = old_name.to_lowercase() == new_name.to_lowercase();
+        let is_case_only = old_name.nfc().collect::<String>().to_lowercase()
+            == new_name.nfc().collect::<String>().to_lowercase();
 
         if let Ok(target_lmeta) = fs::symlink_metadata(&target_path) {
             if !is_case_only || !same_file_identity(&source_meta, &target_lmeta) {

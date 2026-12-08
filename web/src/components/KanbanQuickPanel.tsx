@@ -1,9 +1,8 @@
 import { translate } from '../i18n/translations';
-import { FormEvent, type Ref, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import { FormEvent, type Ref, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   ArrowSquareOut,
-  Check,
   GitBranch,
   LinkBreak,
   Plus,
@@ -12,6 +11,7 @@ import {
   Warning,
   X,
 } from '@phosphor-icons/react';
+import type { FileMeta, MoveRenameResponse } from '../api';
 import {
   KANBAN_PRIORITY_OPTIONS,
   type KanbanBoardResponse,
@@ -23,15 +23,17 @@ import {
   wouldCreateBlockedByCycle,
   wouldCreateParentCycle,
 } from '../lib/kanban';
+import type { KanbanCardAction, KanbanLeaveAction } from '../lib/kanban-card-actions';
 import {
-  resolveKanbanLeave,
-  type KanbanCardAction,
-  type KanbanLeaveAction,
-  type KanbanLeaveChoice,
-} from '../lib/kanban-card-actions';
+  KanbanQuickSaveQueue,
+  type KanbanQuickSaveFlushResult,
+  type KanbanQuickSaveSnapshot,
+} from '../lib/kanban-quick-save';
+import { normalizePathKey, samePath } from '../lib/path-normalize';
 
 export interface KanbanQuickPanelHandle {
   requestCardAction: (action: KanbanCardAction) => void;
+  flushPendingSaves: () => Promise<KanbanQuickSaveFlushResult>;
 }
 
 interface KanbanQuickPanelProps {
@@ -43,13 +45,20 @@ interface KanbanQuickPanelProps {
   boardReadOnly: boolean;
   isOpenDirtyInTab: boolean;
   busyAction: boolean;
-  textConflictError: string | null;
+  cardExternallyDeleted: boolean;
   onPatchMetadata: (card: KanbanCardItem, patch: KanbanCardMetadataPatch) => Promise<boolean>;
-  onSaveTitleAndBody: (
-    card: KanbanCardItem,
-    nextTitle: string,
-    nextBody: string,
-  ) => Promise<{ ok: boolean; nextPath: string }>;
+  onSaveCardBody: (path: string, fullContent: string, etag: string) => Promise<FileMeta>;
+  onRenameCard: (path: string, newTitle: string) => Promise<MoveRenameResponse>;
+  onCardSynced: (update: {
+    oldPath: string;
+    path: string;
+    title: string;
+    etag: string;
+    body: string;
+    content: string;
+    renamed?: MoveRenameResponse;
+  }) => void;
+  onCardExternallyDeleted: () => void;
   onOpenInEditor: (targetPath: string) => Promise<void>;
   onNavigateToCard: (action: KanbanCardAction, fromDialog?: boolean) => Promise<void>;
   onOpenConflictCompare: (card: KanbanCardItem, draftBody: string) => Promise<void>;
@@ -66,9 +75,12 @@ export function KanbanQuickPanel({
   boardReadOnly,
   isOpenDirtyInTab,
   busyAction,
-  textConflictError,
+  cardExternallyDeleted,
   onPatchMetadata,
-  onSaveTitleAndBody,
+  onSaveCardBody,
+  onRenameCard,
+  onCardSynced,
+  onCardExternallyDeleted,
   onOpenInEditor,
   onNavigateToCard,
   onOpenConflictCompare,
@@ -80,49 +92,124 @@ export function KanbanQuickPanel({
   const [tagInput, setTagInput] = useState('');
   const [blockerSelect, setBlockerSelect] = useState('');
   const [localError, setLocalError] = useState<string | null>(null);
-  const [pendingLeave, setPendingLeave] = useState<KanbanLeaveAction | null>(null);
-  const [resolvingLeave, setResolvingLeave] = useState(false);
+  const [pendingBlockedLeave, setPendingBlockedLeave] = useState<KanbanLeaveAction | null>(null);
   const navigationBusyRef = useRef(false);
-  const lastSyncedCardRef = useRef({
+
+  const callbacksRef = useRef({
+    onSaveCardBody,
+    onRenameCard,
+    onCardSynced,
+    onCardExternallyDeleted,
+  });
+  callbacksRef.current = {
+    onSaveCardBody,
+    onRenameCard,
+    onCardSynced,
+    onCardExternallyDeleted,
+  };
+
+  const [saveSnapshot, setSaveSnapshot] = useState<KanbanQuickSaveSnapshot>(() => ({
+    status: 'idle',
+    errorMessage: null,
+    titleError: null,
+    conflictError: null,
+    externallyDeleted: cardExternallyDeleted,
     path: card.path,
     title: card.title,
+    etag: card.etag,
     body: card.body,
-  });
+    content: card.content,
+  }));
 
+  const queueRef = useRef<KanbanQuickSaveQueue | null>(null);
+  const queueCardPathRef = useRef<string>(card.path);
+
+  const createQueueForCard = useCallback((targetCard: KanbanCardItem) => {
+    const queue = new KanbanQuickSaveQueue(targetCard, {
+      saveBody: (path, fullContent, etag) =>
+        callbacksRef.current.onSaveCardBody(path, fullContent, etag),
+      renameCard: (path, newTitle) =>
+        callbacksRef.current.onRenameCard(path, newTitle),
+      onStateChange: (snapshot) => {
+        setSaveSnapshot(snapshot);
+        if (snapshot.externallyDeleted) {
+          callbacksRef.current.onCardExternallyDeleted();
+        }
+      },
+      onCardSynced: (update) => {
+        queueCardPathRef.current = update.path;
+        callbacksRef.current.onCardSynced(update);
+      },
+    });
+    return queue;
+  }, []);
+
+  if (!queueRef.current) {
+    queueRef.current = createQueueForCard(card);
+    queueCardPathRef.current = card.path;
+  }
+
+  // Re-initialize queue only when switching to a genuinely different card (NFC-normalized)
   useEffect(() => {
-    const prev = lastSyncedCardRef.current;
-    if (prev.path !== card.path) {
+    if (!samePath(queueCardPathRef.current, card.path)) {
+      queueRef.current?.dispose();
+      const nextQueue = createQueueForCard(card);
+      queueRef.current = nextQueue;
+      queueCardPathRef.current = card.path;
       setTitleDraft(card.title);
       setBodyDraft(card.body);
       setLocalError(null);
+      setPendingBlockedLeave(null);
       setTagInput('');
       setBlockerSelect('');
-    } else {
-      setTitleDraft((cur) => (cur === prev.title ? card.title : cur));
-      setBodyDraft((cur) => (cur === prev.body ? card.body : cur));
+      setSaveSnapshot(nextQueue.getSnapshot());
+    } else if (queueRef.current) {
+      queueCardPathRef.current = card.path;
+      const synced = queueRef.current.syncFromPoll(card);
+      if (synced.updatedTitleDraft !== null) {
+        setTitleDraft(synced.updatedTitleDraft);
+      }
+      if (synced.updatedBodyDraft !== null) {
+        setBodyDraft(synced.updatedBodyDraft);
+      }
     }
-    lastSyncedCardRef.current = {
-      path: card.path,
-      title: card.title,
-      body: card.body,
-    };
-  }, [card.path, card.etag, card.title, card.body]);
+  }, [card, createQueueForCard]);
 
-  const titleChanged = titleDraft.trim() !== card.title;
-  const bodyChanged = !isOpenDirtyInTab && bodyDraft !== card.body;
-  const hasUnsavedText = titleChanged || bodyChanged;
+  const isDeleted = cardExternallyDeleted || saveSnapshot.externallyDeleted;
+  const textEditingBlocked =
+    !isOnline || boardReadOnly || Boolean(card.yamlError) || card.readOnly || isDeleted;
+
+  useEffect(() => {
+    queueRef.current?.setDisabled(textEditingBlocked, isOpenDirtyInTab);
+  }, [textEditingBlocked, isOpenDirtyInTab]);
+
+  useEffect(() => {
+    if (cardExternallyDeleted) {
+      queueRef.current?.markExternallyDeleted();
+    } else {
+      queueRef.current?.clearExternallyDeleted();
+    }
+  }, [cardExternallyDeleted]);
+
+  // Best-effort flush on unmount so pending body edits are never silently lost
+  useEffect(() => {
+    return () => {
+      const q = queueRef.current;
+      if (q && q.hasPendingBodyChanges()) {
+        void q.flush({ includeTitle: false });
+      }
+      q?.dispose();
+    };
+  }, []);
+
   const metadataDisabled =
-    !isOnline || boardReadOnly || busyAction || Boolean(card.yamlError) || card.readOnly;
-  const titleDisabled =
-    !isOnline || boardReadOnly || busyAction || Boolean(card.yamlError) || card.readOnly;
+    !isOnline || boardReadOnly || busyAction || Boolean(card.yamlError) || card.readOnly || isDeleted;
+  // Never disable title/body inputs during autosave or busyAction (preserves focus & mobile keyboard).
+  // When externally deleted, keep textarea focusable/selectable via readOnly so user can copy draft.
+  const titleDisabled = textEditingBlocked;
   const bodyDisabled =
-    !isOnline ||
-    boardReadOnly ||
-    busyAction ||
-    Boolean(card.yamlError) ||
-    card.readOnly ||
-    isOpenDirtyInTab;
-  const trashDisabled = !isOnline || boardReadOnly || busyAction;
+    !isOnline || boardReadOnly || Boolean(card.yamlError) || card.readOnly || isOpenDirtyInTab;
+  const trashDisabled = !isOnline || boardReadOnly || busyAction || isDeleted;
 
   const allBoardTags = useMemo(() => {
     const seen = new Set<string>();
@@ -135,7 +222,7 @@ export function KanbanQuickPanel({
   const eligibleParents = useMemo(() => {
     return board.cards.filter(
       (cand) =>
-        cand.name !== card.name &&
+        !samePath(cand.name, card.name) &&
         !wouldCreateParentCycle(card.name, cand.name, board.cards),
     );
   }, [board.cards, card.name]);
@@ -143,7 +230,7 @@ export function KanbanQuickPanel({
   const existingBlockerNames = useMemo(() => {
     const set = new Set<string>();
     for (const b of relations?.blockers ?? []) {
-      if (b.resolvedCard) set.add(b.resolvedCard.name);
+      if (b.resolvedCard) set.add(normalizePathKey(b.resolvedCard.name));
     }
     for (const raw of card.metadata.blocked_by) {
       set.add(unwrapWikiRef(raw).toLocaleLowerCase('sv'));
@@ -153,9 +240,9 @@ export function KanbanQuickPanel({
 
   const eligibleBlockers = useMemo(() => {
     return board.cards.filter((cand) => {
-      if (cand.name === card.name) return false;
-      if (existingBlockerNames.has(cand.name)) return false;
-      if (existingBlockerNames.has(cand.title.toLocaleLowerCase('sv'))) return false;
+      if (samePath(cand.name, card.name)) return false;
+      if (existingBlockerNames.has(normalizePathKey(cand.name))) return false;
+      if (existingBlockerNames.has(cand.title.normalize('NFC').toLocaleLowerCase('sv'))) return false;
       return !wouldCreateBlockedByCycle(card.name, cand.name, board.cards);
     });
   }, [board.cards, card.name, existingBlockerNames]);
@@ -163,8 +250,9 @@ export function KanbanQuickPanel({
   const matchedStatusCol = useMemo(() => {
     const st = card.metadata.status?.trim() ?? '';
     if (!st) return board.columns[0]?.name ?? '';
+    const stLower = st.normalize('NFC').toLocaleLowerCase('sv');
     const found = board.columns.find(
-      (c) => c.name.toLocaleLowerCase('sv') === st.toLocaleLowerCase('sv'),
+      (c) => c.name.normalize('NFC').toLocaleLowerCase('sv') === stLower,
     );
     return found ? found.name : `__unknown__:${st}`;
   }, [card.metadata.status, board.columns]);
@@ -174,9 +262,10 @@ export function KanbanQuickPanel({
     if (metadataDisabled) return;
     const cleaned = tagInput.trim().replace(/^#+/, '').trim();
     if (!cleaned) return;
+    const cleanedLower = cleaned.normalize('NFC').toLocaleLowerCase('sv');
     if (
       card.metadata.tags.some(
-        (t) => t.toLocaleLowerCase('sv') === cleaned.toLocaleLowerCase('sv'),
+        (t) => t.normalize('NFC').toLocaleLowerCase('sv') === cleanedLower,
       )
     ) {
       setTagInput('');
@@ -196,7 +285,7 @@ export function KanbanQuickPanel({
   const handleAddBlocker = async (candName: string) => {
     setBlockerSelect('');
     if (!candName || metadataDisabled) return;
-    const targetCard = board.cards.find((c) => c.name === candName);
+    const targetCard = board.cards.find((c) => samePath(c.name, candName));
     if (!targetCard) return;
     if (wouldCreateBlockedByCycle(card.name, targetCard.name, board.cards)) {
       setLocalError(translate('kanbanCard.cannotAddDependencyBecauseItWould'));
@@ -214,103 +303,130 @@ export function KanbanQuickPanel({
     });
   };
 
-  const handleSaveText = async (trimmedTitle = titleDraft.trim()) => {
-    setLocalError(null);
-    if (!trimmedTitle) {
-      setLocalError(translate('kanbanCard.theCardTitleCannotBeEmpty'));
-      return { ok: false, nextPath: card.path };
+  const flushPendingSaves = useCallback(async (): Promise<KanbanQuickSaveFlushResult> => {
+    if (!queueRef.current) {
+      return {
+        ok: true,
+        bodySaved: false,
+        titleRenamed: false,
+        nextPath: card.path,
+        titleError: null,
+        conflict: false,
+        externallyDeleted: isDeleted,
+      };
     }
-    const result = await onSaveTitleAndBody(card, trimmedTitle, bodyDraft);
-    if (result.ok) {
-      setTitleDraft(trimmedTitle);
+    const result = await queueRef.current.flush({ includeTitle: true });
+    if (result.titleRenamed && !queueRef.current.hasPendingTitleChanges()) {
+      setTitleDraft(queueRef.current.getSnapshot().title);
     }
     return result;
-  };
-
-  const handleCancelText = () => {
-    setTitleDraft(card.title);
-    setBodyDraft(card.body);
-    setLocalError(null);
-  };
+  }, [card.path, isDeleted]);
 
   const handleOpenInEditor = async () => {
-    if (busyAction || navigationBusyRef.current || pendingLeave) return;
+    if (navigationBusyRef.current) return;
     navigationBusyRef.current = true;
     try {
-      const nextTitle = titleDraft.trim() || card.title;
-      let targetPath = card.path;
-      if (nextTitle !== card.title || bodyChanged) {
-        const result = await handleSaveText(nextTitle);
-        if (!result.ok) return;
-        targetPath = result.nextPath;
+      const result = await flushPendingSaves();
+      if (!result.ok) {
+        if (result.titleError) {
+          setPendingBlockedLeave({ destination: 'editor', targetPath: result.nextPath });
+        }
+        return;
       }
-      await onOpenInEditor(targetPath);
+      setPendingBlockedLeave(null);
+      await onOpenInEditor(result.nextPath);
     } finally {
       navigationBusyRef.current = false;
     }
   };
 
-  const requestCardAction = (action: KanbanCardAction) => {
-    if (busyAction || navigationBusyRef.current || pendingLeave) return;
-    if (action.targetPath === card.path) {
-      if (action.destination === 'editor') void handleOpenInEditor();
-    } else if (hasUnsavedText) {
-      setPendingLeave(action);
-    } else {
-      void onNavigateToCard(action);
+  const requestCardAction = useCallback(async (action: KanbanCardAction) => {
+    if (navigationBusyRef.current) return;
+    if (samePath(action.targetPath, saveSnapshot.path)) {
+      if (action.destination === 'editor') {
+        await handleOpenInEditor();
+      }
+      return;
     }
-  };
-
-  useImperativeHandle(ref, () => ({ requestCardAction }));
-
-  const requestClose = () => {
-    if (busyAction || navigationBusyRef.current || pendingLeave) return;
-    if (hasUnsavedText) {
-      setPendingLeave({ destination: 'close' });
-    } else {
-      onClose();
-    }
-  };
-
-  const handleLeaveChoice = async (choice: KanbanLeaveChoice) => {
-    if (busyAction || navigationBusyRef.current || !pendingLeave) return;
     navigationBusyRef.current = true;
-    setResolvingLeave(true);
     try {
-      await resolveKanbanLeave(pendingLeave, choice, {
-        save: async () => (await handleSaveText()).ok,
-        discard: handleCancelText,
-        navigate: (action) => {
-          if (action.destination === 'close') onClose();
-          else return onNavigateToCard(action, true);
-        },
-      });
+      if (isDeleted) {
+        // Keep panel open with warning until user explicitly closes it after copying draft
+        return;
+      }
+      const result = await flushPendingSaves();
+      if (!result.ok) {
+        if (result.titleError) {
+          setPendingBlockedLeave(action);
+        }
+        return;
+      }
+      setPendingBlockedLeave(null);
+      await onNavigateToCard(action);
     } finally {
       navigationBusyRef.current = false;
-      setPendingLeave(null);
-      setResolvingLeave(false);
+    }
+  }, [flushPendingSaves, isDeleted, onNavigateToCard, saveSnapshot.path]);
+
+  useImperativeHandle(ref, () => ({
+    requestCardAction: (action) => {
+      void requestCardAction(action);
+    },
+    flushPendingSaves,
+  }), [requestCardAction, flushPendingSaves]);
+
+  const requestClose = useCallback(async () => {
+    if (navigationBusyRef.current) return;
+    if (isDeleted) {
+      setPendingBlockedLeave(null);
+      onClose();
+      return;
+    }
+    navigationBusyRef.current = true;
+    try {
+      const result = await flushPendingSaves();
+      if (!result.ok) {
+        if (result.titleError) {
+          setPendingBlockedLeave({ destination: 'close' });
+        }
+        return;
+      }
+      setPendingBlockedLeave(null);
+      onClose();
+    } finally {
+      navigationBusyRef.current = false;
+    }
+  }, [flushPendingSaves, isDeleted, onClose]);
+
+  const handleDiscardTitleAndProceed = async () => {
+    const action = pendingBlockedLeave ?? { destination: 'close' as const };
+    queueRef.current?.revertTitleDraft();
+    setTitleDraft(queueRef.current?.getSnapshot().title ?? card.title);
+    setPendingBlockedLeave(null);
+    if (action.destination === 'close') {
+      onClose();
+    } else if (action.destination === 'editor' && samePath(action.targetPath, saveSnapshot.path)) {
+      await onOpenInEditor(saveSnapshot.path);
+    } else {
+      await onNavigateToCard(action, true);
     }
   };
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.repeat) return;
-      if (pendingLeave) {
+      if (!document.querySelector('.modal-backdrop')) {
         e.preventDefault();
-        e.stopPropagation();
-        void handleLeaveChoice('cancel');
-      } else if (!document.querySelector('.modal-backdrop')) {
-        e.preventDefault();
-        requestClose();
+        void requestClose();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  });
+  }, [requestClose]);
 
   const currentParentCard = relations?.parentRef.resolvedCard ?? null;
   const currentParentInEligible = currentParentCard
-    ? eligibleParents.some((c) => c.name === currentParentCard.name)
+    ? eligibleParents.some((c) => samePath(c.name, currentParentCard.name))
     : false;
   const parentSelectValue = currentParentCard
     ? currentParentCard.name
@@ -318,20 +434,30 @@ export function KanbanQuickPanel({
       ? `__broken__:${card.metadata.parent}`
       : '';
 
+  const displayTitle = saveSnapshot.title || card.title;
+  const saveStatusText =
+    saveSnapshot.status === 'saving'
+      ? translate('kanbanCard.saving')
+      : saveSnapshot.status === 'saved'
+        ? translate('kanbanCard.saved')
+        : saveSnapshot.status === 'error' && saveSnapshot.errorMessage
+          ? saveSnapshot.errorMessage
+          : null;
+
   return (
     <aside
       className="kanban-quick-panel"
-      aria-label={translate('kanbanCard.cardDetailsFor', { value1: card.title })}
+      aria-label={translate('kanbanCard.cardDetailsFor', { value1: displayTitle })}
     >
       <div className="kanban-quick-header">
-        <span className="kanban-quick-header-title" title={card.path}>
-          {card.title}
+        <span className="kanban-quick-header-title" title={saveSnapshot.path}>
+          {displayTitle}
         </span>
         <div className="kanban-quick-header-actions">
           <button
             type="button"
             className="btn kanban-open-editor-btn"
-            disabled={busyAction}
+            disabled={isDeleted}
             onClick={() => void handleOpenInEditor()}
             title={translate('kanbanCard.saveChangesHereBeforeOpeningThe')}
           >
@@ -341,7 +467,7 @@ export function KanbanQuickPanel({
           <button
             type="button"
             className="icon-btn"
-            onClick={requestClose}
+            onClick={() => void requestClose()}
             aria-label={translate('kanbanCard.closeCardPanel')}
             title={translate('aiPromptBar.closeEsc')}
           >
@@ -358,6 +484,13 @@ export function KanbanQuickPanel({
           </div>
         )}
 
+        {isDeleted && (
+          <div className="kanban-warning-banner kanban-warning-danger" role="alert">
+            <Warning size={15} weight="regular" />
+            <span>{translate('kanbanCard.externallyDeletedWarning')}</span>
+          </div>
+        )}
+
         {card.yamlError && (
           <div className="kanban-warning-banner kanban-warning-danger" role="alert">
             <Warning size={15} weight="regular" />
@@ -370,19 +503,23 @@ export function KanbanQuickPanel({
         {isOpenDirtyInTab && (
           <div className="kanban-info-banner" role="status">
             <span>
-              <strong>{translate('kanbanCard.openInATab')}</strong> {translate('kanbanCard.theBodyHasUnsavedEditsIn')}</span>
+              <strong>{translate('kanbanCard.openInATab')}</strong> {translate('kanbanCard.theBodyHasUnsavedEditsIn')}
+            </span>
           </div>
         )}
 
-        {textConflictError && (
+        {saveSnapshot.conflictError && (
           <div className="kanban-warning-banner kanban-warning-danger" role="alert">
             <Warning size={15} weight="regular" />
             <div className="kanban-conflict-banner-content">
-              <span>{textConflictError}</span>
+              <span>{saveSnapshot.conflictError}</span>
               <button
                 type="button"
                 className="btn btn-compact"
-                onClick={() => void onOpenConflictCompare(card, bodyDraft)}
+                onClick={() => void onOpenConflictCompare(
+                  { ...card, path: saveSnapshot.path, content: saveSnapshot.content },
+                  bodyDraft,
+                )}
               >
                 {translate('kanbanCard.openInComparisonView')}
               </button>
@@ -396,7 +533,7 @@ export function KanbanQuickPanel({
           </div>
         )}
 
-        {/* Title & Body (explicit Spara / Avbryt) */}
+        {/* Title & Body (autosave) */}
         <section className="kanban-quick-section">
           <label className="kanban-field-label">
             <span>{translate('kanbanCard.title')}</span>
@@ -405,9 +542,40 @@ export function KanbanQuickPanel({
               className="text-input"
               value={titleDraft}
               disabled={titleDisabled}
-              onChange={(e) => setTitleDraft(e.target.value)}
+              onChange={(e) => {
+                const next = e.target.value;
+                setTitleDraft(next);
+                setPendingBlockedLeave(null);
+                queueRef.current?.setTitleDraft(next);
+              }}
+              onBlur={() => {
+                if (!titleDisabled) {
+                  void flushPendingSaves();
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !titleDisabled) {
+                  e.preventDefault();
+                  void flushPendingSaves();
+                }
+              }}
             />
           </label>
+
+          {saveSnapshot.titleError && (
+            <div className="kanban-title-error-box" role="alert">
+              <div className="login-error">{saveSnapshot.titleError}</div>
+              <button
+                type="button"
+                className="btn btn-compact"
+                onClick={() => void handleDiscardTitleAndProceed()}
+              >
+                {pendingBlockedLeave && pendingBlockedLeave.destination !== 'close'
+                  ? translate('kanbanCard.discardTitleAndSwitch')
+                  : translate('kanbanCard.discardTitleAndClose')}
+              </button>
+            </div>
+          )}
 
           <label className="kanban-field-label">
             <span>{translate('kanbanCard.contentMarkdown')}</span>
@@ -416,30 +584,25 @@ export function KanbanQuickPanel({
               rows={7}
               value={bodyDraft}
               disabled={bodyDisabled}
-              onChange={(e) => setBodyDraft(e.target.value)}
+              readOnly={isDeleted}
+              onChange={(e) => {
+                const next = e.target.value;
+                setBodyDraft(next);
+                queueRef.current?.setBodyDraft(next);
+              }}
               placeholder={translate('kanbanCard.enterNotesForTheCard')}
             />
           </label>
 
-          {hasUnsavedText && (
-            <div className="kanban-text-actions">
-              <button
-                type="button"
-                className="btn"
-                disabled={busyAction}
-                onClick={handleCancelText}
-              >
-                {translate('workspace.cancel')}
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={!isOnline || boardReadOnly || busyAction || Boolean(card.yamlError)}
-                onClick={() => void handleSaveText()}
-              >
-                <Check size={14} weight="bold" />
-                <span>{translate('settings.save')}</span>
-              </button>
+          {saveStatusText && (
+            <div
+              className={`kanban-save-status ${
+                saveSnapshot.status === 'error' ? 'is-error' : ''
+              }`}
+              role="status"
+              aria-live="polite"
+            >
+              {saveStatusText}
             </div>
           )}
         </section>
@@ -558,7 +721,7 @@ export function KanbanQuickPanel({
                   void onPatchMetadata(card, { parent: null });
                   return;
                 }
-                const target = board.cards.find((c) => c.name === chosenName);
+                const target = board.cards.find((c) => samePath(c.name, chosenName));
                 if (!target) return;
                 if (wouldCreateParentCycle(card.name, target.name, board.cards)) {
                   setLocalError(translate('kanbanCard.cannotSelectParentBecauseItWould'));
@@ -570,7 +733,8 @@ export function KanbanQuickPanel({
               <option value="">{translate('kanbanCard.noParentCard')}</option>
               {currentParentCard && !currentParentInEligible && (
                 <option value={currentParentCard.name}>
-                  {currentParentCard.title} {translate('kanbanCard.cycle')}</option>
+                  {currentParentCard.title} {translate('kanbanCard.cycle')}
+                </option>
               )}
               {!currentParentCard && card.metadata.parent && (
                 <option value={`__broken__:${card.metadata.parent}`} disabled>
@@ -626,7 +790,7 @@ export function KanbanQuickPanel({
                       <button
                         type="button"
                         className={`kanban-blocker-link ${b.isUnsolved ? 'is-unsolved' : 'is-solved'}`}
-                        onClick={() => requestCardAction({
+                        onClick={() => void requestCardAction({
                           destination: 'quick-panel',
                           targetPath: b.resolvedCard!.path,
                         })}
@@ -710,68 +874,6 @@ export function KanbanQuickPanel({
           </button>
         </section>
       </div>
-
-      {pendingLeave && (
-        <div
-          className="modal-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label={translate('kanbanCard.unsavedCardChanges')}
-          onClick={(e) => {
-            if (e.target === e.currentTarget) void handleLeaveChoice('cancel');
-          }}
-        >
-          <div className="modal-card kanban-confirm-modal kanban-unsaved-modal">
-            <div className="modal-header">
-              <h2 className="modal-title">{translate('kanbanCard.unsavedChanges')}</h2>
-              <button
-                type="button"
-                className="icon-btn"
-                onClick={() => void handleLeaveChoice('cancel')}
-                disabled={busyAction || resolvingLeave}
-                aria-label={translate('workspace.close')}
-              >
-                <X size={15} weight="regular" />
-              </button>
-            </div>
-            <div className="modal-body">
-              <p>
-                {translate('kanbanCard.unsavedConfirm', {
-                  title: card.title,
-                  action: translate(pendingLeave.destination === 'close' ? 'kanbanCard.close' : 'kanbanCard.switchCards'),
-                })}
-              </p>
-            </div>
-            <div className="modal-footer">
-              <button
-                type="button"
-                className="btn"
-                disabled={busyAction || resolvingLeave}
-                onClick={() => void handleLeaveChoice('cancel')}
-              >
-                {translate('workspace.cancel')}
-              </button>
-              <button
-                type="button"
-                className="btn btn-danger"
-                disabled={busyAction || resolvingLeave}
-                onClick={() => void handleLeaveChoice('discard')}
-              >
-                {translate('kanbanCard.discardChanges')}
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={!isOnline || boardReadOnly || busyAction || resolvingLeave || Boolean(card.yamlError)}
-                onClick={() => void handleLeaveChoice('save')}
-                autoFocus
-              >
-                {pendingLeave.destination === 'close' ? translate('kanbanCard.saveAndClose') : translate('kanbanCard.saveAndSwitch')}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </aside>
   );
 }

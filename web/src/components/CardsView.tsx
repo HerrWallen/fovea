@@ -9,6 +9,7 @@ import { filterCards, loadCardsSort, saveCardsSort, sortCards, type CardsSort } 
 import { resolveImageSrc } from '../lib/markdown-image';
 import { lexCardExcerpt, parseReadingDocument } from '../lib/reading-mode';
 import { getBaseName } from '../lib/storage';
+import { samePath } from '../lib/path-normalize';
 import { readingMarkdown, type ReadingMarkdownOptions } from './ReadingMarkdown';
 import './CardsView.css';
 
@@ -280,12 +281,12 @@ function CardsFolder({
 
     void getCards(folderPath, controller.signal).then((response) => {
       if (!isCurrent()) return;
-      if (response.folderPath !== folderPath) {
+      if (!samePath(response.folderPath, folderPath)) {
         setLoad((current) => ({ ...current, status: 'error' }));
         return;
       }
       setLoad({ response, status: 'ready' });
-      setExpandedPath((path) => response.files.some((card) => card.path === path) ? path : null);
+      setExpandedPath((path) => response.files.some((card) => samePath(card.path, path)) ? path : null);
     }, (error: unknown) => {
       if (!isCurrent()) return;
       if (error instanceof ApiError && error.status === 401) callbacks.current.onUnauthorized();
@@ -304,7 +305,7 @@ function CardsFolder({
   const refreshGeneration = refreshNonce + manualRefresh;
   const cards = useMemo(() => sortCards(filterCards(response?.files ?? [], deferredQuery), sort), [response, deferredQuery, sort]);
   const cardColumns = useMemo(() => distributeMasonryColumns(cards, columnCount), [cards, columnCount]);
-  const expandedCard = response?.files.find((card) => card.path === expandedPath);
+  const expandedCard = response?.files.find((card) => samePath(card.path, expandedPath));
   const dialogOpen = Boolean(expandedCard);
   useLayoutEffect(() => {
     if (response && scrollRef.current) scrollRef.current.scrollTop = scrollTopRef.current;

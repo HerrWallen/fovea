@@ -1,5 +1,6 @@
 import { isMap, parseDocument } from 'yaml';
 import type { IndexResponse } from '../api';
+import { stripDirPrefixNormalized } from './path-normalize';
 
 export type TemplateIndex = Pick<IndexResponse, 'templatesDir' | 'templatesDirStatus' | 'files'>;
 
@@ -104,14 +105,15 @@ export function listTemplates(index: TemplateIndex) {
   if (!index.templatesDir || !['configured', 'autodetected'].includes(index.templatesDirStatus)) {
     return [];
   }
-  const prefix = `${index.templatesDir}/`;
-  return index.files
-    .filter((path) => path.startsWith(prefix) && /\.md$/i.test(path))
-    .map((path) => {
-      const relative = path.slice(prefix.length);
-      const slash = relative.lastIndexOf('/');
-      const name = templateTitle(relative);
-      const folder = slash === -1 ? '' : relative.slice(0, slash);
-      return { path, name, folder };
-    });
+  const templates: Array<{ path: string; name: string; folder: string }> = [];
+  for (const path of index.files) {
+    if (!/\.md$/i.test(path)) continue;
+    const relative = stripDirPrefixNormalized(path, index.templatesDir);
+    if (relative === null) continue;
+    const slash = relative.lastIndexOf('/');
+    const name = templateTitle(relative);
+    const folder = slash === -1 ? '' : relative.slice(0, slash);
+    templates.push({ path, name, folder });
+  }
+  return templates;
 }

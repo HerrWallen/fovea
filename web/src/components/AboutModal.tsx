@@ -11,11 +11,15 @@ import {
 import { openExternalUrl } from '../lib/desktop';
 import easterEggCat from '../assets/easter-egg.webp';
 import { FoveaLogo } from './FoveaLogo';
+import { SidePanel } from './SidePanel';
 import './AboutModal.css';
 
 type AboutTab = 'about' | 'whats-new' | 'open-source';
 
 interface AboutModalProps {
+  open: boolean;
+  skipExitAnimation?: boolean;
+  anchorRef: React.RefObject<HTMLElement | null>;
   onClose: () => void;
   isDesktopApp: boolean;
   version?: string;
@@ -23,13 +27,59 @@ interface AboutModalProps {
 }
 
 export function AboutModal({
+  open,
+  skipExitAnimation,
+  anchorRef,
   onClose,
   isDesktopApp,
   version = __APP_VERSION__,
   changelogMarkdown = __APP_CHANGELOG__,
 }: AboutModalProps) {
-  const { t } = useI18n();
   const titleId = useId();
+  const handleEscapeRef = useRef<() => boolean>(() => false);
+
+  const handleEscape = useCallback(() => handleEscapeRef.current(), []);
+
+  return (
+    <SidePanel
+      open={open}
+      skipExitAnimation={skipExitAnimation}
+      anchorRef={anchorRef}
+      onClose={onClose}
+      onEscape={handleEscape}
+      ariaLabelledBy={titleId}
+      className="about-panel"
+    >
+      <AboutModalBody
+        titleId={titleId}
+        onClose={onClose}
+        isDesktopApp={isDesktopApp}
+        version={version}
+        changelogMarkdown={changelogMarkdown}
+        handleEscapeRef={handleEscapeRef}
+      />
+    </SidePanel>
+  );
+}
+
+interface AboutModalBodyProps {
+  titleId: string;
+  onClose: () => void;
+  isDesktopApp: boolean;
+  version: string;
+  changelogMarkdown: string;
+  handleEscapeRef: React.MutableRefObject<() => boolean>;
+}
+
+function AboutModalBody({
+  titleId,
+  onClose,
+  isDesktopApp,
+  version,
+  changelogMarkdown,
+  handleEscapeRef,
+}: AboutModalBodyProps) {
+  const { t } = useI18n();
   const [activeTab, setActiveTab] = useState<AboutTab>('about');
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'error'>('idle');
   const [easterEggCount, setEasterEggCount] = useState(0);
@@ -61,19 +111,17 @@ export function AboutModal({
   }, []);
 
   useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      event.preventDefault();
-      event.stopPropagation();
+    handleEscapeRef.current = () => {
       if (showEasterEgg) {
         closeEasterEgg();
-      } else {
-        onClose();
+        return true;
       }
+      return false;
     };
-    window.addEventListener('keydown', handleKeyDown, true);
-    return () => window.removeEventListener('keydown', handleKeyDown, true);
-  }, [showEasterEgg, closeEasterEgg, onClose]);
+    return () => {
+      handleEscapeRef.current = () => false;
+    };
+  }, [showEasterEgg, closeEasterEgg, handleEscapeRef]);
 
   const handleEyeActivate = () => {
     const { nextCount, triggered } = advanceEasterEggCount(easterEggCount);
@@ -115,22 +163,8 @@ export function AboutModal({
   };
 
   return (
-    <div
-      className="modal-backdrop about-modal-backdrop"
-      role="presentation"
-      onClick={(event) => {
-        if (event.target === event.currentTarget) {
-          onClose();
-        }
-      }}
-    >
-      <div
-        className="modal-card about-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-      >
-        <div className="about-modal__top">
+    <>
+      <div className="about-modal__top">
           <h2 id={titleId} className="about-modal__sr-only">
             {t('about.title')}
           </h2>
@@ -343,7 +377,6 @@ export function AboutModal({
             </div>
           </div>
         )}
-      </div>
-    </div>
+    </>
   );
 }

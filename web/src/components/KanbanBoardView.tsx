@@ -34,10 +34,11 @@ import {
   Warning,
   X,
 } from '@phosphor-icons/react';
-import { FormEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { FormEvent, type Ref, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ApiError,
   createFile,
+  getFileMeta,
   getKanbanBoard,
   getKanbanCardDependents,
   renameFile,
@@ -70,11 +71,18 @@ import {
   UNKNOWN_STATUS_COLUMN_ID,
 } from '../lib/kanban';
 import { createKanbanCardClicks, type KanbanCardAction } from '../lib/kanban-card-actions';
+import { getFrontmatterPrefixPreserved } from '../lib/kanban-quick-save';
+import { isPathInSet, samePath } from '../lib/path-normalize';
 import { getBaseName } from '../lib/storage';
 import { KanbanColumnsModal } from './KanbanColumnsModal';
 import { KanbanQuickPanel, type KanbanQuickPanelHandle } from './KanbanQuickPanel';
 
+export interface KanbanBoardViewHandle {
+  flushPendingSaves: () => Promise<boolean>;
+}
+
 interface KanbanBoardViewProps {
+  ref?: Ref<KanbanBoardViewHandle>;
   folderPath: string;
   isOnline: boolean;
   dirtyTabPaths: Set<string>;
@@ -82,7 +90,7 @@ interface KanbanBoardViewProps {
   onOpenFileInEditor: (filePath: string) => Promise<{ ok: boolean; error?: string }>;
   onOpenConflictCompare: (filePath: string, mineContentOverride?: string) => void | Promise<void>;
   onCardRenamed: (oldPath: string, newPath: string, newName: string) => void;
-  onTrashCardFile: (cardPath: string) => Promise<void>;
+  onTrashCardFile: (cardPath: string) => Promise<boolean>;
   onBoardIndexRefresh: () => void;
   onDeactivateBoard: (folderPath: string) => void;
 }
@@ -100,39 +108,6 @@ function columnDroppableId(colKey: string): string {
 
 function parseColumnDroppableId(id: string): string | null {
   return id.startsWith('col:') ? id.slice(4) : null;
-}
-
-function getFrontmatterPrefixPreserved(content: string): string {
-  const withoutBom = content.startsWith('\uFEFF') ? content.slice(1) : content;
-  const hasBom = content.startsWith('\uFEFF');
-  const firstBreak = withoutBom.search(/\r?\n/);
-  if (firstBreak === -1) return '';
-  const firstLine = withoutBom.slice(0, firstBreak);
-  if (firstLine.trimEnd() !== '---') return '';
-  const nlLen =
-    withoutBom[firstBreak] === '\r' && withoutBom[firstBreak + 1] === '\n' ? 2 : 1;
-  let cursor = firstBreak + nlLen;
-  while (cursor <= withoutBom.length) {
-    const nextBreak = withoutBom.slice(cursor).search(/\r?\n/);
-    const lineEnd = nextBreak === -1 ? withoutBom.length : cursor + nextBreak;
-    const line = withoutBom.slice(cursor, lineEnd);
-    const trimmed = line.trimEnd();
-    if (trimmed === '---' || trimmed === '...') {
-      const closeNl =
-        nextBreak === -1
-          ? 0
-          : withoutBom[lineEnd] === '\r' && withoutBom[lineEnd + 1] === '\n'
-            ? 2
-            : 1;
-      const prefix = withoutBom.slice(0, lineEnd + closeNl);
-      return `${hasBom ? '\uFEFF' : ''}${prefix}`;
-    }
-    if (nextBreak === -1) break;
-    const curNl =
-      withoutBom[lineEnd] === '\r' && withoutBom[lineEnd + 1] === '\n' ? 2 : 1;
-    cursor = lineEnd + curNl;
-  }
-  return '';
 }
 
 function havePatchedFieldsChangedOnDisk(
@@ -402,7 +377,7 @@ function KanbanColumnContainer({
                 key={card.name}
                 card={card}
                 relations={relationsMap.get(card.name)}
-                isSelected={selectedCardPath === card.path}
+                isSelected={samePath(selectedCardPath, card.path)}
                 dragDisabled={dragDisabled}
                 onActivate={onActivateCard}
               />
@@ -415,6 +390,7 @@ function KanbanColumnContainer({
 }
 
 export function KanbanBoardView({
+  ref,
   folderPath,
   isOnline,
   dirtyTabPaths,
@@ -435,6 +411,10 @@ export function KanbanBoardView({
   } | null>(null);
   const [filter, setFilter] = useState<KanbanFilterState>(DEFAULT_KANBAN_FILTER);
   const [selectedCardPath, setSelectedCardPath] = useState<string | null>(null);
+  const [selectedCardSnapshot, setSelectedCardSnapshot] = useState<KanbanCardItem | null>(null);
+  const [cardExternallyDeleted, setCardExternallyDeleted] = useState(false);
+  const selectedCardPathRef = useRef<string | null>(null);
+  selectedCardPathRef.current = selectedCardPath;
   const quickPanelRef = useRef<KanbanQuickPanelHandle>(null);
   const openingEditorRef = useRef(false);
   const activeFolderRef = useRef<string | null>(null);
@@ -443,7 +423,6 @@ export function KanbanBoardView({
   const [cardClicks] = useState(() =>
     createKanbanCardClicks((action) => requestCardActionRef.current?.(action)),
   );
-  const [quickPanelConflictError, setQuickPanelConflictError] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState(false);
 
   // Create Card dialog state
@@ -469,20 +448,58 @@ export function KanbanBoardView({
 
   const mutatingRef = useRef(false);
   const pollEpochRef = useRef(0);
+  const fetchSeqRef = useRef(0);
+  const inFlightTextSavesRef = useRef(0);
   const boardName = getBaseName(folderPath) || folderPath;
 
   const fetchBoard = useCallback(
     async (silent = false) => {
       const startEpoch = pollEpochRef.current;
+      const seq = ++fetchSeqRef.current;
       if (!silent) setLoading(true);
       try {
         const next = await getKanbanBoard(folderPath);
-        if (activeFolderRef.current !== folderPath || (silent && pollEpochRef.current !== startEpoch)) {
+        if (
+          activeFolderRef.current !== folderPath ||
+          seq !== fetchSeqRef.current ||
+          (silent && (pollEpochRef.current !== startEpoch || inFlightTextSavesRef.current > 0))
+        ) {
           return null;
         }
         latestBoardRef.current = next;
         setBoard(next);
         setLoadError(null);
+
+        const activePath = selectedCardPathRef.current;
+        if (activePath) {
+          const matched =
+            next.cards.find((c) => c.path === activePath) ??
+            next.cards.find((c) => samePath(c.path, activePath));
+          if (matched) {
+            if (matched.path !== activePath) {
+              setSelectedCardPath(matched.path);
+            }
+            setSelectedCardSnapshot(matched);
+            setCardExternallyDeleted(false);
+          } else {
+            // Confirm whether the card was actually deleted on disk (404) vs transient poll miss
+            void getFileMeta(activePath).then(
+              () => {
+                // File still exists on disk; keep panel open and reconnect on next poll
+              },
+              (metaErr) => {
+                if (
+                  activeFolderRef.current === folderPath &&
+                  samePath(selectedCardPathRef.current, activePath) &&
+                  metaErr instanceof ApiError &&
+                  metaErr.status === 404
+                ) {
+                  setCardExternallyDeleted(true);
+                }
+              },
+            );
+          }
+        }
         return next;
       } catch (err) {
         if (!silent || !board) {
@@ -506,17 +523,26 @@ export function KanbanBoardView({
   }, [cardClicks, folderPath]);
 
   useLayoutEffect(() => {
-    latestBoardRef.current = board?.folderPath === folderPath ? board : null;
+    latestBoardRef.current = samePath(board?.folderPath, folderPath) ? board : null;
   }, [board, folderPath]);
 
   useEffect(() => {
     setSelectedCardPath(null);
+    setSelectedCardSnapshot(null);
+    setCardExternallyDeleted(false);
     setColumnsModalSnapshot(null);
     setFilter(DEFAULT_KANBAN_FILTER);
     setActionBanner(null);
-    setQuickPanelConflictError(null);
     void fetchBoard(false);
   }, [folderPath, fetchBoard]);
+
+  useImperativeHandle(ref, () => ({
+    flushPendingSaves: async () => {
+      if (!quickPanelRef.current) return true;
+      const res = await quickPanelRef.current.flushPendingSaves();
+      return res.ok;
+    },
+  }), []);
 
   useEffect(() => {
     if (externalRefreshNonce > 0) {
@@ -527,7 +553,7 @@ export function KanbanBoardView({
   // Polling ~4 s + focus sync
   useEffect(() => {
     const triggerPoll = () => {
-      if (!isOnline || mutatingRef.current) return;
+      if (!isOnline || mutatingRef.current || inFlightTextSavesRef.current > 0) return;
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       void fetchBoard(true);
     };
@@ -565,10 +591,16 @@ export function KanbanBoardView({
     return board ? collectBoardTags(board.cards) : [];
   }, [board]);
 
-  const selectedCard = useMemo(() => {
+  const liveSelectedCard = useMemo(() => {
     if (!board || !selectedCardPath) return null;
-    return board.cards.find((c) => c.path === selectedCardPath) ?? null;
+    return (
+      board.cards.find((c) => c.path === selectedCardPath) ??
+      board.cards.find((c) => samePath(c.path, selectedCardPath)) ??
+      null
+    );
   }, [board, selectedCardPath]);
+
+  const selectedCard = liveSelectedCard ?? (selectedCardPath ? selectedCardSnapshot : null);
 
   const visibleByColumn = useMemo(() => {
     const out: Record<string, KanbanCardItem[]> = {};
@@ -631,10 +663,13 @@ export function KanbanBoardView({
           prev
             ? {
                 ...prev,
-                cards: prev.cards.map((c) => (c.path === updatedCard.path ? updatedCard : c)),
+                cards: prev.cards.map((c) => (samePath(c.path, updatedCard.path) ? updatedCard : c)),
               }
             : prev,
         );
+        if (samePath(selectedCardPathRef.current, updatedCard.path)) {
+          setSelectedCardSnapshot(updatedCard);
+        }
         setActionBanner(null);
         return true;
       } catch (err) {
@@ -828,10 +863,13 @@ export function KanbanBoardView({
           prev
             ? {
                 ...prev,
-                cards: prev.cards.map((c) => (c.path === updatedCard.path ? updatedCard : c)),
+                cards: prev.cards.map((c) => (samePath(c.path, updatedCard.path) ? updatedCard : c)),
               }
             : prev,
         );
+        if (samePath(selectedCardPathRef.current, updatedCard.path)) {
+          setSelectedCardSnapshot(updatedCard);
+        }
       }
 
       // 2. Persist `.kanban.md` order (with 409 delta merge-and-retry)
@@ -866,11 +904,14 @@ export function KanbanBoardView({
     try {
       const content = buildNewKanbanCardContent(createModalCol);
       const created = await createFile(board.folderPath, trimmed, content);
-      await fetchBoard(true);
+      const refreshed = await fetchBoard(true);
       onBoardIndexRefresh();
       setCreateModalCol(null);
       setCreateTitle('');
-      setSelectedCardPath(created.path);
+      const matched = refreshed?.cards.find((c) => samePath(c.path, created.path)) ?? null;
+      setSelectedCardPath(matched ? matched.path : created.path);
+      setSelectedCardSnapshot(matched);
+      setCardExternallyDeleted(false);
     } catch (err) {
       setCreateError(translateError(err, translate('kanban.couldNotCreateTheCard')));
     } finally {
@@ -879,81 +920,110 @@ export function KanbanBoardView({
     }
   };
 
-  const handleSaveTitleAndBody = useCallback(
-    async (
-      card: KanbanCardItem,
-      nextTitle: string,
-      nextBody: string,
-    ): Promise<{ ok: boolean; nextPath: string }> => {
-      if (!isOnline) {
-        setActionBanner({
-          kind: 'error',
-          message: translate('kanban.youAreOfflineReconnectToMake'),
-        });
-        return { ok: false, nextPath: card.path };
-      }
-      setBusyAction(true);
-      mutatingRef.current = true;
+  const handleSaveCardBody = useCallback(
+    async (path: string, fullContent: string, etag: string) => {
+      inFlightTextSavesRef.current += 1;
       pollEpochRef.current += 1;
-      setQuickPanelConflictError(null);
-      let bodySaved = false;
       try {
-        let activePath = card.path;
-
-        // 1. Save body if changed (and not locked by open tab)
-        const isOpenDirty = dirtyTabPaths.has(card.path);
-        if (!isOpenDirty && nextBody !== card.body) {
-          const fmPrefix = getFrontmatterPrefixPreserved(card.content);
-          const nextFullContent = `${fmPrefix}${nextBody}`;
-          try {
-            await saveFile(activePath, nextFullContent, card.etag, false);
-            bodySaved = true;
-          } catch (err) {
-            if (err instanceof ApiError && err.status === 409) {
-              setQuickPanelConflictError(
-                translate('kanban.theFileChangedOnDiskAfter'),
-              );
-              return { ok: false, nextPath: activePath };
-            }
-            throw err;
-          }
-        }
-
-        // 2. Rename file if title changed
-        if (nextTitle.trim() && nextTitle.trim() !== card.title) {
-          const renamed = await renameFile(activePath, nextTitle.trim());
-          activePath = renamed.path;
-          onCardRenamed(renamed.oldPath, renamed.path, renamed.name);
-          onBoardIndexRefresh();
-
-          if (renamed.kanbanRefUpdates && renamed.kanbanRefUpdates.failedCards.length > 0) {
-            const failedSummary = renamed.kanbanRefUpdates.failedCards
-              .map((f) => `${getBaseName(f.path)} (${f.error})`)
-              .join(', ');
-            setActionBanner({
-              kind: 'warning',
-              message: translate('kanban.theCardWasRenamedButThese', { value1: failedSummary }),
-            });
-          }
-        }
-
-        await fetchBoard(true);
-        setSelectedCardPath(activePath);
-        return { ok: true, nextPath: activePath };
-      } catch (err) {
-        if (bodySaved) await fetchBoard(true);
-        setActionBanner({
-          kind: 'error',
-          message: translateError(err, translate('kanban.couldNotSaveChanges')),
-        });
-        return { ok: false, nextPath: card.path };
+        return await saveFile(path, fullContent, etag, false);
       } finally {
-        setBusyAction(false);
-        mutatingRef.current = false;
+        pollEpochRef.current += 1;
+        inFlightTextSavesRef.current = Math.max(0, inFlightTextSavesRef.current - 1);
       }
     },
-    [isOnline, dirtyTabPaths, fetchBoard, onCardRenamed, onBoardIndexRefresh],
+    [],
   );
+
+  const handleRenameCard = useCallback(
+    async (path: string, newTitle: string) => {
+      inFlightTextSavesRef.current += 1;
+      pollEpochRef.current += 1;
+      try {
+        const renamed = await renameFile(path, newTitle);
+        onCardRenamed(renamed.oldPath, renamed.path, renamed.name);
+        onBoardIndexRefresh();
+        if (renamed.kanbanRefUpdates && renamed.kanbanRefUpdates.failedCards.length > 0) {
+          const failedSummary = renamed.kanbanRefUpdates.failedCards
+            .map((f) => `${getBaseName(f.path)} (${f.error})`)
+            .join(', ');
+          setActionBanner({
+            kind: 'warning',
+            message: translate('kanban.theCardWasRenamedButThese', { value1: failedSummary }),
+          });
+        }
+        return renamed;
+      } finally {
+        pollEpochRef.current += 1;
+        inFlightTextSavesRef.current = Math.max(0, inFlightTextSavesRef.current - 1);
+      }
+    },
+    [onCardRenamed, onBoardIndexRefresh],
+  );
+
+  const handleCardSynced = useCallback(
+    (update: {
+      oldPath: string;
+      path: string;
+      title: string;
+      etag: string;
+      body: string;
+      content: string;
+      renamed?: { name: string };
+    }) => {
+      if (samePath(selectedCardPathRef.current, update.oldPath) || samePath(selectedCardPathRef.current, update.path)) {
+        setSelectedCardPath(update.path);
+        setSelectedCardSnapshot((prev) =>
+          prev
+            ? {
+                ...prev,
+                path: update.path,
+                name: update.renamed?.name ?? prev.name,
+                title: update.title,
+                etag: update.etag,
+                body: update.body,
+                content: update.content,
+              }
+            : prev,
+        );
+      }
+      setBoard((prev) =>
+        prev
+          ? {
+              ...prev,
+              cards: prev.cards.map((c) =>
+                samePath(c.path, update.oldPath) || samePath(c.path, update.path)
+                  ? {
+                      ...c,
+                      path: update.path,
+                      name: update.renamed?.name ?? c.name,
+                      title: update.title,
+                      etag: update.etag,
+                      body: update.body,
+                      content: update.content,
+                    }
+                  : c,
+              ),
+            }
+          : prev,
+      );
+      if (update.renamed) {
+        void fetchBoard(true);
+      }
+    },
+    [fetchBoard],
+  );
+
+  const openCreateModal = useCallback(async (colName: string) => {
+    if (quickPanelRef.current) {
+      const res = await quickPanelRef.current.flushPendingSaves();
+      if (!res.ok) {
+        return;
+      }
+    }
+    setCreateModalCol(colName);
+    setCreateTitle('');
+    setCreateError(null);
+  }, []);
 
   const openCardInEditor = async (targetPath: string) => {
     if (openingEditorRef.current || activeFolderRef.current !== folderPath) return;
@@ -1088,9 +1158,13 @@ export function KanbanBoardView({
     mutatingRef.current = true;
     pollEpochRef.current += 1;
     try {
-      await onTrashCardFile(card.path);
-      setSelectedCardPath(null);
-      await fetchBoard(true);
+      const trashed = await onTrashCardFile(card.path);
+      if (trashed) {
+        setSelectedCardPath(null);
+        setSelectedCardSnapshot(null);
+        setCardExternallyDeleted(false);
+        await fetchBoard(true);
+      }
     } catch (err) {
       setActionBanner({
         kind: 'error',
@@ -1112,7 +1186,10 @@ export function KanbanBoardView({
       setActionBanner({ kind: 'error', message: translate('kanban.couldNotCheckWhetherTheTarget') });
       return;
     }
-    if (!currentBoard.cards.some((card) => card.path === targetPath)) {
+    const matchedCard =
+      currentBoard.cards.find((card) => card.path === targetPath) ??
+      currentBoard.cards.find((card) => samePath(card.path, targetPath));
+    if (!matchedCard) {
       setActionBanner({
         kind: 'warning',
         message: translate('kanban.cardIsNoLongerOnThe', { value1: getBaseName(targetPath) }),
@@ -1120,16 +1197,17 @@ export function KanbanBoardView({
       return;
     }
     if (destination === 'editor') {
-      await openCardInEditor(targetPath);
+      await openCardInEditor(matchedCard.path);
     } else {
-      setQuickPanelConflictError(null);
-      setSelectedCardPath(targetPath);
+      setSelectedCardPath(matchedCard.path);
+      setSelectedCardSnapshot(matchedCard);
+      setCardExternallyDeleted(false);
     }
   };
 
   useLayoutEffect(() => {
     requestCardActionRef.current = (action) => {
-      if (board?.folderPath !== folderPath || activeDragCard || busyAction || openingEditorRef.current) return;
+      if (!samePath(board?.folderPath, folderPath) || activeDragCard || busyAction || openingEditorRef.current) return;
       if (quickPanelRef.current) {
         quickPanelRef.current.requestCardAction(action);
       } else {
@@ -1256,9 +1334,7 @@ export function KanbanBoardView({
             className="btn btn-primary btn-compact"
             disabled={boardReadOnly}
             onClick={() => {
-              setCreateModalCol(board.columns[0]?.name ?? translate('kanban.unprocessed'));
-              setCreateTitle('');
-              setCreateError(null);
+              void openCreateModal(board.columns[0]?.name ?? translate('kanban.unprocessed'));
             }}
           >
             <Plus size={14} weight="bold" />
@@ -1389,9 +1465,7 @@ export function KanbanBoardView({
                   dragDisabled={boardReadOnly}
                   canCreate={!boardReadOnly}
                   onCreateInColumn={(colName) => {
-                    setCreateModalCol(colName);
-                    setCreateTitle('');
-                    setCreateError(null);
+                    void openCreateModal(colName);
                   }}
                   onActivateCard={cardClicks.activate}
                 />
@@ -1436,11 +1510,14 @@ export function KanbanBoardView({
             relations={relationsMap.get(selectedCard.name)}
             isOnline={isOnline}
             boardReadOnly={boardReadOnly}
-            isOpenDirtyInTab={dirtyTabPaths.has(selectedCard.path)}
+            isOpenDirtyInTab={isPathInSet(dirtyTabPaths, selectedCard.path)}
             busyAction={busyAction}
-            textConflictError={quickPanelConflictError}
+            cardExternallyDeleted={cardExternallyDeleted}
             onPatchMetadata={handlePatchMetadata}
-            onSaveTitleAndBody={handleSaveTitleAndBody}
+            onSaveCardBody={handleSaveCardBody}
+            onRenameCard={handleRenameCard}
+            onCardSynced={handleCardSynced}
+            onCardExternallyDeleted={() => setCardExternallyDeleted(true)}
             onOpenInEditor={openCardInEditor}
             onNavigateToCard={navigateToCard}
             onOpenConflictCompare={async (c, draftBody) => {
@@ -1451,7 +1528,8 @@ export function KanbanBoardView({
             onClose={() => {
               cardClicks.cancel();
               setSelectedCardPath(null);
-              setQuickPanelConflictError(null);
+              setSelectedCardSnapshot(null);
+              setCardExternallyDeleted(false);
             }}
           />
         )}

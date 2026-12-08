@@ -1,5 +1,11 @@
 import { translate } from '../i18n/translations';
 import type { FileCategory, TextFormatMeta } from './file-types';
+import {
+  buildNormalizedPathMap,
+  normalizePathKey,
+  samePath,
+} from './path-normalize';
+import { getBaseName } from './storage';
 
 export const MAX_RECENTLY_CLOSED_TABS = 15;
 
@@ -136,19 +142,19 @@ export function getActiveTab(state: TabsState): TabDocState | null {
 }
 
 export function findTabByPath(state: TabsState, filePath: string): TabDocState | undefined {
-  return state.tabs.find((t) => (t.kind ?? 'doc') === 'doc' && !t.isDraft && t.path === filePath);
+  return state.tabs.find((t) => (t.kind ?? 'doc') === 'doc' && !t.isDraft && samePath(t.path, filePath));
 }
 
 export function findTabByBoardPath(state: TabsState, boardPath: string): TabDocState | undefined {
-  return state.tabs.find((t) => t.kind === 'board' && t.path === boardPath);
+  return state.tabs.find((t) => t.kind === 'board' && samePath(t.path, boardPath));
 }
 
 export function findTabByTimelinePath(state: TabsState, dirPath: string): TabDocState | undefined {
-  return state.tabs.find((t) => t.kind === 'timeline' && t.path === dirPath);
+  return state.tabs.find((t) => t.kind === 'timeline' && samePath(t.path, dirPath));
 }
 
 export function findTabByCardsPath(state: TabsState, dirPath: string): TabDocState | undefined {
-  return state.tabs.find((t) => t.kind === 'cards' && t.path === dirPath);
+  return state.tabs.find((t) => t.kind === 'cards' && samePath(t.path, dirPath));
 }
 
 function makeSavedTab(id: string, doc: NewTabDocInput): TabDocState {
@@ -201,7 +207,7 @@ function removePathFromRecentlyClosed(
 ): RecentlyClosedTab[] {
   if (!targetPath) return list;
   const filtered = list.filter(
-    (item) => !(item.path === targetPath && (item.kind ?? 'doc') === kind),
+    (item) => !(samePath(item.path, targetPath) && (item.kind ?? 'doc') === kind),
   );
   return filtered.length === list.length ? list : filtered;
 }
@@ -218,9 +224,16 @@ export function openFileInActiveTab(
 ): { state: TabsState; tabId: string; reusedExisting: boolean } {
   const existing = findTabByPath(state, doc.path);
   if (existing) {
+    const nextTabs =
+      existing.path !== doc.path || existing.name !== doc.name
+        ? state.tabs.map((t) =>
+            t.id === existing.id ? { ...t, path: doc.path, name: doc.name } : t,
+          )
+        : state.tabs;
     return {
       state: {
         ...state,
+        tabs: nextTabs,
         activeTabId: existing.id,
         recentlyClosed: removePathFromRecentlyClosed(state.recentlyClosed, doc.path, 'doc'),
       },
@@ -301,11 +314,16 @@ function openFolderInTab(
   name: string,
   nextId: string,
 ): { state: TabsState; tabId: string; reusedExisting: boolean } {
-  const existing = state.tabs.find((tab) => tab.kind === kind && tab.path === path);
+  const existing = state.tabs.find((tab) => tab.kind === kind && samePath(tab.path, path));
   const tab = existing ?? makeFolderTab(nextId, kind, path, name);
+  const nextTabs = existing
+    ? existing.path !== path || existing.name !== name
+      ? state.tabs.map((t) => (t.id === existing.id ? { ...t, path, name } : t))
+      : state.tabs
+    : [...state.tabs, tab];
   return {
     state: {
-      tabs: existing ? state.tabs : [...state.tabs, tab],
+      tabs: nextTabs,
       activeTabId: tab.id,
       recentlyClosed: removePathFromRecentlyClosed(state.recentlyClosed, path, kind),
     },
@@ -325,9 +343,16 @@ export function openFileInNewTab(
 ): { state: TabsState; tabId: string; reusedExisting: boolean } {
   const existing = findTabByPath(state, doc.path);
   if (existing) {
+    const nextTabs =
+      existing.path !== doc.path || existing.name !== doc.name
+        ? state.tabs.map((t) =>
+            t.id === existing.id ? { ...t, path: doc.path, name: doc.name } : t,
+          )
+        : state.tabs;
     return {
       state: {
         ...state,
+        tabs: nextTabs,
         activeTabId: existing.id,
         recentlyClosed: removePathFromRecentlyClosed(state.recentlyClosed, doc.path),
       },
@@ -358,7 +383,13 @@ export function openDraftTab(
   { targetDir }: { targetDir?: string } = {},
 ): { state: TabsState; tabId: string; reusedExisting: boolean } {
   const active = getActiveTab(state);
-  if (active && active.isDraft && active.content.length === 0 && active.targetDir === targetDir) {
+  if (
+    active &&
+    active.isDraft &&
+    active.content.length === 0 &&
+    samePath(active.targetDir ?? '', targetDir ?? '') &&
+    (active.targetDir === undefined) === (targetDir === undefined)
+  ) {
     return {
       state,
       tabId: active.id,
@@ -522,7 +553,7 @@ export function applyFileRenamedOrMoved(
   next: { path: string; name: string; etag?: string; mtime?: string; birthtime?: string },
 ): TabsState {
   const nextTabs = state.tabs.map((tab) => {
-    if ((tab.kind ?? 'doc') !== 'doc' || tab.isDraft || tab.path !== oldPath) return tab;
+    if ((tab.kind ?? 'doc') !== 'doc' || tab.isDraft || !samePath(tab.path, oldPath)) return tab;
     return {
       ...tab,
       path: next.path,
@@ -537,12 +568,13 @@ export function applyFileRenamedOrMoved(
   const nextRecentlyClosed: RecentlyClosedTab[] = [];
   for (const item of state.recentlyClosed) {
     const itemKind = item.kind ?? 'doc';
-    const mappedPath = itemKind === 'doc' && item.path === oldPath ? next.path : item.path;
-    const key = `${itemKind}:${mappedPath}`;
+    const isMatch = itemKind === 'doc' && samePath(item.path, oldPath);
+    const mappedPath = isMatch ? next.path : item.path;
+    const key = `${itemKind}:${normalizePathKey(mappedPath)}`;
     if (seenClosed.has(key)) continue;
     seenClosed.add(key);
     nextRecentlyClosed.push(
-      itemKind === 'doc' && item.path === oldPath
+      isMatch
         ? { ...item, path: next.path, name: next.name }
         : item,
     );
@@ -589,18 +621,99 @@ export function pruneMissingCardsTabs(state: TabsState, existingDirs: Set<string
 }
 
 function pruneMissingFolderTabs(state: TabsState, existingDirs: Set<string>, kind: FolderTabKind): TabsState {
+  const dirMap = buildNormalizedPathMap(existingDirs);
   let nextState = state;
   for (const tab of state.tabs) {
-    if (tab.kind === kind && !existingDirs.has(tab.path)) {
+    if (tab.kind === kind && !dirMap.has(normalizePathKey(tab.path))) {
       nextState = closeTab(nextState, tab.id, 0, { recordInHistory: false });
     }
   }
-  const recentlyClosed = nextState.recentlyClosed.filter(
-    (item) => item.kind !== kind || existingDirs.has(item.path),
-  );
-  return recentlyClosed.length === nextState.recentlyClosed.length
-    ? nextState
-    : { ...nextState, recentlyClosed };
+  let tabsCanonicalized = false;
+  const canonicalTabs = nextState.tabs.map((tab) => {
+    if (tab.kind !== kind) return tab;
+    const canonical = dirMap.get(normalizePathKey(tab.path));
+    if (canonical && canonical !== tab.path) {
+      tabsCanonicalized = true;
+      return { ...tab, path: canonical, name: getBaseName(canonical) || canonical };
+    }
+    return tab;
+  });
+  if (tabsCanonicalized) {
+    nextState = { ...nextState, tabs: canonicalTabs };
+  }
+  let closedChanged = false;
+  const recentlyClosed: RecentlyClosedTab[] = [];
+  for (const item of nextState.recentlyClosed) {
+    if (item.kind !== kind) {
+      recentlyClosed.push(item);
+      continue;
+    }
+    const canonical = dirMap.get(normalizePathKey(item.path));
+    if (!canonical) {
+      closedChanged = true;
+      continue;
+    }
+    if (canonical !== item.path) {
+      closedChanged = true;
+      recentlyClosed.push({ ...item, path: canonical, name: getBaseName(canonical) || canonical });
+    } else {
+      recentlyClosed.push(item);
+    }
+  }
+  return closedChanged
+    ? { ...nextState, recentlyClosed }
+    : nextState;
+}
+
+/**
+ * Canonicalizes open tab and recentlyClosed paths to the index's actual on-disk
+ * paths when matched across NFC/NFD normalization variants, without closing any tabs.
+ */
+export function reconcileTabPathsWithIndex(
+  state: TabsState,
+  index: { files: Iterable<string>; dirs: Iterable<string>; kanbanDirs: Iterable<string> },
+): TabsState {
+  const fileMap = buildNormalizedPathMap(index.files);
+  const dirMap = buildNormalizedPathMap(index.dirs);
+  const boardMap = buildNormalizedPathMap(index.kanbanDirs);
+
+  const resolveCanonical = (kind: TabKind, path: string): string | undefined => {
+    const key = normalizePathKey(path);
+    if (kind === 'board') return boardMap.get(key);
+    if (kind === 'timeline' || kind === 'cards') return dirMap.get(key);
+    return fileMap.get(key);
+  };
+
+  let tabsChanged = false;
+  const nextTabs = state.tabs.map((tab) => {
+    if (tab.isDraft || !tab.path) return tab;
+    const kind = tab.kind ?? 'doc';
+    const canonical = resolveCanonical(kind, tab.path);
+    if (canonical && canonical !== tab.path) {
+      tabsChanged = true;
+      return { ...tab, path: canonical, name: getBaseName(canonical) || canonical };
+    }
+    return tab;
+  });
+
+  let closedChanged = false;
+  const nextRecentlyClosed = state.recentlyClosed.map((item) => {
+    if (!item.path) return item;
+    const kind = item.kind ?? 'doc';
+    const canonical = resolveCanonical(kind, item.path);
+    if (canonical && canonical !== item.path) {
+      closedChanged = true;
+      return { ...item, path: canonical, name: getBaseName(canonical) || canonical };
+    }
+    return item;
+  });
+
+  if (!tabsChanged && !closedChanged) return state;
+  return {
+    ...state,
+    tabs: tabsChanged ? nextTabs : state.tabs,
+    recentlyClosed: closedChanged ? nextRecentlyClosed : state.recentlyClosed,
+  };
 }
 
 /**
@@ -636,7 +749,7 @@ export function serializeTabsState(state: TabsState): PersistedTabsSnapshot {
   for (const tab of state.tabs) {
     if (tab.isDraft || !tab.path) continue;
     const kind = tab.kind ?? 'doc';
-    const key = `${kind}:${tab.path}`;
+    const key = `${kind}:${normalizePathKey(tab.path)}`;
     if (seen.has(key)) continue;
     seen.add(key);
     openEntries.push({ kind, path: tab.path });
@@ -655,7 +768,7 @@ export function serializeTabsState(state: TabsState): PersistedTabsSnapshot {
   const recentlyClosed = state.recentlyClosed
     .filter((item) => {
       const k = item.kind ?? 'doc';
-      return item.path && !seen.has(`${k}:${item.path}`);
+      return item.path && !seen.has(`${k}:${normalizePathKey(item.path)}`);
     })
     .slice(0, MAX_RECENTLY_CLOSED_TABS);
 
@@ -677,10 +790,18 @@ export function filterPersistedSnapshot(
   existingBoards: Set<string> = new Set(),
   existingDirs?: Set<string>,
 ): PersistedTabsSnapshot {
-  function exists(kind: TabKind, path: string): boolean {
-    if (kind === 'timeline' || kind === 'cards') return existingDirs?.has(path) ?? true;
-    if (kind === 'board') return existingBoards.has(path);
-    return existingFiles.has(path);
+  const fileMap = buildNormalizedPathMap(existingFiles);
+  const boardMap = buildNormalizedPathMap(existingBoards);
+  const dirMap = existingDirs ? buildNormalizedPathMap(existingDirs) : null;
+
+  function resolveCanonical(kind: TabKind, path: string): string | null {
+    const key = normalizePathKey(path);
+    if (kind === 'timeline' || kind === 'cards') {
+      if (!dirMap) return path;
+      return dirMap.get(key) ?? null;
+    }
+    if (kind === 'board') return boardMap.get(key) ?? null;
+    return fileMap.get(key) ?? null;
   }
 
   const rawEntries: PersistedTabEntry[] =
@@ -690,16 +811,19 @@ export function filterPersistedSnapshot(
 
   const openEntries: PersistedTabEntry[] = [];
   const openPaths: string[] = [];
-  const seenOpen = new Set<string>();
+  const seenOpen = new Map<string, PersistedTabEntry>();
   for (const entry of rawEntries) {
     if (!entry || !entry.path) continue;
     const { kind } = entry;
-    const key = `${kind}:${entry.path}`;
-    if (!exists(kind, entry.path) || seenOpen.has(key)) continue;
-    seenOpen.add(key);
-    openEntries.push({ kind, path: entry.path });
+    const canonical = resolveCanonical(kind, entry.path);
+    if (!canonical) continue;
+    const key = `${kind}:${normalizePathKey(canonical)}`;
+    if (seenOpen.has(key)) continue;
+    const resolvedEntry: PersistedTabEntry = { kind, path: canonical };
+    seenOpen.set(key, resolvedEntry);
+    openEntries.push(resolvedEntry);
     if (kind === 'doc') {
-      openPaths.push(entry.path);
+      openPaths.push(canonical);
     }
   }
 
@@ -710,9 +834,11 @@ export function filterPersistedSnapshot(
         ? { kind: 'doc', path: snapshot.activePath }
         : null;
   const activeEntry =
-    rawActiveEntry && seenOpen.has(`${rawActiveEntry.kind}:${rawActiveEntry.path}`)
-      ? rawActiveEntry
-      : openEntries[0] ?? null;
+    (rawActiveEntry
+      ? seenOpen.get(`${rawActiveEntry.kind}:${normalizePathKey(rawActiveEntry.path)}`)
+      : undefined) ??
+    openEntries[0] ??
+    null;
   const activePath =
     activeEntry && activeEntry.kind === 'doc'
       ? activeEntry.path
@@ -723,12 +849,18 @@ export function filterPersistedSnapshot(
   for (const item of snapshot.recentlyClosed) {
     if (!item || typeof item.path !== 'string') continue;
     const kind = item.kind ?? 'doc';
-    const key = `${kind}:${item.path}`;
-    if (!exists(kind, item.path) || seenOpen.has(key) || seenClosed.has(key)) {
+    const canonical = resolveCanonical(kind, item.path);
+    if (!canonical) continue;
+    const key = `${kind}:${normalizePathKey(canonical)}`;
+    if (seenOpen.has(key) || seenClosed.has(key)) {
       continue;
     }
     seenClosed.add(key);
-    recentlyClosed.push(item);
+    recentlyClosed.push(
+      canonical !== item.path
+        ? { ...item, path: canonical, name: getBaseName(canonical) || canonical }
+        : item,
+    );
     if (recentlyClosed.length >= MAX_RECENTLY_CLOSED_TABS) break;
   }
 

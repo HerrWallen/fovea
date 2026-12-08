@@ -42,6 +42,12 @@ import {
   matchesSearch,
 } from '../lib/storage';
 import { canOpenCardsFolder } from '../lib/cards';
+import {
+  isPathInSet,
+  isSameOrInsideDirNormalized,
+  samePath,
+  stripDirPrefixNormalized,
+} from '../lib/path-normalize';
 import { canOpenTimelineFolder } from '../lib/timeline';
 import { FileTypeIcon } from './FileTypeIcon';
 import { FoveaLogo } from './FoveaLogo';
@@ -170,7 +176,7 @@ export function DesktopSidebar({
     if (!q) return [];
 
     const matchTarget = (fullPath: string) =>
-      zoomedDir ? fullPath.slice(zoomedDir.length + 1) : fullPath;
+      zoomedDir ? (stripDirPrefixNormalized(fullPath, zoomedDir) ?? fullPath) : fullPath;
 
     const matchedDirs: SearchResult[] = visibleDirs
       .filter((d) => matchesSearch(matchTarget(d), q))
@@ -328,7 +334,7 @@ export function DesktopSidebar({
       const entry = navigableEntries[selectedSearchIdx];
       if (!entry) return;
       if (entry.kind === 'dir') {
-        if (kanbanDirs?.has(entry.path) && onOpenKanbanBoard) {
+        if (isPathInSet(kanbanDirs, entry.path) && onOpenKanbanBoard) {
           onOpenKanbanBoard(entry.path);
         } else {
           onExpandDir(entry.path);
@@ -345,9 +351,9 @@ export function DesktopSidebar({
   const renderTreeNodes = (nodes: TreeNode[], depth: number) => {
     return nodes.map((node) => {
       if (node.type === 'dir') {
-        const isExpanded = expandedDirs.has(node.path);
-        const isKanban = Boolean(kanbanDirs?.has(node.path));
-        const isActiveBoard = isKanban && activeBoardPath === node.path;
+        const isExpanded = isPathInSet(expandedDirs, node.path);
+        const isKanban = isPathInSet(kanbanDirs, node.path);
+        const isActiveBoard = isKanban && samePath(activeBoardPath, node.path);
         const appearsEmpty = !isKanban && (!node.children || node.children.length === 0);
         return (
           <li key={`dir:${node.path}`}>
@@ -443,7 +449,7 @@ export function DesktopSidebar({
         );
       }
 
-      const isActive = activeFilePath === node.path;
+      const isActive = samePath(activeFilePath, node.path);
       const fileUrl = buildFileUrl(node.path);
 
       return (
@@ -679,8 +685,8 @@ export function DesktopSidebar({
                           className={`tree-row search-result-row ${
                             idx === selectedSearchIdx ? 'selected' : ''
                           } ${
-                            (item.type === 'file' && activeFilePath === item.path) ||
-                            (item.type === 'dir' && kanbanDirs?.has(item.path) && activeBoardPath === item.path)
+                            (item.type === 'file' && samePath(activeFilePath, item.path)) ||
+                            (item.type === 'dir' && isPathInSet(kanbanDirs, item.path) && samePath(activeBoardPath, item.path))
                               ? 'active'
                               : ''
                           }`}
@@ -688,7 +694,7 @@ export function DesktopSidebar({
                             if (!enableContextMenu) return;
                             e.preventDefault();
                             if (item.type === 'dir') {
-                              const isKanban = Boolean(kanbanDirs?.has(item.path));
+                              const isKanban = isPathInSet(kanbanDirs, item.path);
                               const appearsEmpty =
                                 !isKanban &&
                                 !dirs.some((d) => isPathInsideDir(d, item.path)) &&
@@ -732,7 +738,7 @@ export function DesktopSidebar({
                                   onOpenFile(item.path);
                                 }
                               } else {
-                                if (kanbanDirs?.has(item.path) && onOpenKanbanBoard) {
+                                if (isPathInSet(kanbanDirs, item.path) && onOpenKanbanBoard) {
                                   onOpenKanbanBoard(item.path);
                                 } else {
                                   onExpandDir(item.path);
@@ -743,7 +749,7 @@ export function DesktopSidebar({
                           >
                             <span className="entry-name search-entry-name">
                               {item.type === 'dir' ? (
-                                kanbanDirs?.has(item.path) ? (
+                                isPathInSet(kanbanDirs, item.path) ? (
                                   <Kanban size={13} weight="regular" className="tree-node-icon tree-kanban-icon" aria-hidden="true" />
                                 ) : (
                                   <Folder size={13} weight="regular" className="tree-node-icon" aria-hidden="true" />
@@ -752,7 +758,7 @@ export function DesktopSidebar({
                                 <FileTypeIcon
                                   fileName={item.name}
                                   size={13}
-                                  isActive={activeFilePath === item.path}
+                                  isActive={samePath(activeFilePath, item.path)}
                                   className="tree-node-icon"
                                 />
                               )}
@@ -816,7 +822,7 @@ export function DesktopSidebar({
                             <li key={`content:${hit.path}`} className="content-hit-group">
                               <div
                                 className={`tree-row content-hit-header ${
-                                  activeFilePath === hit.path ? 'active' : ''
+                                  samePath(activeFilePath, hit.path) ? 'active' : ''
                                 }`}
                                 onContextMenu={(e) => {
                                   if (!enableContextMenu) return;
@@ -855,7 +861,7 @@ export function DesktopSidebar({
                                   <FileTypeIcon
                                     fileName={hit.name}
                                     size={13}
-                                    isActive={activeFilePath === hit.path}
+                                    isActive={samePath(activeFilePath, hit.path)}
                                     className="tree-node-icon"
                                   />
                                   <span className="entry-name">{hit.name}</span>
@@ -1062,12 +1068,11 @@ export function DesktopSidebar({
                 </button>
               )}
               {(() => {
-                const isKanban = Boolean(kanbanDirs?.has(contextMenu.path));
+                const isKanban = isPathInSet(kanbanDirs, contextMenu.path);
                 const normalizedAssets = assetsDir.trim().replace(/^\/+|\/+$/g, '');
                 const insideAssets =
                   normalizedAssets.length > 0 &&
-                  (contextMenu.path === normalizedAssets ||
-                    contextMenu.path.startsWith(`${normalizedAssets}/`));
+                  isSameOrInsideDirNormalized(contextMenu.path, normalizedAssets);
 
                 if (isKanban) {
                   return (
@@ -1135,7 +1140,7 @@ export function DesktopSidebar({
                 }
                 return null;
               })()}
-              {contextMenu.isEmpty && !kanbanDirs?.has(contextMenu.path) && onDeleteEmptyFolder && (
+              {contextMenu.isEmpty && !isPathInSet(kanbanDirs, contextMenu.path) && onDeleteEmptyFolder && (
                 <>
                   <div className="dropdown-separator" />
                   <button

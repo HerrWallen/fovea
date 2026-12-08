@@ -2018,11 +2018,12 @@ pub fn rewrite_board_order_for_rename(
     }
     let mut changed = false;
     let mut next_order = HashMap::new();
+    let old_card_key: String = old_card_name.nfc().collect();
     for (col, names) in parsed.order {
         let mapped: Vec<String> = names
             .into_iter()
             .map(|name| {
-                if name == old_card_name {
+                if name == old_card_name || name.nfc().collect::<String>() == old_card_key {
                     changed = true;
                     new_card_name.to_string()
                 } else {
