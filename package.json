@@ -1,6 +1,6 @@
 {
   "name": "fovea",
-  "version": "0.1.45",
+  "version": "0.1.49",
   "license": "MIT",
   "private": true,
   "workspaces": [

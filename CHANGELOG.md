@@ -2,6 +2,13 @@
 
 User-facing highlights for each release of Fovea.
 
+## 0.1.49
+
+- Added **Cards View** for browsing documents in a visual card layout.
+- Added **Timeline View** for viewing documents chronologically along a timeline.
+- Added **Bullet Threads** with connected hierarchy lines for nested lists.
+- Added **Smooth Cursor** with optional smooth caret animation in the editor.
+
 ## 0.1.45
 
 - Added **Markdown Templates** with a configurable templates folder, automatic `Templates/` detection, dynamic `{{date}}`, `{{time}}`, and `{{title}}` placeholders, and one-step undo when inserting into open documents.

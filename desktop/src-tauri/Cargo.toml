@@ -1,6 +1,6 @@
 [package]
 name = "fovea-desktop"
-version = "0.1.45"
+version = "0.1.49"
 description = "Lokal macOS-datorapp för Fovea"
 authors = ["Fovea"]
 license = "MIT"
