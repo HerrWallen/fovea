@@ -189,7 +189,8 @@ export type DesktopMenuAction =
   | 'close-tab'
   | 'reopen-tab'
   | 'big-search'
-  | 'about';
+  | 'about'
+  | 'settings';
 
 export async function listenDesktopCloseRequested(handler: () => void): Promise<() => void> {
   const listenFn = window.__TAURI__?.event?.listen;
@@ -213,7 +214,8 @@ export async function listenDesktopMenuAction(
       evt.payload === 'close-tab' ||
       evt.payload === 'reopen-tab' ||
       evt.payload === 'big-search' ||
-      evt.payload === 'about'
+      evt.payload === 'about' ||
+      evt.payload === 'settings'
     ) {
       handler(evt.payload);
     }

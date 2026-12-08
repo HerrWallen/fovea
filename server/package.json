@@ -1,6 +1,6 @@
 {
   "name": "@fovea/server",
-  "version": "0.1.49",
+  "version": "0.1.52",
   "license": "MIT",
   "private": true,
   "type": "module",

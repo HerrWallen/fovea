@@ -2,6 +2,12 @@
 
 User-facing highlights for each release of Fovea.
 
+## 0.1.52
+
+- Added **Settings…** (`⌘,`) to the macOS **Fovea** application menu bar, available across all modes including Focus mode and empty state.
+- Redesigned **Settings** and **About Fovea** as a docked right-hand side panel with smooth transitions and fullscreen drawer on mobile.
+- Improved Kanban quick-edit panel with reliable auto-save and Unicode filename handling on macOS.
+
 ## 0.1.49
 
 - Added **Cards View** for browsing documents in a visual card layout.

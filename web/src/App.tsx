@@ -452,6 +452,8 @@ export function App() {
 
   // Desktop app (Tauri) local settings & tab engine state
   const [desktopSettings, setDesktopSettings] = useState<DesktopSettings | null>(null);
+  const desktopSettingsRef = useRef<DesktopSettings | null>(null);
+  desktopSettingsRef.current = desktopSettings;
   const [showDesktopSettings, setShowDesktopSettings] = useState(false);
   const showDesktopSettingsRef = useRef(false);
   showDesktopSettingsRef.current = showDesktopSettings;
@@ -506,6 +508,36 @@ export function App() {
         if (returnEl.isConnected) returnEl.focus();
       });
     }
+  }, []);
+
+  const handleOpenDesktopSettings = useCallback(() => {
+    if (showDesktopSettingsRef.current || !desktopSettingsRef.current) return;
+    if (hasSettingsBlockingModalRef.current) return;
+    const transition = resolveSidePanelTransition(
+      showAboutRef.current ? 'about' : 'none',
+      'settings',
+    );
+    let returnTarget: HTMLElement | null = null;
+    if (transition.skipExitAnimation) {
+      returnTarget = aboutReturnFocusRef.current;
+      aboutReturnFocusRef.current = null;
+      setSkipAboutExit(true);
+      setShowAbout(false);
+    } else {
+      const activeEl = document.activeElement;
+      if (activeEl instanceof HTMLElement) {
+        const wrapper = activeEl.closest('.menu-wrapper');
+        const triggerBtn = wrapper?.querySelector<HTMLElement>('button');
+        returnTarget =
+          triggerBtn && activeEl.closest('.dropdown-menu') ? triggerBtn : activeEl;
+      }
+    }
+    settingsReturnFocusRef.current = returnTarget;
+    setSkipSettingsExit(false);
+    setMenuOpen(false);
+    setDesktopSettingsError(null);
+    setPreviewAppearance(null);
+    setShowDesktopSettings(true);
   }, []);
   const [desktopSettingsBusy, setDesktopSettingsBusy] = useState(false);
   const desktopSettingsBusyRef = useRef(false);
@@ -909,25 +941,29 @@ export function App() {
   const latestIndexRef = useRef<{ id: number; data: IndexResponse } | null>(null);
   const hydrateEditorFromTabRef = useRef<((tab: TabDocState | null) => void) | null>(null);
   const modalSubmitLockRef = useRef<boolean>(false);
-  const hasBlockingModalRef = useRef<boolean>(false);
-  hasBlockingModalRef.current = Boolean(
+  const hasSettingsBlockingModalRef = useRef<boolean>(false);
+  hasSettingsBlockingModalRef.current = Boolean(
     createModalState ||
       templateInsertion ||
       showRenameModal ||
       showMoveModal ||
       showTrashModal ||
-      showDesktopSettings ||
-      showAbout ||
       showReloginModal ||
       pendingCloseGuard ||
       lightboxImage ||
-      compareSession ||
       bigSearchState ||
       excalidrawModal ||
       sketchPickerContext ||
       tabExcalidrawState.conflict ||
       deactivateBoardTarget ||
       dependentsConfirm,
+  );
+  const hasBlockingModalRef = useRef<boolean>(false);
+  hasBlockingModalRef.current = Boolean(
+    hasSettingsBlockingModalRef.current ||
+      showDesktopSettings ||
+      showAbout ||
+      compareSession,
   );
   const openCreateModal = useCallback(
     (opts?: { mode?: CreateItemMode; contextDir?: string | null; lockFolder?: boolean }) => {
@@ -3340,6 +3376,10 @@ export function App() {
         handleOpenAbout();
         return;
       }
+      if (action === 'settings') {
+        handleOpenDesktopSettings();
+        return;
+      }
       if (!hasMainFolderRef.current) return;
       if (bigSearchOpenRef.current) {
         if (action === 'big-search') {
@@ -3379,6 +3419,7 @@ export function App() {
     handleCloseDesktopTab,
     handleReopenClosedTab,
     handleOpenAbout,
+    handleOpenDesktopSettings,
   ]);
 
   // Handle browser Back / Forward buttons (web only)
@@ -6782,38 +6823,7 @@ export function App() {
                   }
                 : undefined
             }
-            onOpenDesktopSettings={
-              IS_DESKTOP_APP
-                ? () => {
-                    if (showDesktopSettingsRef.current) return;
-                    const transition = resolveSidePanelTransition(
-                      showAboutRef.current ? 'about' : 'none',
-                      'settings',
-                    );
-                    let returnTarget: HTMLElement | null = null;
-                    if (transition.skipExitAnimation) {
-                      returnTarget = aboutReturnFocusRef.current;
-                      aboutReturnFocusRef.current = null;
-                      setSkipAboutExit(true);
-                      setShowAbout(false);
-                    } else {
-                      const activeEl = document.activeElement;
-                      if (activeEl instanceof HTMLElement) {
-                        const wrapper = activeEl.closest('.menu-wrapper');
-                        const triggerBtn = wrapper?.querySelector<HTMLElement>('button');
-                        returnTarget =
-                          triggerBtn && activeEl.closest('.dropdown-menu') ? triggerBtn : activeEl;
-                      }
-                    }
-                    settingsReturnFocusRef.current = returnTarget;
-                    setSkipSettingsExit(false);
-                    setMenuOpen(false);
-                    setDesktopSettingsError(null);
-                    setPreviewAppearance(null);
-                    setShowDesktopSettings(true);
-                  }
-                : undefined
-            }
+            onOpenDesktopSettings={IS_DESKTOP_APP ? handleOpenDesktopSettings : undefined}
             onOpenAbout={handleOpenAbout}
             onChangeTheme={(mode) => {
               handleChangeTheme(mode);

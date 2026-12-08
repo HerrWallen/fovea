@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { listenDesktopMenuAction, type DesktopMenuAction } from '../../web/src/lib/desktop.js';
 import {
   SIDE_PANEL_DEFAULT_WIDTH,
   SIDE_PANEL_MOBILE_BREAKPOINT,
@@ -125,5 +126,44 @@ describe('resolveSidePanelTransition', () => {
       skipExitAnimation: false,
       blocked: false,
     });
+  });
+});
+
+describe('listenDesktopMenuAction', () => {
+  it('forwards settings and about menu actions and ignores unknown payloads', async () => {
+    let registeredEvent = '';
+    let registeredHandler: ((event: { payload: unknown }) => void) | null = null;
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    (globalThis as { window?: unknown }).window = {
+      __TAURI__: {
+        event: {
+          listen: async (event: string, handler: (evt: { payload: unknown }) => void) => {
+            registeredEvent = event;
+            registeredHandler = handler;
+            return () => {};
+          },
+        },
+      },
+    };
+
+    try {
+      const received: DesktopMenuAction[] = [];
+      await listenDesktopMenuAction((action) => received.push(action));
+
+      expect(registeredEvent).toBe('fovea:menu-action');
+      expect(registeredHandler).not.toBeNull();
+
+      registeredHandler!({ payload: 'settings' });
+      registeredHandler!({ payload: 'about' });
+      registeredHandler!({ payload: 'unknown-action' });
+
+      expect(received).toEqual(['settings', 'about']);
+    } finally {
+      if (prevWindow === undefined) {
+        delete (globalThis as { window?: unknown }).window;
+      } else {
+        (globalThis as { window?: unknown }).window = prevWindow;
+      }
+    }
   });
 });

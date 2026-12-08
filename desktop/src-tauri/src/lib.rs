@@ -459,12 +459,17 @@ fn build_app_menu(app: &AppHandle, language: Language) -> tauri::Result<Menu<tau
         .accelerator("CmdOrCtrl+Shift+T")
         .build(app)?;
     let about_item = MenuItemBuilder::with_id("app:about", label("menu.about")).build(app)?;
+    let settings_item = MenuItemBuilder::with_id("app:settings", label("menu.settings"))
+        .accelerator("CmdOrCtrl+,")
+        .build(app)?;
     let big_search_item = MenuItemBuilder::with_id("search:big", label("menu.search"))
         .accelerator("CmdOrCtrl+Shift+F")
         .build(app)?;
 
     let app_submenu = SubmenuBuilder::new(app, label("menu.app"))
         .item(&about_item)
+        .separator()
+        .item(&settings_item)
         .separator()
         .item(&PredefinedMenuItem::services(app, Some(label("menu.services")))?)
         .separator()
@@ -631,6 +636,7 @@ pub fn run() {
         .on_menu_event(|app, event| {
             let action = match event.id().as_ref() {
                 "app:about" => Some("about"),
+                "app:settings" => Some("settings"),
                 "file:create" => Some("create-item"),
                 "tab:new" => Some("new-tab"),
                 "tab:close" => Some("close-tab"),
@@ -696,6 +702,7 @@ mod tests {
             ("menu.reopenTab", "Reopen closed tab", "Öppna senast stängda flik"),
             ("menu.search", "Search all notes…", "Storsök…"),
             ("menu.about", "About Fovea", "Om Fovea"),
+            ("menu.settings", "Settings…", "Inställningar…"),
             ("menu.services", "Services", "Tjänster"),
             ("menu.hide", "Hide Fovea", "Göm Fovea"),
             ("menu.hideOthers", "Hide Others", "Göm övriga"),
