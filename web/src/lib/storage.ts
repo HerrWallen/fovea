@@ -14,6 +14,7 @@ const THEME_MODE_KEY = 'fovea:theme-mode';
 const PALETTE_ID_KEY = 'fovea:palette';
 const BULLET_THREADS_KEY = 'fovea:bullet-threads';
 const SMOOTH_CURSOR_KEY = 'fovea:smooth-cursor';
+const CURSOR_STYLE_KEY = 'fovea:cursor-style';
 const LINE_WIDTH_KEY = 'fovea:line-width';
 const LAST_OPEN_FILE_KEY = 'fovea:last-open-file';
 const ZOOMED_DIR_KEY = 'fovea:zoomed-dir';
@@ -179,6 +180,25 @@ export function loadSmoothCursor(storage?: Pick<Storage, 'getItem'>): boolean {
 export function saveSmoothCursor(enabled: boolean, storage?: Pick<Storage, 'setItem'>): void {
   try {
     (storage ?? localStorage).setItem(SMOOTH_CURSOR_KEY, String(enabled));
+  } catch {
+    // Ignore restricted localStorage access.
+  }
+}
+
+export function loadCursorStyle(storage?: Pick<Storage, 'getItem'>): 'line' | 'block' {
+  try {
+    return (storage ?? localStorage).getItem(CURSOR_STYLE_KEY) === 'block' ? 'block' : 'line';
+  } catch {
+    return 'line';
+  }
+}
+
+export function saveCursorStyle(
+  style: 'line' | 'block',
+  storage?: Pick<Storage, 'setItem'>,
+): void {
+  try {
+    (storage ?? localStorage).setItem(CURSOR_STYLE_KEY, style);
   } catch {
     // Ignore restricted localStorage access.
   }

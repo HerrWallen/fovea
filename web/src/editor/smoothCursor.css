@@ -16,21 +16,134 @@
   transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.cm-editor.cm-smooth-cursor > .cm-scroller.cm-cursor-no-transition .cm-cursor {
+.cm-editor.cm-smooth-cursor.cm-block-cursor .cm-block-cursor-rect {
+  transition-property: left, top, width, height;
+  transition-duration: var(--sm-cursor-transition-ms, 130ms);
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.cm-editor.cm-smooth-cursor > .cm-scroller.cm-cursor-no-transition .cm-cursor,
+.cm-editor.cm-smooth-cursor.cm-block-cursor > .cm-scroller.cm-cursor-no-transition .cm-block-cursor-rect {
   transition: none !important;
 }
 
-.cm-editor.cm-smooth-cursor .cm-selectionLayer .cm-selectionBackground {
+.cm-editor.cm-smooth-cursor .cm-selectionLayer .cm-selectionBackground,
+.cm-editor.cm-block-cursor .cm-selectionLayer .cm-selectionBackground {
   background: var(--sm-accent-soft) !important;
 }
 
-.cm-editor.cm-smooth-cursor .cm-content :focus {
+.cm-editor.cm-smooth-cursor .cm-content :focus,
+.cm-editor.cm-block-cursor .cm-content :focus {
   caret-color: var(--sm-accent) !important;
 }
 
 .cm-editor.cm-smooth-cursor .cm-content :focus::selection,
-.cm-editor.cm-smooth-cursor .cm-content :focus ::selection {
+.cm-editor.cm-smooth-cursor .cm-content :focus ::selection,
+.cm-editor.cm-block-cursor .cm-content :focus::selection,
+.cm-editor.cm-block-cursor .cm-content :focus ::selection {
   background: var(--sm-accent-soft) !important;
+}
+
+@property --sm-block-phase {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 1;
+}
+
+.cm-editor.cm-block-cursor > .cm-scroller > .cm-cursorLayer {
+  display: none !important;
+}
+
+.cm-editor.cm-block-cursor > .cm-scroller > .cm-block-cursor-layer {
+  z-index: 150;
+  pointer-events: none;
+}
+
+.cm-editor.cm-block-cursor .cm-block-cursor-rect {
+  background: var(--sm-accent);
+  border-radius: 1px;
+  pointer-events: none;
+  opacity: var(--sm-block-phase, 1);
+}
+
+.cm-editor.cm-block-cursor.cm-focused .cm-content .cm-block-cursor-char {
+  position: relative;
+  z-index: 151;
+  color: color-mix(in srgb, var(--sm-paper) calc(var(--sm-block-phase, 1) * 100%), var(--sm-text));
+}
+
+.cm-editor.cm-block-cursor.cm-focused .cm-content .cm-block-cursor-char * {
+  color: inherit;
+}
+
+.cm-editor.cm-block-cursor.cm-smooth-cursor.cm-focused .cm-content .cm-block-cursor-char {
+  color: var(--sm-paper);
+}
+
+@keyframes cm-block-soft-a {
+  0%,
+  15% {
+    --sm-block-phase: 1;
+  }
+  50% {
+    --sm-block-phase: 0.55;
+  }
+  85%,
+  100% {
+    --sm-block-phase: 1;
+  }
+}
+
+@keyframes cm-block-soft-b {
+  0%,
+  15% {
+    --sm-block-phase: 1;
+  }
+  50% {
+    --sm-block-phase: 0.55;
+  }
+  85%,
+  100% {
+    --sm-block-phase: 1;
+  }
+}
+
+@keyframes cm-block-hard-a {
+  0%,
+  49.9% {
+    --sm-block-phase: 1;
+  }
+  50%,
+  100% {
+    --sm-block-phase: 0;
+  }
+}
+
+@keyframes cm-block-hard-b {
+  0%,
+  49.9% {
+    --sm-block-phase: 1;
+  }
+  50%,
+  100% {
+    --sm-block-phase: 0;
+  }
+}
+
+.cm-editor.cm-block-cursor.cm-focused.cm-block-cursor-blink-a {
+  animation: cm-block-hard-a 1.2s steps(1) infinite;
+}
+
+.cm-editor.cm-block-cursor.cm-focused.cm-block-cursor-blink-b {
+  animation: cm-block-hard-b 1.2s steps(1) infinite;
+}
+
+.cm-editor.cm-block-cursor.cm-smooth-cursor.cm-focused.cm-block-cursor-blink-a {
+  animation: cm-block-soft-a 1.2s ease-in-out infinite;
+}
+
+.cm-editor.cm-block-cursor.cm-smooth-cursor.cm-focused.cm-block-cursor-blink-b {
+  animation: cm-block-soft-b 1.2s ease-in-out infinite;
 }
 
 @keyframes cm-blink {
@@ -66,12 +179,25 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .cm-editor.cm-smooth-cursor .cm-cursor {
+  .cm-editor.cm-smooth-cursor .cm-cursor,
+  .cm-editor.cm-smooth-cursor.cm-block-cursor .cm-block-cursor-rect {
     transition: none !important;
   }
 
   .cm-editor.cm-smooth-cursor.cm-focused > .cm-scroller > .cm-cursorLayer {
     animation: none !important;
+  }
+
+  .cm-editor.cm-block-cursor.cm-smooth-cursor.cm-focused.cm-block-cursor-blink-a {
+    animation: cm-block-hard-a 1.2s steps(1) infinite !important;
+  }
+
+  .cm-editor.cm-block-cursor.cm-smooth-cursor.cm-focused.cm-block-cursor-blink-b {
+    animation: cm-block-hard-b 1.2s steps(1) infinite !important;
+  }
+
+  .cm-editor.cm-block-cursor.cm-smooth-cursor.cm-focused .cm-content .cm-block-cursor-char {
+    color: color-mix(in srgb, var(--sm-paper) calc(var(--sm-block-phase, 1) * 100%), var(--sm-text));
   }
 }
 
@@ -98,6 +224,17 @@
   width: 2px;
   background: var(--sm-accent);
   animation: cm-blink 1.2s ease-in-out infinite;
+}
+
+.desktop-settings-cursor-preview-caret.is-block {
+  width: 10px;
+  border-radius: 1px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  line-height: 1;
+  color: var(--sm-paper);
 }
 
 .desktop-settings-cursor-preview-caret.is-step-a {

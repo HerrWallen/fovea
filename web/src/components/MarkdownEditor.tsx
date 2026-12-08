@@ -38,6 +38,7 @@ import '../editor/smoothCursor.css';
 import {
   createSmoothCursorExtension,
   suppressCursorTransitionAnnotation,
+  type CursorStyle,
   type SmoothCursorMode,
 } from '../editor/smoothCursor';
 import { createTableWidgetExtension } from '../editor/tableWidget';
@@ -157,6 +158,7 @@ interface MarkdownEditorProps {
   bulletThreadsEnabled?: boolean;
   bulletThreadsHover?: boolean;
   smoothCursorMode?: SmoothCursorMode;
+  cursorStyle?: CursorStyle;
   isCodeFont?: boolean;
   lineWidth: LineWidthMode;
   focusMode: boolean;
@@ -275,6 +277,7 @@ export function MarkdownEditor({
   bulletThreadsEnabled = true,
   bulletThreadsHover = false,
   smoothCursorMode = 'off',
+  cursorStyle = 'line',
   isCodeFont = false,
   lineWidth,
   focusMode,
@@ -329,6 +332,8 @@ export function MarkdownEditor({
   const smoothCursorCompartmentRef = useRef(new Compartment());
   const smoothCursorModeRef = useRef<SmoothCursorMode>(smoothCursorMode);
   smoothCursorModeRef.current = smoothCursorMode;
+  const cursorStyleRef = useRef<CursorStyle>(cursorStyle);
+  cursorStyleRef.current = cursorStyle;
   const uploadSeqRef = useRef(0);
   const lastShiftPasteAtRef = useRef(0);
   const externalReloadCountRef = useRef(0);
@@ -1012,7 +1017,7 @@ export function MarkdownEditor({
         ),
         editorTheme,
         smoothCursorCompartmentRef.current.of(
-          createSmoothCursorExtension(smoothCursorModeRef.current),
+          createSmoothCursorExtension(smoothCursorModeRef.current, cursorStyleRef.current),
         ),
         aiSelectionIndicator,
         ...(isMarkdown
@@ -1644,14 +1649,14 @@ export function MarkdownEditor({
     });
   }, [mode, readOnly, bulletThreadsEnabled, bulletThreadsHover]);
 
-  // Dynamically reconfigure smooth cursor without recreating EditorView
+  // Dynamically reconfigure smooth cursor & cursor style without recreating EditorView
   useEffect(() => {
     viewRef.current?.dispatch({
       effects: smoothCursorCompartmentRef.current.reconfigure(
-        createSmoothCursorExtension(smoothCursorMode),
+        createSmoothCursorExtension(smoothCursorMode, cursorStyle),
       ),
     });
-  }, [smoothCursorMode]);
+  }, [smoothCursorMode, cursorStyle]);
 
   // Execute pending scroll-to-line jump after opening a content-search hit
   useEffect(() => {

@@ -60,6 +60,8 @@ interface EditorToolbarProps {
   onToggleBulletThreads?: () => void;
   smoothCursor?: boolean;
   onToggleSmoothCursor?: () => void;
+  blockCursor?: boolean;
+  onToggleBlockCursor?: () => void;
   menuOpen: boolean;
   menuRef: RefObject<HTMLDivElement | null>;
   isDesktopApp?: boolean;
@@ -115,6 +117,8 @@ export function EditorToolbar({
   onToggleBulletThreads,
   smoothCursor = true,
   onToggleSmoothCursor,
+  blockCursor = false,
+  onToggleBlockCursor,
   menuOpen,
   menuRef,
   isDesktopApp = false,
@@ -658,6 +662,22 @@ export function EditorToolbar({
                     <span>{translate('settings.smoothCursor')}</span>
                   </span>
                   {smoothCursor && <Check size={14} weight="bold" />}
+                </button>
+              )}
+
+              {!isDesktopApp && onToggleBlockCursor && (
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={blockCursor}
+                  className={`dropdown-item dropdown-item-row ${blockCursor ? 'active' : ''}`}
+                  onClick={onToggleBlockCursor}
+                >
+                  <span className="dropdown-item-left">
+                    <CursorText size={15} weight={blockCursor ? 'fill' : 'regular'} />
+                    <span>{translate('settings.blockCursor')}</span>
+                  </span>
+                  {blockCursor && <Check size={14} weight="bold" />}
                 </button>
               )}
 

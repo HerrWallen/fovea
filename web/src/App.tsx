@@ -203,7 +203,9 @@ import {
   SaveQueueItem,
 } from './lib/save-queue';
 import {
+  normalizeCursorStyle,
   normalizeSmoothCursorMode,
+  resolveEffectiveCursorStyle,
   resolveEffectiveSmoothCursorMode,
 } from './editor/smoothCursor';
 import {
@@ -222,6 +224,7 @@ import {
   isPathInsideDir,
   LineWidthMode,
   loadBulletThreads,
+  loadCursorStyle,
   loadExpandedDirs,
   loadLastOpenFile,
   loadLineWidth,
@@ -239,6 +242,7 @@ import {
   saveExpandedDirs,
   saveLastOpenFile,
   saveLineWidth,
+  saveCursorStyle,
   saveSmoothCursor,
   savePaletteId,
   saveRecentFiles,
@@ -687,6 +691,7 @@ export function App() {
     paletteId: IS_DESKTOP_APP ? loadPaletteId() : DEFAULT_PALETTE_ID,
     bulletThreads: loadBulletThreads(),
     smoothCursor: IS_DESKTOP_APP ? 'normal' : loadSmoothCursor() ? 'normal' : 'off',
+    cursorStyle: IS_DESKTOP_APP ? 'line' : loadCursorStyle(),
   }));
   const [previewAppearance, setPreviewAppearance] = useState<AppearanceSettings | null>(null);
   const activeAppearance = previewAppearance ?? committedAppearance;
@@ -700,6 +705,10 @@ export function App() {
     isDesktopViewport: viewport === 'desktop' && finePointer,
     reducedMotion: prefersReducedMotion,
     mode: activeAppearance.smoothCursor,
+  });
+  const effectiveCursorStyle = resolveEffectiveCursorStyle({
+    isDesktopViewport: viewport === 'desktop' && finePointer,
+    style: activeAppearance.cursorStyle,
   });
   const [systemDark, setSystemDark] = useState<boolean>(() =>
     typeof window !== 'undefined' && window.matchMedia
@@ -1312,6 +1321,7 @@ export function App() {
             paletteId: normalizePaletteId(updated.paletteId),
             bulletThreads: updated.bulletThreads,
             smoothCursor: normalizeSmoothCursorMode(updated.smoothCursor),
+            cursorStyle: normalizeCursorStyle(updated.cursorStyle),
           };
           lastConfirmedAppearanceRef.current = nextAppearance;
           saveThemeMode(nextAppearance.mode);
@@ -1352,6 +1362,16 @@ export function App() {
     }));
     saveSmoothCursor(nextEnabled);
   }, [committedAppearance.smoothCursor]);
+
+  const handleToggleBlockCursor = useCallback(() => {
+    if (IS_DESKTOP_APP) return;
+    const nextStyle = committedAppearance.cursorStyle === 'block' ? 'line' : 'block';
+    setCommittedAppearance((prev) => ({
+      ...prev,
+      cursorStyle: nextStyle,
+    }));
+    saveCursorStyle(nextStyle);
+  }, [committedAppearance.cursorStyle]);
 
   const getAiDocMutationCount = useCallback(
     () => editorHandleRef.current?.getDocMutationCount() ?? 0,
@@ -3050,6 +3070,7 @@ export function App() {
                 paletteId: filePalette,
                 bulletThreads: settings.bulletThreads,
                 smoothCursor: normalizeSmoothCursorMode(settings.smoothCursor),
+                cursorStyle: normalizeCursorStyle(settings.cursorStyle),
               };
               lastConfirmedAppearanceRef.current = migratedDraft;
               setCommittedAppearance(migratedDraft);
@@ -3062,6 +3083,7 @@ export function App() {
                     paletteId: normalizePaletteId(migrated.paletteId),
                     bulletThreads: migrated.bulletThreads,
                     smoothCursor: normalizeSmoothCursorMode(migrated.smoothCursor),
+                    cursorStyle: normalizeCursorStyle(migrated.cursorStyle),
                   };
                   lastConfirmedAppearanceRef.current = confirmed;
                   saveThemeMode(confirmed.mode);
@@ -3077,6 +3099,7 @@ export function App() {
                 paletteId: filePalette,
                 bulletThreads: settings.bulletThreads,
                 smoothCursor: normalizeSmoothCursorMode(settings.smoothCursor),
+                cursorStyle: normalizeCursorStyle(settings.cursorStyle),
               };
               lastConfirmedAppearanceRef.current = confirmed;
               setCommittedAppearance(confirmed);
@@ -5984,6 +6007,7 @@ export function App() {
             paletteId: normalizePaletteId(updated.paletteId),
             bulletThreads: updated.bulletThreads,
             smoothCursor: normalizeSmoothCursorMode(updated.smoothCursor),
+            cursorStyle: normalizeCursorStyle(updated.cursorStyle),
           };
           lastConfirmedAppearanceRef.current = nextAppearance;
           setCommittedAppearance(nextAppearance);
@@ -6728,6 +6752,12 @@ export function App() {
                 ? handleToggleSmoothCursor
                 : undefined
             }
+            blockCursor={activeAppearance.cursorStyle === 'block'}
+            onToggleBlockCursor={
+              !IS_DESKTOP_APP && viewport === 'desktop' && finePointer
+                ? handleToggleBlockCursor
+                : undefined
+            }
             menuOpen={menuOpen}
             menuRef={menuRef}
             isDesktopApp={IS_DESKTOP_APP}
@@ -7206,6 +7236,7 @@ export function App() {
                         bulletThreadsEnabled={!reading && bulletThreadsEnabled}
                         bulletThreadsHover={fineHover}
                         smoothCursorMode={effectiveSmoothCursorMode}
+                        cursorStyle={effectiveCursorStyle}
                         lineWidth={lineWidth}
                         focusMode={focusMode}
                         typewriterMode={typewriterMode}

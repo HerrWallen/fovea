@@ -1,4 +1,4 @@
-import type { SmoothCursorMode } from '../editor/smoothCursor';
+import type { CursorStyle, SmoothCursorMode } from '../editor/smoothCursor';
 import {
   isAiProviderId,
   loadPreferredAiModel,
@@ -33,6 +33,7 @@ export interface DesktopSettings {
   paletteId: string;
   bulletThreads: boolean;
   smoothCursor: SmoothCursorMode;
+  cursorStyle: CursorStyle;
   excalidrawOpenMode: 'modal' | 'tab';
   corruptReset: boolean;
 }
@@ -48,6 +49,7 @@ export interface UpdateDesktopSettingsInput {
   paletteId?: string;
   bulletThreads?: boolean;
   smoothCursor?: SmoothCursorMode;
+  cursorStyle?: CursorStyle;
   excalidrawOpenMode?: 'modal' | 'tab';
 }
 

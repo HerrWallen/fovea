@@ -28,7 +28,7 @@ import type {
   UpdateDesktopSettingsInput,
 } from '../lib/desktop';
 import { PALETTES, normalizePaletteId, type PaletteId } from '../lib/palettes';
-import type { SmoothCursorMode } from '../editor/smoothCursor';
+import type { CursorStyle, SmoothCursorMode } from '../editor/smoothCursor';
 import type { ThemeMode } from '../lib/storage';
 import { SidePanel } from './SidePanel';
 
@@ -37,6 +37,7 @@ export interface AppearanceSettings {
   paletteId: PaletteId;
   bulletThreads: boolean;
   smoothCursor: SmoothCursorMode;
+  cursorStyle: CursorStyle;
 }
 
 type SettingsTabId = 'general' | 'appearance' | 'ai';
@@ -100,6 +101,11 @@ const SMOOTH_CURSOR_OPTIONS: readonly { mode: SmoothCursorMode; label: Translati
   { mode: 'smooth', label: 'settings.smoothCursorSmooth' },
 ];
 
+const CURSOR_STYLE_OPTIONS: readonly { style: CursorStyle; label: TranslationKey }[] = [
+  { style: 'line', label: 'settings.cursorStyleLine' },
+  { style: 'block', label: 'settings.cursorStyleBlock' },
+];
+
 export function DesktopSettingsModal({
   open,
   skipExitAnimation,
@@ -158,6 +164,9 @@ function DesktopSettingsModalBody({
   const [draftSmoothCursor, setDraftSmoothCursor] = useState<SmoothCursorMode>(
     committedAppearance.smoothCursor,
   );
+  const [draftCursorStyle, setDraftCursorStyle] = useState<CursorStyle>(
+    committedAppearance.cursorStyle,
+  );
   const [cursorPreviewToggle, setCursorPreviewToggle] = useState(false);
   const [aiDraft, setAiDraft] = useState<AiDraftMap>(() => buildInitialAiDraft(aiConfig));
 
@@ -209,6 +218,7 @@ function DesktopSettingsModalBody({
   const withTypewriterBtnRef = useRef<HTMLButtonElement | null>(null);
   const modeBtnRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const smoothCursorBtnRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const cursorStyleBtnRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const paletteCardRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   // Sync folder fields only when mainFolder actually changes via "Byt mapp…"
@@ -236,6 +246,7 @@ function DesktopSettingsModalBody({
       paletteId: nextPaletteId,
       bulletThreads: draftBulletThreads,
       smoothCursor: draftSmoothCursor,
+      cursorStyle: draftCursorStyle,
     });
   };
 
@@ -247,6 +258,7 @@ function DesktopSettingsModalBody({
       paletteId: draftPaletteId,
       bulletThreads: next,
       smoothCursor: draftSmoothCursor,
+      cursorStyle: draftCursorStyle,
     });
   };
 
@@ -258,6 +270,19 @@ function DesktopSettingsModalBody({
       paletteId: draftPaletteId,
       bulletThreads: draftBulletThreads,
       smoothCursor: nextSmoothCursor,
+      cursorStyle: draftCursorStyle,
+    });
+  };
+
+  const updateCursorStyleDraft = (nextCursorStyle: CursorStyle) => {
+    setDraftCursorStyle(nextCursorStyle);
+    setCursorPreviewToggle((v) => !v);
+    onPreviewAppearance({
+      mode: draftMode,
+      paletteId: draftPaletteId,
+      bulletThreads: draftBulletThreads,
+      smoothCursor: draftSmoothCursor,
+      cursorStyle: nextCursorStyle,
     });
   };
 
@@ -292,6 +317,9 @@ function DesktopSettingsModalBody({
     }
     if (draftSmoothCursor !== committedAppearance.smoothCursor) {
       payload.smoothCursor = draftSmoothCursor;
+    }
+    if (draftCursorStyle !== committedAppearance.cursorStyle) {
+      payload.cursorStyle = draftCursorStyle;
     }
 
     const aiProvidersUpdates: UpdateAiProviderInput[] = [];
@@ -401,6 +429,27 @@ function DesktopSettingsModalBody({
     const nextMode = SMOOTH_CURSOR_OPTIONS[nextIndex].mode;
     updateSmoothCursorDraft(nextMode);
     smoothCursorBtnRefs.current[nextIndex]?.focus();
+  };
+
+  const handleCursorStyleRadioKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (busy) return;
+    const currentIndex = CURSOR_STYLE_OPTIONS.findIndex((opt) => opt.style === draftCursorStyle);
+    let nextIndex = -1;
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+      nextIndex =
+        (currentIndex - 1 + CURSOR_STYLE_OPTIONS.length) % CURSOR_STYLE_OPTIONS.length;
+    } else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+      nextIndex = (currentIndex + 1) % CURSOR_STYLE_OPTIONS.length;
+    } else if (e.key === 'Home') {
+      nextIndex = 0;
+    } else if (e.key === 'End') {
+      nextIndex = CURSOR_STYLE_OPTIONS.length - 1;
+    }
+    if (nextIndex === -1) return;
+    e.preventDefault();
+    const nextStyle = CURSOR_STYLE_OPTIONS[nextIndex].style;
+    updateCursorStyleDraft(nextStyle);
+    cursorStyleBtnRefs.current[nextIndex]?.focus();
   };
 
   const handlePaletteGridKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -778,13 +827,52 @@ function DesktopSettingsModalBody({
                   <span className="desktop-settings-hint" id="desktop-settings-smooth-cursor-hint">
                     {translate('settings.smoothCursorHint')}
                   </span>
+                </div>
+
+                <div className="desktop-settings-field">
+                  <span className="desktop-settings-label" id="desktop-settings-cursor-style-label">
+                    {translate('settings.cursorStyle')}
+                  </span>
+                  <div
+                    className="desktop-settings-segmented"
+                    role="radiogroup"
+                    aria-labelledby="desktop-settings-cursor-style-label"
+                    aria-describedby="desktop-settings-cursor-style-hint"
+                    onKeyDown={handleCursorStyleRadioKeyDown}
+                  >
+                    {CURSOR_STYLE_OPTIONS.map(({ style, label }, idx) => {
+                      const active = draftCursorStyle === style;
+                      return (
+                        <button
+                          key={style}
+                          ref={(el) => {
+                            cursorStyleBtnRefs.current[idx] = el;
+                          }}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          tabIndex={active ? 0 : -1}
+                          className={`desktop-settings-segment-btn ${active ? 'is-active' : ''}`}
+                          onClick={() => updateCursorStyleDraft(style)}
+                          disabled={busy}
+                        >
+                          {translate(label)}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <span className="desktop-settings-hint" id="desktop-settings-cursor-style-hint">
+                    {translate('settings.cursorStyleHint')}
+                  </span>
                   <div className="desktop-settings-cursor-preview" aria-hidden="true">
                     <span className="desktop-settings-cursor-preview-text">Fovea</span>
                     <span
                       className={`desktop-settings-cursor-preview-caret is-${draftSmoothCursor} ${
-                        cursorPreviewToggle ? 'is-step-b' : 'is-step-a'
-                      }`}
-                    />
+                        draftCursorStyle === 'block' ? 'is-block' : 'is-line'
+                      } ${cursorPreviewToggle ? 'is-step-b' : 'is-step-a'}`}
+                    >
+                      {draftCursorStyle === 'block' ? 'a' : null}
+                    </span>
                   </div>
                 </div>
 

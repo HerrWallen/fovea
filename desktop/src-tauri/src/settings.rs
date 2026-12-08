@@ -11,10 +11,15 @@ pub const DEFAULT_ASSETS_DIR: &str = "attachments";
 pub const DEFAULT_THEME_MODE: &str = "system";
 pub const DEFAULT_PALETTE_ID: &str = "salvia";
 pub const DEFAULT_SMOOTH_CURSOR: &str = "normal";
+pub const DEFAULT_CURSOR_STYLE: &str = "line";
 pub const DEFAULT_EXCALIDRAW_OPEN_MODE: &str = "modal";
 
 pub fn is_valid_smooth_cursor(mode: &str) -> bool {
     matches!(mode, "off" | "fast" | "normal" | "smooth")
+}
+
+pub fn is_valid_cursor_style(style: &str) -> bool {
+    matches!(style, "line" | "block")
 }
 
 pub fn is_valid_excalidraw_open_mode(mode: &str) -> bool {
@@ -73,6 +78,9 @@ pub struct StoredSettings {
     /// Preferred smooth cursor mode ("off" | "fast" | "normal" | "smooth").
     #[serde(default)]
     pub smooth_cursor: Option<String>,
+    /// Preferred cursor style ("line" | "block").
+    #[serde(default)]
+    pub cursor_style: Option<String>,
     /// Preferred way to open .excalidraw.svg sketches ("modal" | "tab").
     #[serde(default)]
     pub excalidraw_open_mode: Option<String>,
@@ -96,6 +104,7 @@ pub struct DesktopSettingsResponse {
     pub palette_id: String,
     pub bullet_threads: bool,
     pub smooth_cursor: String,
+    pub cursor_style: String,
     pub excalidraw_open_mode: String,
     pub corrupt_reset: bool,
 }
@@ -113,6 +122,7 @@ pub struct UpdateSettingsInput {
     pub palette_id: Option<String>,
     pub bullet_threads: Option<bool>,
     pub smooth_cursor: Option<String>,
+    pub cursor_style: Option<String>,
     pub excalidraw_open_mode: Option<String>,
 }
 
@@ -165,6 +175,13 @@ impl ResolvedFolderState {
             .filter(|m| is_valid_smooth_cursor(m))
             .unwrap_or(DEFAULT_SMOOTH_CURSOR)
             .to_string();
+        let cursor_style = self
+            .stored
+            .cursor_style
+            .as_deref()
+            .filter(|s| is_valid_cursor_style(s))
+            .unwrap_or(DEFAULT_CURSOR_STYLE)
+            .to_string();
         DesktopSettingsResponse {
             language: self.stored.language,
             main_folder: self.stored.main_folder.clone(),
@@ -181,6 +198,7 @@ impl ResolvedFolderState {
             palette_id,
             bullet_threads: self.stored.bullet_threads.unwrap_or(true),
             smooth_cursor,
+            cursor_style,
             excalidraw_open_mode,
             corrupt_reset: self.corrupt_reset,
         }
@@ -286,6 +304,11 @@ pub fn load_stored_settings_with_status(config_dir: &Path) -> LoadedStoredSettin
             .get("smoothCursor")
             .and_then(|v| v.as_str())
             .filter(|m| is_valid_smooth_cursor(m))
+            .map(str::to_string),
+        cursor_style: map
+            .get("cursorStyle")
+            .and_then(|v| v.as_str())
+            .filter(|s| is_valid_cursor_style(s))
             .map(str::to_string),
         excalidraw_open_mode: map
             .get("excalidrawOpenMode")
@@ -613,6 +636,18 @@ pub fn apply_settings_update(
             ));
         }
         next.smooth_cursor = Some(trimmed.to_string());
+    }
+
+    if let Some(raw_cursor_style) = input.cursor_style {
+        let trimmed = raw_cursor_style.trim();
+        if !is_valid_cursor_style(trimmed) {
+            return Err(ApiError::new(
+                400,
+                "invalid_cursor_style",
+                "Ogiltig markörstil. Tillåtna värden är line eller block.",
+            ));
+        }
+        next.cursor_style = Some(trimmed.to_string());
     }
 
     if let Some(raw_mode) = input.excalidraw_open_mode {
@@ -1172,5 +1207,78 @@ mod tests {
             },
         );
         assert_eq!(invalid.unwrap_err().status, 400);
+    }
+
+    #[test]
+    fn cursor_style_defaults_to_line_when_missing_or_invalid() {
+        let cfg_dir = TempDir::new().unwrap();
+        let legacy_json = r#"{
+            "mainFolder": "/tmp/anteckningar",
+            "themeMode": "light",
+            "paletteId": "nord"
+        }"#;
+        fs::write(settings_file_path(cfg_dir.path()), legacy_json).unwrap();
+
+        let loaded = load_stored_settings_with_status(cfg_dir.path());
+        assert!(!loaded.corrupt_reset);
+        assert!(loaded.stored.cursor_style.is_none());
+        let resp = resolve_settings(loaded.stored).to_response();
+        assert_eq!(resp.cursor_style, "line");
+
+        let invalid_json = r#"{
+            "mainFolder": "/tmp/anteckningar",
+            "cursorStyle": 42
+        }"#;
+        fs::write(settings_file_path(cfg_dir.path()), invalid_json).unwrap();
+        let loaded_invalid = load_stored_settings_with_status(cfg_dir.path());
+        assert!(!loaded_invalid.corrupt_reset);
+        assert!(loaded_invalid.stored.cursor_style.is_none());
+        assert_eq!(
+            loaded_invalid.stored.main_folder.as_deref(),
+            Some("/tmp/anteckningar")
+        );
+        assert_eq!(
+            resolve_settings(loaded_invalid.stored).to_response().cursor_style,
+            "line"
+        );
+    }
+
+    #[test]
+    fn cursor_style_persists_across_partial_updates_and_rejects_invalid_values() {
+        let cfg_dir = TempDir::new().unwrap();
+        let input = serde_json::from_str(r#"{"cursorStyle":"block"}"#).unwrap();
+        let updated = apply_settings_update(&StoredSettings::default(), input).unwrap();
+        assert_eq!(updated.stored.cursor_style.as_deref(), Some("block"));
+        assert_eq!(
+            serde_json::to_value(updated.to_response()).unwrap()["cursorStyle"],
+            "block"
+        );
+        save_stored_settings(cfg_dir.path(), &updated.stored).unwrap();
+
+        let reloaded = load_stored_settings(cfg_dir.path());
+        let partial = apply_settings_update(
+            &reloaded,
+            UpdateSettingsInput {
+                theme_mode: Some("dark".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        save_stored_settings(cfg_dir.path(), &partial.stored).unwrap();
+
+        let response = resolve_settings(load_stored_settings(cfg_dir.path())).to_response();
+        assert_eq!(response.theme_mode, "dark");
+        assert_eq!(response.cursor_style, "block");
+
+        let invalid = apply_settings_update(
+            &reloaded,
+            UpdateSettingsInput {
+                cursor_style: Some("underline".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert_eq!(invalid.status, 400);
+        assert_eq!(invalid.code, "invalid_cursor_style");
     }
 }
