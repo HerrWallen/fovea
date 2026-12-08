@@ -213,7 +213,7 @@ describe('Paletter och WCAG-kontrast', () => {
 
   it('håller web/src/palettes.css exakt synkroniserad med TS-schemat', () => {
     const cssPath = path.resolve(import.meta.dirname, '../../web/src/palettes.css');
-    const diskCss = readFileSync(cssPath, 'utf8');
+    const diskCss = readFileSync(cssPath, 'utf8').replace(/\r\n/g, '\n');
     expect(diskCss).toBe(generatePalettesCss());
   });
 });

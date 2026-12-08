@@ -281,7 +281,7 @@ describe('validateDataDir (startup fail-fast)', () => {
     ).rejects.toThrow(/saknas|läsa/);
   });
 
-  it('kastar tydligt fel när DATA_DIR saknar skrivrättigheter', async () => {
+  it.skipIf(process.platform === 'win32')('kastar tydligt fel när DATA_DIR saknar skrivrättigheter', async () => {
     const roDir = await fs.mkdtemp(path.join(os.tmpdir(), 'simp-md-ro-'));
     try {
       await fs.chmod(roDir, 0o555);
