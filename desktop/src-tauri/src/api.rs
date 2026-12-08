@@ -1657,7 +1657,12 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(&path, file["content"].as_str().unwrap()).unwrap();
             let mtime = UNIX_EPOCH + Duration::from_secs(file["mtime"].as_u64().unwrap());
-            fs::File::open(path).unwrap().set_modified(mtime).unwrap();
+            fs::OpenOptions::new()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(mtime)
+                .unwrap();
         }
 
         let get = |query: &str| {

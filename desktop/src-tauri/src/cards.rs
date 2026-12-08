@@ -527,7 +527,9 @@ mod tests {
     }
 
     fn set_mtime(file: &Path, seconds: u64) {
-        fs::File::open(file)
+        fs::OpenOptions::new()
+            .write(true)
+            .open(file)
             .unwrap()
             .set_modified(UNIX_EPOCH + Duration::from_secs(seconds))
             .unwrap();

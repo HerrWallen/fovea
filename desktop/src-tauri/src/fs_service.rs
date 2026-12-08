@@ -3840,6 +3840,22 @@ impl FsService {
         assets_dir: &str,
         language: crate::settings::Language,
     ) -> Result<KanbanBoardResponse, ApiError> {
+        if create_folder {
+            let trimmed = raw_path.trim();
+            if !trimmed.is_empty()
+                && trimmed != "/"
+                && !trimmed.starts_with('/')
+                && !is_windows_drive_prefix(trimmed)
+                && !trimmed.contains('\0')
+                && !trimmed.contains('\\')
+            {
+                if let Some(last) = trimmed.rsplit('/').next() {
+                    if !last.is_empty() && last != "." && last != ".." && !last.starts_with('.') {
+                        validate_windows_safe_name(last, "invalid_folder_name", "Mappnamnet")?;
+                    }
+                }
+            }
+        }
         let (segments, rel_path, normalized_assets_dir) =
             self.validate_board_dir_segments(raw_path, assets_dir)?;
         let mut created_new_dir = false;
