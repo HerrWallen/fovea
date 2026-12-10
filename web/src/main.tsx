@@ -8,6 +8,7 @@ import { isTauriDesktop } from './lib/desktop';
 import './fonts.css';
 import './palettes.css';
 import './styles.css';
+import './windowsScrollbars.css';
 
 if ('serviceWorker' in navigator && import.meta.env.PROD && !isTauriDesktop()) {
   window.addEventListener('load', () => {

@@ -3138,13 +3138,44 @@ html[data-desktop='true'] #root {
 .desktop-tab.is-active::after,
 .desktop-tab:hover::after,
 .desktop-tab.is-active + .desktop-tab::after,
-.desktop-tab:hover + .desktop-tab::after {
+.desktop-tab:hover + .desktop-tab::after,
+.desktop-tabstrip.is-dragging .desktop-tab::after {
   opacity: 0;
 }
 
 .desktop-tab:not(.is-active):hover {
   background: var(--sm-hover);
   color: var(--sm-text);
+}
+
+.desktop-tab:focus {
+  outline: none;
+}
+
+.desktop-tab:focus-visible {
+  outline: 1.5px solid var(--sm-accent);
+  outline-offset: -1.5px;
+}
+
+.desktop-tab.is-dragging {
+  z-index: 6;
+  cursor: grabbing;
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--sm-text) 12%, transparent);
+}
+
+.desktop-tab.is-dragging:not(.is-active) {
+  background: var(--sm-surface);
+  color: var(--sm-text);
+}
+
+.desktop-tab.is-dragging .desktop-tab-main {
+  cursor: grabbing;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .desktop-tab {
+    transition: none !important;
+  }
 }
 
 .desktop-tab.is-active {
@@ -3427,12 +3458,29 @@ html[data-desktop='true'][data-desktop-platform='windows'] .editor-pane {
 }
 
 html[data-desktop='true'][data-desktop-platform='windows'] .desktop-titlebar {
-  padding: 10px 0 0 9px;
+  padding: 10px 0 0 4px;
+}
+
+.desktop-titlebar-left-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  margin-bottom: 8px;
 }
 
 html[data-desktop='true'][data-desktop-platform='windows'] .desktop-tabstrip {
-  /* Reserve 48px drag-spacer + two 26px buttons + 138px window controls + gaps */
-  max-width: calc(100% - 256px);
+  /* Reserve 58px left-actions + 48px drag-spacer + 138px window controls + three 6px gaps */
+  max-width: calc(100% - 262px);
+}
+
+html[data-desktop='true'][data-desktop-platform='windows'] .desktop-tabstrip:empty {
+  display: none;
+}
+
+html[data-desktop='true'][data-desktop-platform='windows'] .tab-overview-popover {
+  left: 0;
+  right: auto;
 }
 
 html[data-desktop='true'][data-desktop-platform='windows'] .desktop-titlebar-focus {

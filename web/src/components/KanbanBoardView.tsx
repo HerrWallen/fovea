@@ -70,6 +70,7 @@ import {
   resolveCardColumnKey,
   UNKNOWN_STATUS_COLUMN_ID,
 } from '../lib/kanban';
+import { isTauriDesktop } from '../lib/desktop';
 import { createKanbanCardClicks, type KanbanCardAction } from '../lib/kanban-card-actions';
 import { getFrontmatterPrefixPreserved } from '../lib/kanban-quick-save';
 import { isPathInSet, samePath } from '../lib/path-normalize';
@@ -450,6 +451,9 @@ export function KanbanBoardView({
   const pollEpochRef = useRef(0);
   const fetchSeqRef = useRef(0);
   const inFlightTextSavesRef = useRef(0);
+  const pendingRefreshRef = useRef(false);
+  const isOnlineRef = useRef(isOnline);
+  isOnlineRef.current = isOnline;
   const boardName = getBaseName(folderPath) || folderPath;
 
   const fetchBoard = useCallback(
@@ -544,28 +548,56 @@ export function KanbanBoardView({
     },
   }), []);
 
+  const flushPendingRefresh = useCallback(() => {
+    if (!pendingRefreshRef.current) return;
+    if (mutatingRef.current || inFlightTextSavesRef.current > 0) return;
+    if (!isOnlineRef.current) return;
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    pendingRefreshRef.current = false;
+    void fetchBoard(true);
+  }, [fetchBoard]);
+
+  useEffect(() => {
+    pendingRefreshRef.current = false;
+  }, [folderPath]);
+
   useEffect(() => {
     if (externalRefreshNonce > 0) {
-      void fetchBoard(true);
+      if (mutatingRef.current || inFlightTextSavesRef.current > 0) {
+        pendingRefreshRef.current = true;
+      } else {
+        void fetchBoard(true);
+      }
     }
   }, [externalRefreshNonce, fetchBoard]);
 
-  // Polling ~4 s + focus sync
+  // Web: polling ~4 s + focus/visibility/online sync.
+  // Desktop app: no blind polling; sync on focus, visibilitychange, online and own mutations.
   useEffect(() => {
-    const triggerPoll = () => {
-      if (!isOnline || mutatingRef.current || inFlightTextSavesRef.current > 0) return;
+    const triggerRefresh = () => {
+      if (!isOnline) return;
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (mutatingRef.current || inFlightTextSavesRef.current > 0) {
+        pendingRefreshRef.current = true;
+        return;
+      }
+      pendingRefreshRef.current = false;
       void fetchBoard(true);
     };
 
-    const intervalId = window.setInterval(triggerPoll, KANBAN_POLL_INTERVAL_MS);
-    const onFocus = () => triggerPoll();
-    window.addEventListener('focus', onFocus);
-    window.addEventListener('online', onFocus);
+    const intervalId = isTauriDesktop()
+      ? null
+      : window.setInterval(triggerRefresh, KANBAN_POLL_INTERVAL_MS);
+    window.addEventListener('focus', triggerRefresh);
+    window.addEventListener('online', triggerRefresh);
+    document.addEventListener('visibilitychange', triggerRefresh);
     return () => {
-      window.clearInterval(intervalId);
-      window.removeEventListener('focus', onFocus);
-      window.removeEventListener('online', onFocus);
+      if (intervalId !== null) {
+        window.clearInterval(intervalId);
+      }
+      window.removeEventListener('focus', triggerRefresh);
+      window.removeEventListener('online', triggerRefresh);
+      document.removeEventListener('visibilitychange', triggerRefresh);
     };
   }, [fetchBoard, isOnline]);
 
@@ -681,9 +713,10 @@ export function KanbanBoardView({
       } finally {
         setBusyAction(false);
         mutatingRef.current = false;
+        flushPendingRefresh();
       }
     },
-    [isOnline, fetchBoard],
+    [isOnline, fetchBoard, flushPendingRefresh],
   );
 
   const persistColumnOrderDelta = useCallback(
@@ -882,6 +915,7 @@ export function KanbanBoardView({
       await fetchBoard(true);
     } finally {
       mutatingRef.current = false;
+      flushPendingRefresh();
     }
   };
 
@@ -917,6 +951,7 @@ export function KanbanBoardView({
     } finally {
       setCreateBusy(false);
       mutatingRef.current = false;
+      flushPendingRefresh();
     }
   };
 
@@ -929,9 +964,10 @@ export function KanbanBoardView({
       } finally {
         pollEpochRef.current += 1;
         inFlightTextSavesRef.current = Math.max(0, inFlightTextSavesRef.current - 1);
+        flushPendingRefresh();
       }
     },
-    [],
+    [flushPendingRefresh],
   );
 
   const handleRenameCard = useCallback(
@@ -955,9 +991,10 @@ export function KanbanBoardView({
       } finally {
         pollEpochRef.current += 1;
         inFlightTextSavesRef.current = Math.max(0, inFlightTextSavesRef.current - 1);
+        flushPendingRefresh();
       }
     },
-    [onCardRenamed, onBoardIndexRefresh],
+    [onCardRenamed, onBoardIndexRefresh, flushPendingRefresh],
   );
 
   const handleCardSynced = useCallback(
@@ -1138,6 +1175,7 @@ export function KanbanBoardView({
     } finally {
       setColumnsBusy(false);
       mutatingRef.current = false;
+      flushPendingRefresh();
     }
   };
 
@@ -1173,6 +1211,7 @@ export function KanbanBoardView({
     } finally {
       setBusyAction(false);
       mutatingRef.current = false;
+      flushPendingRefresh();
     }
   };
 

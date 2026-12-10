@@ -26,6 +26,7 @@ import {
   promoteDraftTab,
   pruneMissingTimelineTabs,
   pruneMissingCardsTabs,
+  reorderTabs,
   savePersistedTabs,
   serializeTabsState,
   switchTab,
@@ -410,5 +411,67 @@ describe('Cards tabs', () => {
     const created = promoteDraftTab(typed, 'targeted', makeDoc('Ideas/New.md', 'a'));
     expect(getActiveTab(created)?.targetDir).toBeUndefined();
     expect(serializeTabsState(created).openEntries).toEqual([{ kind: 'doc', path: 'Ideas/New.md' }]);
+  });
+
+  it('reorders tabs forward and backward without changing activeTabId, buffers, drafts, or conflicts', () => {
+    let state = createEmptyTabsState();
+    state = openFileInNewTab(state, makeDoc('a.md', 'alpha'), 't1').state;
+    state = openFileInNewTab(state, makeDoc('b.md', 'beta'), 't2').state;
+    state = openDraftTab(state, 't3').state;
+    state = openFileInNewTab(state, makeDoc('d.md', 'delta'), 't4').state;
+    state = updateTab(state, 't2', (t) => ({ ...t, content: 'unsaved beta', hasConflict: true }));
+    state = switchTab(state, 't1');
+
+    // Move passive tab t4 next to active tab t1 (backward)
+    const afterBack = reorderTabs(state, 't4', 't2');
+    expect(afterBack.tabs.map((t) => t.id)).toEqual(['t1', 't4', 't2', 't3']);
+    expect(afterBack.activeTabId).toBe('t1');
+
+    // Move active tab t1 to last position (forward)
+    const afterForward = reorderTabs(afterBack, 't1', 't3');
+    expect(afterForward.tabs.map((t) => t.id)).toEqual(['t4', 't2', 't3', 't1']);
+    expect(afterForward.activeTabId).toBe('t1');
+
+    // Move to first position
+    const afterToFirst = reorderTabs(afterForward, 't3', 't4');
+    expect(afterToFirst.tabs.map((t) => t.id)).toEqual(['t3', 't4', 't2', 't1']);
+    expect(afterToFirst.activeTabId).toBe('t1');
+
+    // Draft, unsaved content, and conflict status stay bound to their tab ids
+    const movedConflict = afterToFirst.tabs.find((t) => t.id === 't2');
+    const movedDraft = afterToFirst.tabs.find((t) => t.id === 't3');
+    expect(movedConflict).toMatchObject({ content: 'unsaved beta', hasConflict: true, path: 'b.md' });
+    expect(movedDraft).toMatchObject({ isDraft: true, path: '' });
+
+    // Shortcuts, adjacent navigation, and persistence reflect the new order
+    expect(getTabIdForShortcut(afterToFirst, 1)).toBe('t3');
+    expect(getTabIdForShortcut(afterToFirst, 2)).toBe('t4');
+    expect(getTabIdForShortcut(afterToFirst, 3)).toBe('t2');
+    expect(getTabIdForShortcut(afterToFirst, 4)).toBe('t1');
+    expect(getAdjacentTabId(afterToFirst, 1)).toBe('t3');
+    expect(getAdjacentTabId(afterToFirst, -1)).toBe('t2');
+
+    const snapshot = serializeTabsState(afterToFirst);
+    expect(snapshot.openPaths).toEqual(['d.md', 'b.md', 'a.md']);
+    expect(snapshot.openEntries).toEqual([
+      { kind: 'doc', path: 'd.md' },
+      { kind: 'doc', path: 'b.md' },
+      { kind: 'doc', path: 'a.md' },
+    ]);
+    expect(snapshot.activePath).toBe('a.md');
+  });
+
+  it('treats reorderTabs as a no-op for same id, missing id, or 0-1 tabs', () => {
+    const empty = createEmptyTabsState();
+    expect(reorderTabs(empty, 'a', 'b')).toBe(empty);
+
+    const single = openFileInNewTab(empty, makeDoc('only.md'), 't1').state;
+    expect(reorderTabs(single, 't1', 't1')).toBe(single);
+    expect(reorderTabs(single, 't1', 'missing')).toBe(single);
+
+    const two = openFileInNewTab(single, makeDoc('two.md'), 't2').state;
+    expect(reorderTabs(two, 't1', 't1')).toBe(two);
+    expect(reorderTabs(two, 'missing', 't2')).toBe(two);
+    expect(reorderTabs(two, 't1', 'missing')).toBe(two);
   });
 });

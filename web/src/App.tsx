@@ -154,6 +154,7 @@ import {
   pruneMissingCardsTabs,
   reconcileTabPathsWithIndex,
   removeRecentlyClosed,
+  reorderTabs,
   savePersistedTabs,
   serializeTabsState,
   switchTab,
@@ -949,6 +950,13 @@ export function App() {
   const openCompareForActiveRef = useRef<((currentEtag?: string) => Promise<void>) | null>(null);
   const refreshIndexRef = useRef<(() => Promise<unknown>) | null>(null);
   const indexRequestIdRef = useRef(0);
+  const indexInFlightRef = useRef<{
+    requestId: number;
+    folder: string | null;
+    promise: Promise<Awaited<ReturnType<typeof getIndex>> | null>;
+  } | null>(null);
+  const indexPendingRef = useRef(false);
+  const prevShowDesktopSidebarRef = useRef<boolean | null>(null);
   const latestIndexRef = useRef<{ id: number; data: IndexResponse } | null>(null);
   const hydrateEditorFromTabRef = useRef<((tab: TabDocState | null) => void) | null>(null);
   const modalSubmitLockRef = useRef<boolean>(false);
@@ -1478,8 +1486,10 @@ export function App() {
     saveZoomedDir(nextDir);
   }, []);
 
-  const refreshIndex = useCallback(async () => {
+  const refreshIndex = useCallback(async (): Promise<Awaited<ReturnType<typeof getIndex>> | null> => {
     if (IS_DESKTOP_APP && !hasMainFolderRef.current) {
+      indexInFlightRef.current = null;
+      indexPendingRef.current = false;
       setDirs([]);
       setFiles([]);
       kanbanDirsRef.current = [];
@@ -1491,124 +1501,145 @@ export function App() {
       return null;
     }
     const folderAtStart = mainFolderRef.current;
+    const inFlight = indexInFlightRef.current;
+    if (inFlight && (!IS_DESKTOP_APP || inFlight.folder === folderAtStart)) {
+      indexPendingRef.current = true;
+      return inFlight.promise;
+    }
     const requestId = ++indexRequestIdRef.current;
     setIndexError(null);
-    try {
-      const data = await getIndex();
-      if (IS_DESKTOP_APP && mainFolderRef.current !== folderAtStart) {
-        return null;
-      }
-      const latest = latestIndexRef.current;
-      if (latest && latest.id > requestId) return latest.data;
-      latestIndexRef.current = { id: requestId, data };
-      setDirs((prev) =>
-        prev.length === data.dirs.length && prev.every((v, i) => v === data.dirs[i])
-          ? prev
-          : data.dirs,
-      );
-      setFiles((prev) =>
-        prev.length === data.files.length && prev.every((v, i) => v === data.files[i])
-          ? prev
-          : data.files,
-      );
-      const nextKanbanDirs = data.kanbanDirs ?? [];
-      kanbanDirsRef.current = nextKanbanDirs;
-      setKanbanDirs((prev) =>
-        prev.length === nextKanbanDirs.length && prev.every((v, i) => v === nextKanbanDirs[i])
-          ? prev
-          : nextKanbanDirs,
-      );
-      setAssetsDir(data.assetsDir ?? '');
-      const templatesDir = data.templatesDir ?? '';
-      const templatesDirStatus = data.templatesDirStatus ?? 'none';
-      setTemplateFolder((previous) =>
-        previous.templatesDir === templatesDir && previous.templatesDirStatus === templatesDirStatus
-          ? previous
-          : { templatesDir, templatesDirStatus },
-      );
-      setInboxDir(data.inboxDir ?? '');
-      setZoomedDir((prev) => {
-        const validated = validateZoomedDir(prev, data.dirs);
-        if (validated !== prev) {
-          saveZoomedDir(validated);
-          bigSearchMemoryRef.current = null;
+    const run = (async () => {
+      try {
+        const data = await getIndex();
+        if (IS_DESKTOP_APP && mainFolderRef.current !== folderAtStart) {
+          return null;
         }
-        return validated;
-      });
-      const fileSet = new Set(data.files);
-      pruneScopedRecentFiles(fileSet);
-      const existingDirs = new Set(data.dirs);
-      const dirMap = buildNormalizedPathMap(data.dirs);
-      const fileMap = buildNormalizedPathMap(data.files);
-      setExpandedDirs((prev) => {
-        let changed = false;
-        const next = new Set<string>();
-        for (const d of prev) {
-          const canonical = dirMap.get(normalizePathKey(d)) ?? d;
-          if (canonical !== d) changed = true;
-          next.add(canonical);
-        }
-        if (changed) {
-          saveExpandedDirs(next);
-          return next;
-        }
-        return prev;
-      });
-      setDoc((prev) => {
-        if (!prev || prev.isDraft || !prev.path) return prev;
-        const canonical = fileMap.get(normalizePathKey(prev.path));
-        if (canonical && canonical !== prev.path) {
-          return { ...prev, path: canonical, name: getBaseName(canonical) || prev.name };
-        }
-        return prev;
-      });
-      if (IS_DESKTOP_APP) {
-        const previousActiveId = tabsStateRef.current.activeTabId;
-        const next = commitTabsState((prev) =>
-          reconcileTabPathsWithIndex(
-            pruneMissingCardsTabs(pruneMissingTimelineTabs(prev, existingDirs), existingDirs),
-            { files: data.files, dirs: data.dirs, kanbanDirs: nextKanbanDirs },
-          ),
+        const latest = latestIndexRef.current;
+        if (latest && latest.id > requestId) return latest.data;
+        latestIndexRef.current = { id: requestId, data };
+        setDirs((prev) =>
+          prev.length === data.dirs.length && prev.every((v, i) => v === data.dirs[i])
+            ? prev
+            : data.dirs,
         );
-        if (next.activeTabId !== previousActiveId) {
-          hydrateEditorFromTabRef.current?.(getActiveTab(next));
-        }
-      } else {
-        const timelinePath = activeTimelinePathRef.current;
-        if (timelinePath) {
-          const canonicalTimeline = dirMap.get(normalizePathKey(timelinePath));
-          if (!canonicalTimeline) {
-            setActiveTimelinePath(null);
-            if (samePath(getTimelineFromUrl(), timelinePath)) updateTimelineUrl(null, true);
-          } else if (canonicalTimeline !== timelinePath) {
-            setActiveTimelinePath(canonicalTimeline);
+        setFiles((prev) =>
+          prev.length === data.files.length && prev.every((v, i) => v === data.files[i])
+            ? prev
+            : data.files,
+        );
+        const nextKanbanDirs = data.kanbanDirs ?? [];
+        kanbanDirsRef.current = nextKanbanDirs;
+        setKanbanDirs((prev) =>
+          prev.length === nextKanbanDirs.length && prev.every((v, i) => v === nextKanbanDirs[i])
+            ? prev
+            : nextKanbanDirs,
+        );
+        setAssetsDir(data.assetsDir ?? '');
+        const templatesDir = data.templatesDir ?? '';
+        const templatesDirStatus = data.templatesDirStatus ?? 'none';
+        setTemplateFolder((previous) =>
+          previous.templatesDir === templatesDir && previous.templatesDirStatus === templatesDirStatus
+            ? previous
+            : { templatesDir, templatesDirStatus },
+        );
+        setInboxDir(data.inboxDir ?? '');
+        setZoomedDir((prev) => {
+          const validated = validateZoomedDir(prev, data.dirs);
+          if (validated !== prev) {
+            saveZoomedDir(validated);
+            bigSearchMemoryRef.current = null;
+          }
+          return validated;
+        });
+        const fileSet = new Set(data.files);
+        pruneScopedRecentFiles(fileSet);
+        const existingDirs = new Set(data.dirs);
+        const dirMap = buildNormalizedPathMap(data.dirs);
+        const fileMap = buildNormalizedPathMap(data.files);
+        setExpandedDirs((prev) => {
+          let changed = false;
+          const next = new Set<string>();
+          for (const d of prev) {
+            const canonical = dirMap.get(normalizePathKey(d)) ?? d;
+            if (canonical !== d) changed = true;
+            next.add(canonical);
+          }
+          if (changed) {
+            saveExpandedDirs(next);
+            return next;
+          }
+          return prev;
+        });
+        setDoc((prev) => {
+          if (!prev || prev.isDraft || !prev.path) return prev;
+          const canonical = fileMap.get(normalizePathKey(prev.path));
+          if (canonical && canonical !== prev.path) {
+            return { ...prev, path: canonical, name: getBaseName(canonical) || prev.name };
+          }
+          return prev;
+        });
+        if (IS_DESKTOP_APP) {
+          const previousActiveId = tabsStateRef.current.activeTabId;
+          const next = commitTabsState((prev) =>
+            reconcileTabPathsWithIndex(
+              pruneMissingCardsTabs(pruneMissingTimelineTabs(prev, existingDirs), existingDirs),
+              { files: data.files, dirs: data.dirs, kanbanDirs: nextKanbanDirs },
+            ),
+          );
+          if (next.activeTabId !== previousActiveId) {
+            hydrateEditorFromTabRef.current?.(getActiveTab(next));
+          }
+        } else {
+          const timelinePath = activeTimelinePathRef.current;
+          if (timelinePath) {
+            const canonicalTimeline = dirMap.get(normalizePathKey(timelinePath));
+            if (!canonicalTimeline) {
+              setActiveTimelinePath(null);
+              if (samePath(getTimelineFromUrl(), timelinePath)) updateTimelineUrl(null, true);
+            } else if (canonicalTimeline !== timelinePath) {
+              setActiveTimelinePath(canonicalTimeline);
+            }
+          }
+          const cardsPath = activeCardsPathRef.current;
+          if (cardsPath) {
+            const canonicalCards = dirMap.get(normalizePathKey(cardsPath));
+            if (!canonicalCards) {
+              setActiveCardsPath(null);
+              if (samePath(getCardsFromUrl(), cardsPath)) updateCardsUrl(null, true);
+              showToast(() => translate('cards.missingFolder'));
+            } else if (canonicalCards !== cardsPath) {
+              setActiveCardsPath(canonicalCards);
+            }
           }
         }
-        const cardsPath = activeCardsPathRef.current;
-        if (cardsPath) {
-          const canonicalCards = dirMap.get(normalizePathKey(cardsPath));
-          if (!canonicalCards) {
-            setActiveCardsPath(null);
-            if (samePath(getCardsFromUrl(), cardsPath)) updateCardsUrl(null, true);
-            showToast(() => translate('cards.missingFolder'));
-          } else if (canonicalCards !== cardsPath) {
-            setActiveCardsPath(canonicalCards);
+        return data;
+      } catch (err) {
+        if (IS_DESKTOP_APP && mainFolderRef.current !== folderAtStart) {
+          return null;
+        }
+        if (err instanceof ApiError && err.status === 401) {
+          if (!IS_DESKTOP_APP) {
+            handleUnauthorized();
           }
+          return null;
         }
-      }
-      return data;
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        if (!IS_DESKTOP_APP) {
-          handleUnauthorized();
-        }
+        setIndexError(translateError(err, translate('workspace.couldNotLoadTheFileIndex')));
         return null;
+      } finally {
+        if (indexInFlightRef.current?.requestId === requestId) {
+          indexInFlightRef.current = null;
+        }
+        if (!IS_DESKTOP_APP || mainFolderRef.current === folderAtStart) {
+          setIndexLoading(false);
+        }
+        if (indexPendingRef.current && (!IS_DESKTOP_APP || hasMainFolderRef.current)) {
+          indexPendingRef.current = false;
+          void refreshIndexRef.current?.();
+        }
       }
-      setIndexError(translateError(err, translate('workspace.couldNotLoadTheFileIndex')));
-      return null;
-    } finally {
-      setIndexLoading(false);
-    }
+    })();
+    indexInFlightRef.current = { requestId, folder: folderAtStart, promise: run };
+    return run;
   }, [handleUnauthorized, pruneScopedRecentFiles, commitTabsState, setActiveTimelinePath, setActiveCardsPath, showToast]);
   refreshIndexRef.current = refreshIndex;
 
@@ -2354,6 +2385,13 @@ export function App() {
       }
     },
     [snapshotActiveTabView, saveTabRecord, commitTabsState, hydrateEditorFromTab, showToast],
+  );
+
+  const handleReorderDesktopTabs = useCallback(
+    (activeId: string, overId: string) => {
+      commitTabsState((prev) => reorderTabs(prev, activeId, overId));
+    },
+    [commitTabsState],
   );
 
   const clearWebDocument = useCallback(() => {
@@ -3515,23 +3553,39 @@ export function App() {
     window.addEventListener('focus', onFocusOrVisible);
     document.addEventListener('visibilitychange', onFocusOrVisible);
 
-    const pollTimer =
-      IS_DESKTOP_APP && hasMainFolder
-        ? window.setInterval(() => {
-            if (document.visibilityState === 'visible') {
-              void refreshIndex();
-            }
-          }, 5000)
-        : null;
-
     return () => {
       window.removeEventListener('focus', onFocusOrVisible);
       document.removeEventListener('visibilitychange', onFocusOrVisible);
-      if (pollTimer !== null) {
-        window.clearInterval(pollTimer);
-      }
     };
   }, [authState, hasMainFolder, refreshIndex]);
+
+  useEffect(() => {
+    const visibleSidebar = viewport === 'desktop' && sidebarOpen && !focusMode;
+    const prev = prevShowDesktopSidebarRef.current;
+    prevShowDesktopSidebarRef.current = visibleSidebar;
+    if (
+      prev === false &&
+      visibleSidebar &&
+      authState === 'authenticated' &&
+      (!IS_DESKTOP_APP || hasMainFolder)
+    ) {
+      void refreshIndex();
+    }
+  }, [viewport, sidebarOpen, focusMode, authState, hasMainFolder, refreshIndex]);
+
+  useEffect(() => {
+    if (authState !== 'authenticated' || viewport !== 'desktop' || !activeBoardPath) return;
+    return subscribeToFileChanges((paths) => {
+      if (
+        paths.some(
+          (path) =>
+            isMarkdownFileName(path) && isPathInsideDir(path, activeBoardPath),
+        )
+      ) {
+        setBoardRefreshNonce((n) => n + 1);
+      }
+    });
+  }, [authState, viewport, activeBoardPath]);
 
   useEffect(() => {
     const folderPath = visibleCardsPath ?? visibleTimelinePath;
@@ -6634,6 +6688,7 @@ export function App() {
             hasMainFolder={hasMainFolder}
             onSelectTab={(id) => void switchToDesktopTab(id)}
             onCloseTab={(id) => void handleCloseDesktopTab(id)}
+            onReorderTabs={handleReorderDesktopTabs}
             onNewDraftTab={() => void startQuickInbox()}
             onReopenClosedTab={(path, kind) => void handleReopenClosedTab(path, kind)}
           />

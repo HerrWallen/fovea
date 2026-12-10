@@ -467,6 +467,25 @@ export function switchTab(state: TabsState, tabId: string): TabsState {
   };
 }
 
+/**
+ * Reorders open tabs by moving `activeId` to the position of `overId`.
+ * Preserves `activeTabId`, `recentlyClosed`, and all tab objects untouched.
+ */
+export function reorderTabs(state: TabsState, activeId: string, overId: string): TabsState {
+  if (activeId === overId || state.tabs.length <= 1) return state;
+  const fromIdx = state.tabs.findIndex((t) => t.id === activeId);
+  const toIdx = state.tabs.findIndex((t) => t.id === overId);
+  if (fromIdx === -1 || toIdx === -1 || fromIdx === toIdx) return state;
+
+  const nextTabs = state.tabs.slice();
+  const [moved] = nextTabs.splice(fromIdx, 1);
+  nextTabs.splice(toIdx, 0, moved);
+  return {
+    ...state,
+    tabs: nextTabs,
+  };
+}
+
 export function updateTab(
   state: TabsState,
   tabId: string,

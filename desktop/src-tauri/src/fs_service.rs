@@ -1782,24 +1782,66 @@ impl FsService {
         let Ok(entries) = fs::read_dir(current_dir) else {
             return;
         };
+        let current_real_rel = current_dir
+            .strip_prefix(&self.root_real_path)
+            .ok()
+            .map(|p| {
+                p.components()
+                    .map(|c| c.as_os_str().to_string_lossy().to_string())
+                    .collect::<Vec<_>>()
+                    .join("/")
+            })
+            .unwrap_or_default();
+
         for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
+            let file_name = entry.file_name();
+            let name = file_name.to_string_lossy().to_string();
             if name.starts_with('.') {
                 continue;
             }
-            let Ok(real) = fs::canonicalize(entry.path()) else {
-                continue;
-            };
-            if !is_within_root(&self.root_real_path, &real) {
-                continue;
-            }
-            let Ok(meta) = fs::metadata(&real) else {
+            let Ok(ft) = entry.file_type() else {
                 continue;
             };
 
             let mut next_segs = rel_segments.to_vec();
             next_segs.push(name.clone());
             let rel_path = next_segs.join("/");
+
+            // Fast path for regular files and directories (never symlinks or Windows junctions/reparse points).
+            if !ft.is_symlink() && ft.is_file() {
+                let real_rel = if current_real_rel.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{current_real_rel}/{name}")
+                };
+                let inside_assets = is_inside_assets_dir(&rel_path, normalized_assets_dir)
+                    || is_inside_assets_dir(&real_rel, normalized_assets_dir);
+                if if inside_assets {
+                    is_markdown_file(&name)
+                } else {
+                    is_allowed_file(&name)
+                } {
+                    files.push(rel_path);
+                }
+                continue;
+            }
+
+            let (real, is_dir, is_file) = if !ft.is_symlink() && ft.is_dir() {
+                (current_dir.join(&file_name), true, false)
+            } else {
+                // Safe path for symlinks, Windows junctions, and other reparse points.
+                let Ok(real) = fs::canonicalize(entry.path()) else {
+                    continue;
+                };
+                if !is_within_root(&self.root_real_path, &real) {
+                    continue;
+                }
+                let Ok(meta) = fs::metadata(&real) else {
+                    continue;
+                };
+                (real, meta.is_dir(), meta.is_file())
+            };
+
             let real_rel = real
                 .strip_prefix(&self.root_real_path)
                 .ok()
@@ -1813,28 +1855,40 @@ impl FsService {
             let inside_assets = is_inside_assets_dir(&rel_path, normalized_assets_dir)
                 || (!real_rel.is_empty() && is_inside_assets_dir(&real_rel, normalized_assets_dir));
 
-            if meta.is_dir() {
+            if is_dir {
                 if !visited.insert(real.clone()) {
                     continue;
                 }
-                if !inside_assets
-                    || self.has_markdown_files_recursive(&real, &mut HashSet::new())
-                {
+                if !inside_assets {
                     dirs.push(rel_path.clone());
+                    if self.is_kanban_dir_real(&real) {
+                        kanban_dirs.push(rel_path);
+                    }
+                    self.walk_index(
+                        &real,
+                        &next_segs,
+                        normalized_assets_dir,
+                        visited,
+                        dirs,
+                        files,
+                        kanban_dirs,
+                    );
+                } else {
+                    let files_before = files.len();
+                    self.walk_index(
+                        &real,
+                        &next_segs,
+                        normalized_assets_dir,
+                        visited,
+                        dirs,
+                        files,
+                        kanban_dirs,
+                    );
+                    if files.len() > files_before {
+                        dirs.push(rel_path);
+                    }
                 }
-                if !inside_assets && self.is_kanban_dir_real(&real) {
-                    kanban_dirs.push(rel_path);
-                }
-                self.walk_index(
-                    &real,
-                    &next_segs,
-                    normalized_assets_dir,
-                    visited,
-                    dirs,
-                    files,
-                    kanban_dirs,
-                );
-            } else if meta.is_file()
+            } else if is_file
                 && if inside_assets {
                     is_markdown_file(&name)
                 } else {
@@ -5170,5 +5224,82 @@ mod tests {
         let ads_err = svc.read_file("note.md:stream.md").unwrap_err();
         assert_eq!(ads_err.status, 403);
         assert_eq!(ads_err.code, "forbidden_path");
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn list_index_blocks_windows_junction_escape_and_cycle() {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+        let root_tmp = tempfile::tempdir().unwrap();
+        let outside_tmp = tempfile::tempdir().unwrap();
+        fs::write(outside_tmp.path().join("outside.md"), "# outside").unwrap();
+
+        let root_real = fs::canonicalize(root_tmp.path()).unwrap();
+        fs::create_dir_all(root_real.join("notes")).unwrap();
+        fs::write(root_real.join("notes").join("ok.md"), "# ok").unwrap();
+
+        // 1. Junction pointing outside root
+        let escape_junction = root_real.join("escape");
+        let s1 = std::process::Command::new("cmd.exe")
+            .args(["/C", "mklink", "/J"])
+            .arg(&escape_junction)
+            .arg(outside_tmp.path())
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .unwrap();
+        assert!(s1.success());
+
+        // 2. Junction pointing back to root (cycle)
+        let cycle_junction = root_real.join("notes").join("loop");
+        let s2 = std::process::Command::new("cmd.exe")
+            .args(["/C", "mklink", "/J"])
+            .arg(&cycle_junction)
+            .arg(&root_real)
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .unwrap();
+        assert!(s2.success());
+
+        let svc = FsService::new(root_real);
+        let idx = svc.list_index("", "attachments").unwrap();
+        assert_eq!(idx.files, vec!["notes/ok.md"]);
+        assert_eq!(idx.dirs, vec!["notes"]);
+    }
+
+    #[test]
+    fn list_index_preserves_assets_dir_branch_visibility() {
+        let root_tmp = tempfile::tempdir().unwrap();
+        let root_real = fs::canonicalize(root_tmp.path()).unwrap();
+
+        // Sibling branches inside attachments: one with deep markdown, one with only images
+        fs::create_dir_all(root_real.join("attachments/with-md/deep")).unwrap();
+        fs::write(root_real.join("attachments/with-md/deep/note.md"), "# note").unwrap();
+        fs::write(root_real.join("attachments/with-md/pic.png"), "png").unwrap();
+
+        fs::create_dir_all(root_real.join("attachments/only-images")).unwrap();
+        fs::write(root_real.join("attachments/only-images/a.png"), "png").unwrap();
+        fs::write(root_real.join("attachments/only-images/info.txt"), "txt").unwrap();
+
+        // Regular folder with file-extension-like name
+        fs::create_dir_all(root_real.join("folder.v1")).unwrap();
+        fs::write(root_real.join("folder.v1/doc.md"), "# doc").unwrap();
+
+        let svc = FsService::new(root_real);
+        let idx = svc.list_index("", "attachments").unwrap();
+        assert_eq!(
+            idx.dirs,
+            vec![
+                "attachments",
+                "attachments/with-md",
+                "attachments/with-md/deep",
+                "folder.v1"
+            ]
+        );
+        assert_eq!(
+            idx.files,
+            vec!["attachments/with-md/deep/note.md", "folder.v1/doc.md"]
+        );
     }
 }
