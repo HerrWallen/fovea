@@ -1,7 +1,7 @@
 <div align="center">
   <img src="web/public/icon.svg" alt="Fovea logo" width="72" />
   <h1>Fovea</h1>
-  <p><strong>A calm, simple Markdown editor for your own plain-text files — available as a macOS desktop app and a self-hosted web app / PWA.</strong></p>
+  <p><strong>A calm, simple Markdown editor for your own plain-text files — available as a macOS and Windows desktop app and a self-hosted web app / PWA.</strong></p>
 </div>
 
 ![Fovea across different color palettes](docs/screenshots/FoveaScreenshot.png)
@@ -20,7 +20,7 @@ The **fovea** (*fovea centralis*) is the tiny spot at the center of the human ey
 - **Live-view Markdown editor & Reading Mode:** Write in a clean live-view editor with autosave, or switch to Reading Mode (`⌘/Ctrl+E`) with collapsible sections. Includes focus and typewriter mode, smooth cursor, callouts, tables, and an image lightbox.
 - **Your files, your folder:** Works directly on a folder of `.md` files (compatible with standard Markdown and Obsidian), watches for external changes on disk, and includes a trash bin with undo.
 - **Handy built-in tools:** Kanban boards, Excalidraw sketches, Markdown templates (`{{date}}`, `{{time}}`, `{{title}}`), a Timeline view, quick and full-text search, and built-in image and PDF viewing.
-- **Desktop + Web / PWA:** Run it as a native macOS desktop app (Tauri v2) with tabs, or self-host it with Docker as a web app and mobile PWA for quick capture on the go.
+- **Desktop + Web / PWA:** Run it as a native desktop app for macOS and Windows (Tauri v2) with tabs, or self-host it with Docker as a web app and mobile PWA for quick capture on the go.
 - **Themes & languages:** Switch between light and dark mode, pick from multiple color palettes, and use the interface in English or Swedish.
 - **Optional AI prompt bar:** Off by default. If you want it, you can connect Gemini, OpenAI, OpenRouter, or a local Ollama instance.
 
@@ -47,6 +47,12 @@ To open it:
 
 3. Open Fovea normally.
 
+### Windows desktop app
+
+Download the latest `Fovea_*_x64-setup.exe` installer from [GitHub Releases](https://github.com/HerrWallen/fovea/releases) and run it.
+
+Because the installer is not code-signed, Windows SmartScreen may show a warning on first run. Click **More info** → **Run anyway** to install Fovea.
+
 ### Self-hosting with Docker
 
 Fovea ships with [`compose.yaml`](compose.yaml) and [`.env.example`](.env.example), and publishes multi-arch images (`linux/amd64`, `linux/arm64`) to `ghcr.io/herrwallen/fovea:latest`.
@@ -67,7 +73,7 @@ Fovea ships with [`compose.yaml`](compose.yaml) and [`.env.example`](.env.exampl
 
 ### Local development & building from source
 
-Requires **Node.js 22+** (and **Rust** + **Xcode Command Line Tools** if building the macOS desktop app).
+Requires **Node.js 22+** (and **Rust** + **Xcode Command Line Tools** on macOS, or **Visual Studio C++ Build Tools** on Windows, if building the desktop app).
 
 ```bash
 npm install
@@ -75,16 +81,16 @@ npm install
 # Run the web app (server + client) in development mode
 npm run dev
 
-# Run the macOS desktop app in development mode
+# Run the desktop app in development mode
 npm run desktop:dev
 
-# Build the macOS desktop app
+# Build the desktop app
 npm run desktop:build
 ```
 
 ## Tech stack
 
-TypeScript fullstack with **Node.js (Fastify)**, **React**, **Vite**, and **CodeMirror 6**, plus **Tauri v2 (Rust)** for the macOS desktop app.
+TypeScript fullstack with **Node.js (Fastify)**, **React**, **Vite**, and **CodeMirror 6**, plus **Tauri v2 (Rust)** for the macOS and Windows desktop apps.
 
 ## Links & license
 
