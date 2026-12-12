@@ -1,4 +1,5 @@
 import { isExternalUrl, resolveImageSrc } from '../lib/markdown-image';
+import { requestExcalidrawPreview } from '../lib/excalidraw-preview';
 import { LocalizedWidget, setEditorLanguage } from './uiLanguage';
 import { translate } from '../i18n/translations';
 import { syntaxTree } from '@codemirror/language';
@@ -39,10 +40,16 @@ export const excalidrawVersionsField = StateField.define<Record<string, string>>
 export interface LivePreviewOptions {
   /** Current open document path (used to resolve relative image paths). */
   getFilePath: () => string;
+  /** Stable key for the current Huvudmapp / workspace root (isolates preview cache). */
+  getRootKey?: () => string;
+  /** Known indexed files (used for deterministic wikilink sketch resolution). */
+  getKnownFiles?: () => readonly string[];
   /** Callback when user clicks a [[wikilink]] in Live Preview. */
   onOpenWikiLink?: (target: string) => void;
   /** Callback when user clicks a relative Markdown link in Live Preview. */
   onOpenMarkdownLink?: (href: string) => void;
+  /** Callback when user clicks an embedded local Excalidraw sketch (exact resolved path). */
+  onOpenExcalidrawPath?: (resolvedPath: string) => void;
   /** Whether clicking relative Markdown links is enabled (desktop editor only). */
   canOpenMarkdownLink?: () => boolean;
   /** Callback when user clicks a loaded image in Live Preview to open Lightbox. */
@@ -342,6 +349,173 @@ class ImageWidget extends LocalizedWidget {
 
     container.appendChild(img);
     return container;
+  }
+
+  ignoreEvent(): boolean {
+    return true;
+  }
+}
+
+class ExcalidrawJsonPreviewWidget extends LocalizedWidget {
+  private cleanups = new WeakMap<HTMLElement, () => void>();
+
+  constructor(
+    private readonly rootKey: string,
+    private readonly resolvedPath: string,
+    private readonly version: string | undefined,
+    private readonly alt: string,
+    private readonly onOpenSketch?: () => void,
+    private readonly onOpenImage?: (src: string, alt: string) => void,
+  ) {
+    super();
+  }
+
+  eq(other: ExcalidrawJsonPreviewWidget): boolean {
+    if (this.language !== other.language) return false;
+    return (
+      this.rootKey === other.rootKey &&
+      this.resolvedPath === other.resolvedPath &&
+      this.version === other.version &&
+      this.alt === other.alt &&
+      Boolean(this.onOpenSketch) === Boolean(other.onOpenSketch)
+    );
+  }
+
+  toDOM(): HTMLElement {
+    const container = document.createElement('span');
+    container.className = 'cm-md-image-wrap cm-md-sketch-preview-wrap';
+
+    const loadingLabel = document.createElement('span');
+    loadingLabel.className = 'cm-md-sketch-loading';
+    loadingLabel.textContent = translate('excalidraw.renderingPreview');
+    container.appendChild(loadingLabel);
+
+    const controller = new AbortController();
+    let releaseBlob: (() => void) | null = null;
+    let observer: IntersectionObserver | null = null;
+    let started = false;
+
+    const showError = (msg: string) => {
+      container.textContent = '';
+      container.classList.add('cm-md-image-error', 'cm-md-sketch-error');
+      const label = document.createElement('span');
+      label.textContent = msg;
+      container.appendChild(label);
+      if (this.onOpenSketch) {
+        container.classList.add('cm-md-image-clickable');
+        container.title = translate('livePreview.clickToOpenSketch', {
+          value1: this.alt || this.resolvedPath,
+        });
+        container.onclick = (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          this.onOpenSketch?.();
+        };
+      }
+    };
+
+    const startRender = (priority: 'high' | 'normal') => {
+      if (started || controller.signal.aborted) return;
+      started = true;
+      void requestExcalidrawPreview({
+        rootKey: this.rootKey,
+        filePath: this.resolvedPath,
+        expectedEtag: this.version,
+        priority,
+        signal: controller.signal,
+      }).then((res) => {
+        if (controller.signal.aborted) {
+          if (res.ok) res.release();
+          return;
+        }
+        if (!res.ok) {
+          if (res.reason === 'aborted') return;
+          showError(
+            res.message ||
+              translate('excalidraw.brokenJsonPreviewNamed', {
+                value1: this.alt || this.resolvedPath,
+              }),
+          );
+          return;
+        }
+        releaseBlob = res.release;
+        const img = document.createElement('img');
+        img.src = res.blobUrl;
+        img.alt = this.alt;
+        img.className = 'cm-md-image cm-md-image-excalidraw';
+        img.decoding = 'async';
+
+        img.addEventListener('error', () => {
+          showError(
+            translate('excalidraw.brokenJsonPreviewNamed', {
+              value1: this.alt || this.resolvedPath,
+            }),
+          );
+        });
+
+        if (this.onOpenSketch) {
+          img.classList.add('cm-md-image-clickable');
+          img.title = translate('livePreview.clickToOpenSketch', {
+            value1: this.alt || translate('livePreview.sketch'),
+          });
+          img.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            this.onOpenSketch?.();
+          });
+        } else if (this.onOpenImage) {
+          img.classList.add('cm-md-image-clickable');
+          img.title = this.alt
+            ? translate('livePreview.clickToEnlarge', { value1: this.alt })
+            : translate('livePreview.clickToEnlarge2');
+          img.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            this.onOpenImage?.(res.blobUrl, this.alt);
+          });
+        }
+
+        container.textContent = '';
+        container.classList.remove('cm-md-image-error', 'cm-md-sketch-error');
+        container.appendChild(img);
+      });
+    };
+
+    if (typeof IntersectionObserver !== 'undefined') {
+      observer = new IntersectionObserver(
+        (entries) => {
+          if (entries.some((entry) => entry.isIntersecting)) {
+            observer?.disconnect();
+            observer = null;
+            startRender('high');
+          }
+        },
+        { rootMargin: '240px' },
+      );
+      observer.observe(container);
+    } else {
+      startRender('normal');
+    }
+
+    this.cleanups.set(container, () => {
+      controller.abort();
+      observer?.disconnect();
+      observer = null;
+      if (releaseBlob) {
+        releaseBlob();
+        releaseBlob = null;
+      }
+    });
+
+    return container;
+  }
+
+  destroy(dom: HTMLElement): void {
+    const cleanup = this.cleanups.get(dom);
+    if (cleanup) {
+      cleanup();
+      this.cleanups.delete(dom);
+    }
   }
 
   ignoreEvent(): boolean {
@@ -898,36 +1072,50 @@ function buildLivePreviewDecorations(
       }
 
       // 2d. Obsidian image embeds: ![[image.png]] or ![[image.png|400]]
+      const rootKey = options.getRootKey?.() ?? 'default';
+      const knownFiles = options.getKnownFiles?.();
+      const canOpenDesktopLink = options.canOpenMarkdownLink?.() ?? true;
+
       const wikiImgRe = /!\[\[([^\]]+)\]\]/g;
       let wImg: RegExpExecArray | null;
       while ((wImg = wikiImgRe.exec(text)) !== null) {
         const mFrom = line.from + wImg.index;
         const mTo = mFrom + wImg[0].length;
         if (isInsideCode(mFrom, mTo)) continue;
-        const resolved = resolveImageSrc(wImg[1], currentFilePath, excalidrawVersions);
+        const resolved = resolveImageSrc(wImg[1], currentFilePath, excalidrawVersions, {
+          isWikiEmbed: true,
+          knownFiles,
+        });
         if (!resolved) continue;
         const alt = wImg[1].split('|')[0].trim();
-        const clickHandler =
-          resolved.isExcalidraw &&
-          options.onOpenMarkdownLink &&
-          (options.canOpenMarkdownLink?.() ?? true)
-            ? () => options.onOpenMarkdownLink?.(resolved.rawHref)
-            : options.onOpenImage;
+        const openSketchHandler =
+          resolved.isExcalidraw && canOpenDesktopLink
+            ? resolved.resolvedPath && options.onOpenExcalidrawPath
+              ? () => options.onOpenExcalidrawPath?.(resolved.resolvedPath!)
+              : options.onOpenMarkdownLink
+                ? () => options.onOpenMarkdownLink?.(resolved.rawHref)
+                : undefined
+            : undefined;
+        const widget: WidgetType =
+          resolved.isExcalidrawJson && resolved.resolvedPath
+            ? new ExcalidrawJsonPreviewWidget(
+                rootKey,
+                resolved.resolvedPath,
+                resolved.version,
+                alt,
+                openSketchHandler,
+                options.onOpenImage,
+              )
+            : new ImageWidget(
+                resolved.src,
+                alt,
+                openSketchHandler ?? options.onOpenImage,
+                resolved.isExcalidraw,
+              );
         if (!isSelectionOverlapping(state, mFrom, mTo)) {
-          addReplace(
-            mFrom,
-            mTo,
-            Decoration.replace({
-              widget: new ImageWidget(resolved.src, alt, clickHandler, resolved.isExcalidraw),
-            }),
-          );
+          addReplace(mFrom, mTo, Decoration.replace({ widget }));
         } else {
-          decos.push(
-            Decoration.widget({
-              widget: new ImageWidget(resolved.src, alt, clickHandler, resolved.isExcalidraw),
-              side: 1,
-            }).range(mTo),
-          );
+          decos.push(Decoration.widget({ widget, side: 1 }).range(mTo));
         }
       }
 
@@ -938,30 +1126,40 @@ function buildLivePreviewDecorations(
         const mFrom = line.from + mImg.index;
         const mTo = mFrom + mImg[0].length;
         if (isInsideCode(mFrom, mTo)) continue;
-        const resolved = resolveImageSrc(mImg[2], currentFilePath, excalidrawVersions);
+        const resolved = resolveImageSrc(mImg[2], currentFilePath, excalidrawVersions, {
+          isWikiEmbed: false,
+          knownFiles,
+        });
         if (!resolved) continue;
         const alt = mImg[1] || mImg[2];
-        const clickHandler =
-          resolved.isExcalidraw &&
-          options.onOpenMarkdownLink &&
-          (options.canOpenMarkdownLink?.() ?? true)
-            ? () => options.onOpenMarkdownLink?.(resolved.rawHref)
-            : options.onOpenImage;
+        const openSketchHandler =
+          resolved.isExcalidraw && canOpenDesktopLink
+            ? resolved.resolvedPath && options.onOpenExcalidrawPath
+              ? () => options.onOpenExcalidrawPath?.(resolved.resolvedPath!)
+              : options.onOpenMarkdownLink
+                ? () => options.onOpenMarkdownLink?.(resolved.rawHref)
+                : undefined
+            : undefined;
+        const widget: WidgetType =
+          resolved.isExcalidrawJson && resolved.resolvedPath
+            ? new ExcalidrawJsonPreviewWidget(
+                rootKey,
+                resolved.resolvedPath,
+                resolved.version,
+                alt,
+                openSketchHandler,
+                options.onOpenImage,
+              )
+            : new ImageWidget(
+                resolved.src,
+                alt,
+                openSketchHandler ?? options.onOpenImage,
+                resolved.isExcalidraw,
+              );
         if (!isSelectionOverlapping(state, mFrom, mTo)) {
-          addReplace(
-            mFrom,
-            mTo,
-            Decoration.replace({
-              widget: new ImageWidget(resolved.src, alt, clickHandler, resolved.isExcalidraw),
-            }),
-          );
+          addReplace(mFrom, mTo, Decoration.replace({ widget }));
         } else {
-          decos.push(
-            Decoration.widget({
-              widget: new ImageWidget(resolved.src, alt, clickHandler, resolved.isExcalidraw),
-              side: 1,
-            }).range(mTo),
-          );
+          decos.push(Decoration.widget({ widget, side: 1 }).range(mTo));
         }
       }
 

@@ -1,5 +1,12 @@
 import { translate } from '../i18n/translations';
-import { EXCALIDRAW_EXTENSION, MAX_EXCALIDRAW_FILE_BYTES, isExcalidrawFileName } from './file-types';
+import {
+  EXCALIDRAW_JSON_EXTENSION,
+  EXCALIDRAW_SVG_EXTENSION,
+  MAX_EXCALIDRAW_FILE_BYTES,
+  isExcalidrawFileName,
+  isExcalidrawSvgFileName,
+} from './file-types';
+import { normalizePathKey } from './path-normalize';
 import { getBaseName, getParentDir } from './storage';
 
 export type ExcalidrawOpenMode = 'modal' | 'tab';
@@ -163,13 +170,26 @@ export function resolveExactExcalidrawTarget(
   return isExcalidrawFileName(resolved) ? resolved : null;
 }
 
+export function getExcalidrawFileExtension(
+  fileName: string,
+): typeof EXCALIDRAW_JSON_EXTENSION | typeof EXCALIDRAW_SVG_EXTENSION {
+  return isExcalidrawSvgFileName(fileName) ? EXCALIDRAW_SVG_EXTENSION : EXCALIDRAW_JSON_EXTENSION;
+}
+
 export function stripExcalidrawExtension(fileName: string): string {
   const base = getBaseName(fileName);
+  const lower = base.toLowerCase();
   if (
-    base.toLowerCase().endsWith(EXCALIDRAW_EXTENSION) &&
-    base.length > EXCALIDRAW_EXTENSION.length
+    lower.endsWith(EXCALIDRAW_SVG_EXTENSION) &&
+    base.length > EXCALIDRAW_SVG_EXTENSION.length
   ) {
-    return base.slice(0, -EXCALIDRAW_EXTENSION.length);
+    return base.slice(0, -EXCALIDRAW_SVG_EXTENSION.length);
+  }
+  if (
+    lower.endsWith(EXCALIDRAW_JSON_EXTENSION) &&
+    base.length > EXCALIDRAW_JSON_EXTENSION.length
+  ) {
+    return base.slice(0, -EXCALIDRAW_JSON_EXTENSION.length);
   }
   return base;
 }
@@ -179,14 +199,129 @@ export function formatSketchCopyBaseName(filePath: string): string {
   return stem.endsWith('-kopia') ? stem : `${stem}-kopia`;
 }
 
+export function formatSketchCopyFileName(filePath: string): string {
+  return `${formatSketchCopyBaseName(filePath)}${getExcalidrawFileExtension(filePath)}`;
+}
+
 /**
- * Filters unsafe embedded frame elements (such as `iframe`) when restoring an
- * Excalidraw scene from disk, preserving standard drawing, text, and image nodes.
+ * Resolves a wikilink target (`[[target|alias]]` or `![[target|alias]]`) to an exact
+ * Excalidraw file path so rendering and click handling always target the exact same file.
  */
-export function sanitizeLoadedExcalidrawElements<T extends { type?: string }>(
-  elements: readonly T[],
-): T[] {
-  return elements.filter((el) => el && el.type !== 'iframe');
+export function resolveWikiSketchTarget(
+  sourceFilePath: string,
+  rawTarget: string,
+  knownFiles?: readonly string[],
+): string | null {
+  let clean = rawTarget.trim();
+  if (!clean) return null;
+  const pipeIdx = clean.indexOf('|');
+  if (pipeIdx !== -1) {
+    clean = clean.slice(0, pipeIdx).trim();
+  }
+  const hashIdx = clean.indexOf('#');
+  if (hashIdx !== -1) {
+    clean = clean.slice(0, hashIdx).trim();
+  }
+  if (
+    !clean ||
+    clean.startsWith('/') ||
+    clean.startsWith('//') ||
+    /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(clean)
+  ) {
+    return null;
+  }
+
+  // Decode percent-encoding if present, fall back to literal string for raw Obsidian names with spaces
+  let decoded = clean;
+  try {
+    decoded = decodeURIComponent(clean);
+  } catch {
+    decoded = clean;
+  }
+
+  const exactRel = resolveExactExcalidrawTarget(sourceFilePath, clean);
+  const fileList = knownFiles && knownFiles.length > 0 ? knownFiles : null;
+  if (!fileList) {
+    return exactRel;
+  }
+
+  const byNormPath = new Map<string, string>();
+  for (const file of fileList) {
+    if (isExcalidrawFileName(file)) {
+      byNormPath.set(normalizePathKey(file), file);
+    }
+  }
+
+  if (exactRel) {
+    const exactMatch = byNormPath.get(normalizePathKey(exactRel));
+    if (exactMatch) return exactMatch;
+  }
+
+  // Root-relative explicit path (e.g. `![[folder/skiss.excalidraw]]`)
+  const rootRel = resolveExactExcalidrawTarget('', clean);
+  if (rootRel) {
+    const rootMatch = byNormPath.get(normalizePathKey(rootRel));
+    if (rootMatch) return rootMatch;
+  }
+
+  // Single-segment basename lookup in knownFiles (only when no `/` is present)
+  if (!decoded.includes('/') && !decoded.includes('\\') && isExcalidrawFileName(decoded)) {
+    const wantedBase = normalizePathKey(decoded);
+    const parentDir = getParentDir(sourceFilePath);
+    const matches: string[] = [];
+    for (const file of fileList) {
+      if (!isExcalidrawFileName(file)) continue;
+      if (normalizePathKey(getBaseName(file)) === wantedBase) {
+        matches.push(file);
+      }
+    }
+    if (matches.length === 1) {
+      return matches[0];
+    }
+    if (matches.length > 1) {
+      const sameDirMatch = matches.find((m) => normalizePathKey(getParentDir(m)) === normalizePathKey(parentDir));
+      if (sameDirMatch) return sameDirMatch;
+      // Deterministic shortest-then-lexicographical tie-breaker so render & click always agree
+      const sorted = matches.slice().sort((a, b) => a.length - b.length || a.localeCompare(b));
+      return sorted[0];
+    }
+  }
+
+  return exactRel;
+}
+
+const SAFE_EXCALIDRAW_LINK_SCHEME_RE = /^(?:https?|mailto):/i;
+const ANY_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+
+export function isSafeExcalidrawLink(rawLink: unknown): boolean {
+  if (typeof rawLink !== 'string') return false;
+  // Strip ASCII control characters and whitespace before scheme inspection
+  const cleaned = rawLink.replace(/[\u0000-\u001f\u007f]+/g, '').trim();
+  if (!cleaned) return true;
+  if (cleaned.startsWith('//')) return false;
+  if (ANY_SCHEME_RE.test(cleaned)) {
+    return SAFE_EXCALIDRAW_LINK_SCHEME_RE.test(cleaned);
+  }
+  return true;
+}
+
+/**
+ * Filters unsafe embedded frame elements (such as `iframe`) and neutralizes unsafe link URL
+ * schemes when restoring an Excalidraw scene from disk, preserving standard drawing, text, and image nodes.
+ */
+export function sanitizeLoadedExcalidrawElements<
+  T extends { type?: string; link?: string | null },
+>(elements: readonly T[]): T[] {
+  const result: T[] = [];
+  for (const el of elements) {
+    if (!el || el.type === 'iframe' || el.type === 'embeddable') continue;
+    if (typeof el.link === 'string' && !isSafeExcalidrawLink(el.link)) {
+      result.push({ ...el, link: null });
+    } else {
+      result.push(el);
+    }
+  }
+  return result;
 }
 
 export function formatNowSketchBaseName(now = new Date()): string {

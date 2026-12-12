@@ -671,6 +671,7 @@ struct CreateExcalidrawBody {
     dir: Option<String>,
     name: Option<String>,
     base_name: Option<String>,
+    ext: Option<String>,
     content: Option<serde_json::Value>,
 }
 
@@ -690,10 +691,11 @@ async fn create_excalidraw_handler(
         }
     };
     let (svc, inbox_dir, _) = to_api_result(state.get_service_and_dirs())?;
-    let res = to_api_result(svc.create_excalidraw(
+    let res = to_api_result(svc.create_excalidraw_with_ext(
         body.dir.as_deref().unwrap_or(""),
         body.name.as_deref(),
         body.base_name.as_deref().unwrap_or(""),
+        body.ext.as_deref(),
         content.as_deref(),
         &inbox_dir,
     ))?;
@@ -1134,10 +1136,15 @@ mod tests {
             (
                 r#"{"dir":"inbox","name":"Flöde/Plan.EXCALIDRAW.SVG"}"#,
                 StatusCode::CREATED,
-                Some("Flöde-Plan.excalidraw.svg"),
+                Some("Flöde-Plan.excalidraw"),
             ),
             (
                 r#"{"dir":"inbox","name":"Flöde-Plan"}"#,
+                StatusCode::CONFLICT,
+                None,
+            ),
+            (
+                r#"{"dir":"inbox","name":"Flöde-Plan.excalidraw"}"#,
                 StatusCode::CONFLICT,
                 None,
             ),
@@ -1161,7 +1168,7 @@ mod tests {
                 assert_eq!(body["error"], "already_exists");
                 assert_eq!(
                     body["message"],
-                    "Filen \"Flöde-Plan.excalidraw.svg\" finns redan."
+                    "Filen \"Flöde-Plan.excalidraw\" finns redan."
                 );
                 continue;
             }
@@ -1169,7 +1176,7 @@ mod tests {
             if let Some(expected_name) = expected_name {
                 assert_eq!(name, expected_name);
             } else {
-                assert!(name.starts_with("Skiss-") && name.ends_with(".excalidraw.svg"));
+                assert!(name.starts_with("Skiss-") && name.ends_with(".excalidraw"));
             }
             assert_eq!(body["path"], format!("inbox/{name}"));
             assert!(dir.path().join("inbox").join(name).is_file());

@@ -1,6 +1,8 @@
 export type FileCategory = 'markdown' | 'text' | 'log' | 'image' | 'pdf' | 'excalidraw';
 
-export const EXCALIDRAW_EXTENSION = '.excalidraw.svg';
+export const EXCALIDRAW_JSON_EXTENSION = '.excalidraw';
+export const EXCALIDRAW_SVG_EXTENSION = '.excalidraw.svg';
+export const EXCALIDRAW_EXTENSION = EXCALIDRAW_JSON_EXTENSION;
 export const MAX_TEXT_FILE_BYTES = 2 * 1024 * 1024;
 export const MAX_IMAGE_FILE_BYTES = 25 * 1024 * 1024;
 export const MAX_PDF_FILE_BYTES = 50 * 1024 * 1024;
@@ -16,11 +18,18 @@ export function getFileExtension(fileName: string): string {
   const baseIdx = fileName.lastIndexOf('/');
   const base = baseIdx === -1 ? fileName : fileName.slice(baseIdx + 1);
   if (base.startsWith('.')) return '';
+  const lower = base.toLowerCase();
   if (
-    base.toLowerCase().endsWith(EXCALIDRAW_EXTENSION) &&
-    base.length > EXCALIDRAW_EXTENSION.length
+    lower.endsWith(EXCALIDRAW_SVG_EXTENSION) &&
+    base.length > EXCALIDRAW_SVG_EXTENSION.length
   ) {
-    return base.slice(base.length - EXCALIDRAW_EXTENSION.length);
+    return base.slice(base.length - EXCALIDRAW_SVG_EXTENSION.length);
+  }
+  if (
+    lower.endsWith(EXCALIDRAW_JSON_EXTENSION) &&
+    base.length > EXCALIDRAW_JSON_EXTENSION.length
+  ) {
+    return base.slice(base.length - EXCALIDRAW_JSON_EXTENSION.length);
   }
   const dotIdx = base.lastIndexOf('.');
   if (dotIdx <= 0) return '';
@@ -29,7 +38,7 @@ export function getFileExtension(fileName: string): string {
 
 export function getFileCategory(fileName: string): FileCategory | null {
   const ext = getFileExtension(fileName).toLowerCase();
-  if (ext === EXCALIDRAW_EXTENSION) return 'excalidraw';
+  if (ext === EXCALIDRAW_JSON_EXTENSION || ext === EXCALIDRAW_SVG_EXTENSION) return 'excalidraw';
   if (ext === '.md') return 'markdown';
   if (EDITABLE_TEXT_EXTS.has(ext)) return 'text';
   if (READONLY_TEXT_EXTS.has(ext)) return 'log';
@@ -40,6 +49,14 @@ export function getFileCategory(fileName: string): FileCategory | null {
 
 export function isExcalidrawFileName(fileName: string): boolean {
   return getFileCategory(fileName) === 'excalidraw';
+}
+
+export function isExcalidrawJsonFileName(fileName: string): boolean {
+  return getFileExtension(fileName).toLowerCase() === EXCALIDRAW_JSON_EXTENSION;
+}
+
+export function isExcalidrawSvgFileName(fileName: string): boolean {
+  return getFileExtension(fileName).toLowerCase() === EXCALIDRAW_SVG_EXTENSION;
 }
 
 export function isMarkdownFileName(fileName: string): boolean {

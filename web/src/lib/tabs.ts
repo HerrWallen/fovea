@@ -1,5 +1,5 @@
 import { translate } from '../i18n/translations';
-import type { FileCategory, TextFormatMeta } from './file-types';
+import { getFileCategory, type FileCategory, type TextFormatMeta } from './file-types';
 import {
   buildNormalizedPathMap,
   normalizePathKey,
@@ -157,6 +157,14 @@ export function findTabByCardsPath(state: TabsState, dirPath: string): TabDocSta
   return state.tabs.find((t) => t.kind === 'cards' && samePath(t.path, dirPath));
 }
 
+function resolveTabFileCategory(
+  fileName: string,
+  fallback?: FileCategory,
+): FileCategory | undefined {
+  const computed = fileName ? getFileCategory(fileName) : null;
+  return computed ?? fallback;
+}
+
 function makeSavedTab(id: string, doc: NewTabDocInput): TabDocState {
   return {
     id,
@@ -167,7 +175,7 @@ function makeSavedTab(id: string, doc: NewTabDocInput): TabDocState {
     mtime: doc.mtime,
     birthtime: doc.birthtime,
     size: doc.size,
-    fileCategory: doc.fileCategory,
+    fileCategory: resolveTabFileCategory(doc.name || doc.path, doc.fileCategory),
     readOnly: doc.readOnly,
     encodingWarning: doc.encodingWarning,
     hasBom: doc.hasBom,

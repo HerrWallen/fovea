@@ -224,6 +224,15 @@ describe('Cards view', () => {
     expect(html).toContain('Text after the image.');
     expect(html).not.toMatch(/<svg[^>]*photo|track\.gif|other\.png|outside\.png/);
   });
+
+  it('renders a discreet sketch placeholder for .excalidraw cards without triggering client rendering', () => {
+    const html = renderReady([
+      card('Kontroller', { firstImage: 'skiss.excalidraw', excerpt: 'Kort text.' }),
+    ]);
+    expect(html).toContain('cards-sketch-placeholder');
+    expect(html).toContain('skiss');
+    expect(html).not.toMatch(/<img\b/);
+  });
 });
 
 it('locks the Cards view name dialog to the context folder and file mode', () => {
@@ -255,14 +264,19 @@ describe('Cards Markdown rendering', () => {
       '---', '',
       '![Tracking](https://example.test/a.gif) ![Remote](http://example.test/a.gif)',
       '![Inline](data:image/gif;base64,abc) ![[//example.test/a.gif]] ![[<https://example.test/hidden.gif>]]',
-      '![Local](../assets/figure.svg) ![[sketch.excalidraw|drawing]]', '',
+      '![Local](../assets/figure.svg) ![[sketch.excalidraw.svg|drawing]] ![[diagram.excalidraw|json]]', '',
       '<script>alert(1)</script>', '', '<img src="https://example.test/raw.gif">', '',
       '<iframe src="https://example.test/"></iframe>',
     ].join('\n')));
-    expect(resolve.mock.calls.map(([href]) => href)).toEqual(['../assets/figure.svg', 'sketch.excalidraw']);
+    expect(resolve.mock.calls.map(([href]) => href)).toEqual([
+      '../assets/figure.svg',
+      'sketch.excalidraw.svg',
+      'diagram.excalidraw',
+    ]);
     expect(html.match(/<img\b/g)).toHaveLength(2);
     expect(html.match(/loading="lazy"/g)).toHaveLength(2);
     expect(html.match(/decoding="async"/g)).toHaveLength(2);
+    expect(html).toContain('reading-sketch-loading');
     expect(html).toContain('/api/asset?');
     expect(html).toContain('figure.svg');
     expect(html).toContain('<hr/>');

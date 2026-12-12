@@ -2,6 +2,13 @@
 
 User-facing highlights for each release of Fovea.
 
+## 0.1.59
+
+- Made plain `.excalidraw` JSON the default format for new sketches, with client-rendered light-mode previews in Markdown and Reading Mode, automatic updates when files change on disk, one-click clean SVG export, and safe conversion and fallback decoding for legacy `.excalidraw.svg` files.
+- Added horizontal drag-and-drop tab reordering in the desktop tab bar.
+- Reduced idle CPU usage in the Windows desktop app by removing unnecessary background file-index polling and optimizing directory traversal.
+- Added themed fading scrollbars and left-aligned tab overview / new tab controls on Windows.
+
 ## 0.1.54
 
 - Added **Windows 10/11 (x64)** desktop app support with frameless integrated tab bar, custom window controls, hidden Win32 menu bar, `Ctrl` shortcuts, Windows Explorer/OS integration, and `%LOCALAPPDATA%` AI settings storage.

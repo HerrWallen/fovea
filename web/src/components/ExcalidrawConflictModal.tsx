@@ -1,5 +1,5 @@
 import { translate } from '../i18n/translations';
-import { Warning, X } from '@phosphor-icons/react';
+import { ArrowsClockwise, DownloadSimple, Warning, X } from '@phosphor-icons/react';
 
 interface ExcalidrawConflictModalProps {
   fileName: string;
@@ -9,6 +9,8 @@ interface ExcalidrawConflictModalProps {
   onReloadFromDisk: () => void;
   onOverwriteWithMine: () => void;
   onSaveAsCopy: () => void;
+  onExportSvg?: () => void;
+  onConvertToJson?: () => void;
   onClose?: () => void;
 }
 
@@ -20,6 +22,8 @@ export function ExcalidrawConflictModal({
   onReloadFromDisk,
   onOverwriteWithMine,
   onSaveAsCopy,
+  onExportSvg,
+  onConvertToJson,
   onClose,
 }: ExcalidrawConflictModalProps) {
   return (
@@ -85,6 +89,33 @@ export function ExcalidrawConflictModal({
               {busy ? translate('comparison.saving') : translate('excalidrawConflictModal.overwriteWithMyVersion')}
             </button>
           </div>
+
+          {(onExportSvg || onConvertToJson) && (
+            <div className="excalidraw-conflict-secondary-actions">
+              {onExportSvg && (
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={busy}
+                  onClick={onExportSvg}
+                >
+                  <DownloadSimple size={14} weight="regular" />
+                  <span>{translate('excalidrawEditorPanel.exportAsSvg')}</span>
+                </button>
+              )}
+              {onConvertToJson && (
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={busy}
+                  onClick={onConvertToJson}
+                >
+                  <ArrowsClockwise size={14} weight="regular" />
+                  <span>{translate('excalidrawEditorPanel.convertToJson')}</span>
+                </button>
+              )}
+            </div>
+          )}
         </div>
       </div>
     </div>

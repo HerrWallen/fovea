@@ -6229,6 +6229,16 @@ html[data-desktop='true'][data-desktop-platform='windows'] .desktop-titlebar-foc
   margin-top: 16px;
 }
 
+.excalidraw-conflict-secondary-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--sm-border);
+}
+
 .excalidraw-readonly-banner {
   background: var(--sm-surface);
   color: var(--sm-text);
@@ -6237,10 +6247,71 @@ html[data-desktop='true'][data-desktop-platform='windows'] .desktop-titlebar-foc
 }
 
 :root[data-theme='dark'] .cm-md-image-excalidraw,
-:root[data-theme='dark'] .image-viewer-img[src*='.excalidraw.svg'] {
+:root[data-theme='dark'] .image-viewer-img[src*='.excalidraw.svg'],
+:root[data-theme='dark'] .image-viewer-img-excalidraw,
+:root[data-theme='dark'] .reading-excalidraw-img {
   border: 1px solid var(--sm-border);
   border-radius: var(--radius-sm);
   box-shadow: var(--shadow-sm);
+}
+
+.excalidraw-broken-state {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  padding: 24px;
+  background: var(--sm-canvas);
+}
+
+.excalidraw-broken-card {
+  max-width: 440px;
+  padding: 24px 28px;
+  border: 1px solid var(--sm-border);
+  border-radius: var(--radius-md);
+  background: var(--sm-paper);
+  color: var(--sm-text);
+  text-align: center;
+  box-shadow: var(--shadow-sm);
+}
+
+.excalidraw-broken-card h3 {
+  margin: 10px 0 8px;
+  font-size: 1rem;
+}
+
+.excalidraw-broken-card p {
+  margin: 0 0 8px;
+  font-size: 0.9rem;
+  color: var(--sm-text);
+}
+
+.excalidraw-broken-card .excalidraw-broken-hint {
+  margin-bottom: 0;
+  font-size: 0.82rem;
+  color: var(--sm-muted);
+}
+
+.cm-md-sketch-loading {
+  display: inline-block;
+  padding: 8px 12px;
+  border: 1px dashed var(--sm-border);
+  border-radius: var(--radius-sm);
+  color: var(--sm-muted);
+  font-size: 0.85rem;
+}
+
+.cm-md-sketch-error {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border: 1px solid var(--sm-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--sm-surface);
+  color: var(--sm-muted);
+  font-size: 0.85rem;
 }
 
 

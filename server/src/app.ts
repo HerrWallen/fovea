@@ -337,7 +337,15 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     return reply.status(201).send(created);
   });
 
-  app.post<{ Body: { dir?: string; name?: string; baseName?: string; content?: string } }>(
+  app.post<{
+    Body: {
+      dir?: string;
+      name?: string;
+      baseName?: string;
+      content?: string;
+      ext?: '.excalidraw' | '.excalidraw.svg';
+    };
+  }>(
     '/api/excalidraw',
     async (request, reply) => {
       const body = request.body ?? {};
@@ -347,9 +355,16 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
       if (body.content !== undefined && typeof body.content !== 'string') {
         throw new HttpError(400, 'invalid_body', 'Fältet content måste vara en textsträng.');
       }
+      if (body.ext !== undefined && body.ext !== '.excalidraw' && body.ext !== '.excalidraw.svg') {
+        throw new HttpError(
+          400,
+          'invalid_body',
+          'Fältet ext måste vara ".excalidraw" eller ".excalidraw.svg".',
+        );
+      }
       const created = await fsService.createExcalidraw(
         body.dir ?? '',
-        { name: body.name, baseName: body.baseName },
+        { name: body.name, baseName: body.baseName, ext: body.ext },
         body.content,
         normalizedInboxDir,
       );

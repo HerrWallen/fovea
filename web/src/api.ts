@@ -370,11 +370,21 @@ export function createInboxFile(content: string, targetDir?: string): Promise<Fi
 
 export function createExcalidraw(
   dir = '',
-  { name, baseName, content }: { name?: string; baseName?: string; content?: string } = {},
+  {
+    name,
+    baseName,
+    content,
+    ext,
+  }: {
+    name?: string;
+    baseName?: string;
+    content?: string;
+    ext?: '.excalidraw' | '.excalidraw.svg';
+  } = {},
 ): Promise<FileResponse> {
   return requestJson<FileResponse>('/api/excalidraw', {
     method: 'POST',
-    body: JSON.stringify({ dir, name, baseName, content }),
+    body: JSON.stringify({ dir, name, baseName, content, ext }),
   });
 }
 

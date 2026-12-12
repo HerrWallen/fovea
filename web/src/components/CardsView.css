@@ -161,6 +161,26 @@
   object-fit: cover;
 }
 
+.cards-sketch-placeholder {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 11px;
+  padding: 10px 12px;
+  border: 1px dashed var(--sm-border-strong);
+  border-radius: 6px;
+  background: var(--sm-subtle);
+  color: var(--sm-muted);
+  font-size: 0.84rem;
+}
+
+.cards-sketch-placeholder-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .cards-markdown {
   color: var(--sm-text-sec);
   line-height: 1.55;

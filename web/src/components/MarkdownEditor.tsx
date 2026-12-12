@@ -55,7 +55,7 @@ import {
   formatMarkdownImageLink,
 } from '../lib/image-paste';
 import { applyFormatCommand, FormatCommand } from '../lib/markdown-format';
-import { buildMarkdownDocumentLink } from '../lib/markdown-link';
+import { buildMarkdownDocumentLink, buildMarkdownSketchEmbedLink } from '../lib/markdown-link';
 import {
   applyQuickCommandToDoc,
   canTriggerAtQuickCommand,
@@ -177,6 +177,7 @@ interface MarkdownEditorProps {
   onStatsChange?: (stats: DocumentStats) => void;
   onOpenWikiLink?: (target: string) => void;
   onOpenMarkdownLink?: (href: string) => void;
+  onOpenExcalidrawPath?: (resolvedPath: string) => void;
   onValidateLinkTarget?: (sourceFilePath: string, targetFilePath: string) => Promise<boolean>;
   onOpenImage?: (src: string, alt: string) => void;
   onImageError?: (message: string) => void;
@@ -190,6 +191,7 @@ interface MarkdownEditorProps {
   onRequestNewSketchInsert?: (ctx: SketchInsertContext) => void;
   onRequestExistingSketchInsert?: (ctx: SketchInsertContext) => void;
   excalidrawVersions?: Record<string, string>;
+  rootKey?: string;
   files?: string[];
   zoomedDir?: string | null;
   rootLabel?: string;
@@ -294,6 +296,7 @@ export function MarkdownEditor({
   onStatsChange,
   onOpenWikiLink,
   onOpenMarkdownLink,
+  onOpenExcalidrawPath,
   onValidateLinkTarget,
   onOpenImage,
   onImageError,
@@ -307,6 +310,7 @@ export function MarkdownEditor({
   onRequestNewSketchInsert,
   onRequestExistingSketchInsert,
   excalidrawVersions,
+  rootKey = 'default',
   files = [],
   zoomedDir = null,
   rootLabel = translate('workspace.mainFolder'),
@@ -367,6 +371,12 @@ export function MarkdownEditor({
 
   const docVersionRef = useRef(docVersion);
   const filePathRef = useRef(filePath);
+  const rootKeyRef = useRef(rootKey);
+  rootKeyRef.current = rootKey;
+  const knownFilesRef = useRef(files);
+  knownFilesRef.current = files;
+  const onOpenExcalidrawPathRef = useRef(onOpenExcalidrawPath);
+  onOpenExcalidrawPathRef.current = onOpenExcalidrawPath;
   const isDraftRef = useRef(isDraft);
   const inboxDirRef = useRef(inboxDir);
   const modeRef = useRef(mode);
@@ -1024,9 +1034,12 @@ export function MarkdownEditor({
           ? [
               createLivePreviewExtension({
                 getFilePath: () => filePathRef.current,
+                getRootKey: () => rootKeyRef.current,
+                getKnownFiles: () => knownFilesRef.current,
                 onOpenWikiLink: (target) => onOpenWikiLinkRef.current?.(target),
                 onOpenMarkdownLink: (href) => onOpenMarkdownLinkRef.current?.(href),
-                canOpenMarkdownLink: () => quickCommandsEnabledRef.current,
+                onOpenExcalidrawPath: (resolvedPath) => onOpenExcalidrawPathRef.current?.(resolvedPath),
+                canOpenMarkdownLink: () => Boolean(onOpenMarkdownLinkRef.current),
                 onOpenImage: (src, alt) => onOpenImageRef.current?.(src, alt),
               }),
               createImagePlaceholderExtension(),
@@ -1525,7 +1538,7 @@ export function MarkdownEditor({
             }
           }
 
-          const linkMarkdown = buildMarkdownDocumentLink(sourcePath, targetPath, selectedText);
+          const linkMarkdown = buildMarkdownSketchEmbedLink(sourcePath, targetPath, selectedText);
           v.dispatch({
             changes: { from, to, insert: linkMarkdown },
             selection: { anchor: from + linkMarkdown.length },

@@ -138,7 +138,7 @@ function sketchQuickCommands(): QuickCommandDef[] {
       id: 'existingSketch',
       shortcutDigit: null,
       label: translate('toolbar.insertExistingSketch'),
-      syntaxHint: '[…](.excalidraw.svg)',
+      syntaxHint: '![…](.excalidraw)',
       keywords: ['skiss', 'befintlig', 'diagram', 'excalidraw', 'länk', 'sketch'],
     },
   ];

@@ -2,37 +2,46 @@ import { getActiveLanguage, translate } from '../i18n/translations';
 import '../lib/excalidraw-asset-path';
 import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import type { RefObject } from 'react';
-import { ArrowsOutSimple, Columns, X } from '@phosphor-icons/react';
+import { ArrowsClockwise, ArrowsOutSimple, Columns, DownloadSimple, Warning, X } from '@phosphor-icons/react';
 import '@excalidraw/excalidraw/index.css';
 import {
   Excalidraw,
   MainMenu,
   exportToSvg,
   getSceneVersion,
-  loadFromBlob,
 } from '@excalidraw/excalidraw';
 import type { BinaryFiles, ExcalidrawImperativeAPI } from '@excalidraw/excalidraw/types';
 import {
   type ExcalidrawOpenMode,
-  MAX_EXCALIDRAW_DECOMPRESSED_JSON_BYTES,
   inspectExcalidrawSvg,
   loadExcalidrawLibraryItems,
   sanitizeLoadedExcalidrawElements,
   saveExcalidrawLibraryItems,
+  stripExcalidrawExtension,
 } from '../lib/excalidraw';
-import { MAX_EXCALIDRAW_FILE_BYTES } from '../lib/file-types';
+import { saveExportedSvgFile } from '../lib/desktop';
+import {
+  exportCleanLightSvg,
+  loadExcalidrawSvgScene,
+  parseAndRestoreExcalidrawJson,
+  serializeExcalidrawJson,
+} from '../lib/excalidraw-scene';
+import { isExcalidrawSvgFileName, MAX_EXCALIDRAW_FILE_BYTES } from '../lib/file-types';
 
 export interface ExcalidrawEditorPanelHandle {
   flushSave: (options?: { createIfUnmodified?: boolean }) => Promise<boolean>;
   saveNow: () => Promise<boolean>;
-  exportLiveSvg: () => Promise<string | null>;
+  exportLiveContent: () => Promise<string | null>;
+  exportLiveJson: () => string | null;
+  exportCleanSvgFile: () => Promise<void>;
+  discardPendingChanges: () => void;
 }
 
 interface ExcalidrawEditorPanelProps {
   panelRef?: RefObject<ExcalidrawEditorPanelHandle | null>;
   filePath: string | null;
   fileName: string;
-  initialSvg: string | null;
+  initialContent: string | null;
   theme: 'light' | 'dark';
   openMode: ExcalidrawOpenMode;
   isDesktopApp: boolean;
@@ -47,9 +56,11 @@ interface ExcalidrawEditorPanelProps {
   onToggleOpenMode?: (nextMode: ExcalidrawOpenMode) => void;
   onPopoutTab?: () => void;
   onRequestClose?: () => void;
-  onExportSave: (svgContent: string, sceneRevision: number, manual: boolean) => Promise<boolean>;
+  onExportSave: (content: string, sceneRevision: number, manual: boolean) => Promise<boolean>;
+  onConvertToExcalidrawJson?: (jsonContent: string) => Promise<boolean>;
   onSaveError?: (message: string) => void;
   onSceneParseError: (reason: string) => void;
+  onBrokenJsonChange?: (broken: boolean) => void;
   onDirtyChange?: (dirty: boolean) => void;
 }
 
@@ -59,7 +70,7 @@ export default function ExcalidrawEditorPanel({
   panelRef,
   filePath,
   fileName,
-  initialSvg,
+  initialContent,
   theme,
   openMode,
   isDesktopApp,
@@ -74,14 +85,20 @@ export default function ExcalidrawEditorPanel({
   onPopoutTab,
   onRequestClose,
   onExportSave,
+  onConvertToExcalidrawJson,
   onSaveError,
   onSceneParseError,
+  onBrokenJsonChange,
   onDirtyChange,
 }: ExcalidrawEditorPanelProps) {
+  const isLegacySvg = Boolean(filePath && isExcalidrawSvgFileName(filePath));
   const apiRef = useRef<ExcalidrawImperativeAPI | null>(null);
   const hostRef = useRef<HTMLDivElement | null>(null);
   const [excalidrawReady, setExcalidrawReady] = useState(false);
   const [localExportError, setLocalExportError] = useState<string | null>(null);
+  const [brokenJsonError, setBrokenJsonError] = useState<string | null>(null);
+  const [exportingSvg, setExportingSvg] = useState(false);
+  const [convertingJson, setConvertingJson] = useState(false);
   const [loadedData, setLoadedData] = useState<{
     elements: readonly unknown[];
     appState: Record<string, unknown>;
@@ -96,21 +113,25 @@ export default function ExcalidrawEditorPanel({
   const saveTimerRef = useRef<number | null>(null);
   const inFlightSaveRef = useRef<Promise<boolean> | null>(null);
   const queuedSaveRef = useRef<{ manual: boolean } | null>(null);
+  const convertingRef = useRef<boolean>(false);
   const mountedRef = useRef<boolean>(true);
-  const loadedSvgKeyRef = useRef<string>('');
+  const loadedKeyRef = useRef<string>('');
   const lastLoadedExternalVersionRef = useRef<number>(externalVersion);
   const lastLoadedFilePathRef = useRef<string | null>(filePath);
 
   const conflictRef = useRef(conflictActive);
   conflictRef.current = conflictActive;
-  const readOnlyRef = useRef(readOnly);
-  readOnlyRef.current = readOnly;
+  const effectiveReadOnly = readOnly || Boolean(brokenJsonError);
+  const readOnlyRef = useRef(effectiveReadOnly);
+  readOnlyRef.current = effectiveReadOnly;
   const onExportSaveRef = useRef(onExportSave);
   onExportSaveRef.current = onExportSave;
   const onSaveErrorRef = useRef(onSaveError);
   onSaveErrorRef.current = onSaveError;
   const onSceneParseErrorRef = useRef(onSceneParseError);
   onSceneParseErrorRef.current = onSceneParseError;
+  const onBrokenJsonChangeRef = useRef(onBrokenJsonChange);
+  onBrokenJsonChangeRef.current = onBrokenJsonChange;
   const onDirtyChangeRef = useRef(onDirtyChange);
   onDirtyChangeRef.current = onDirtyChange;
 
@@ -125,7 +146,7 @@ export default function ExcalidrawEditorPanel({
     };
   }, []);
 
-  // Load scene when filePath / initialSvg / externalVersion changes (skipping initial null -> path promotion)
+  // Load scene when filePath / initialContent / externalVersion changes (skipping initial null -> path promotion)
   useEffect(() => {
     let cancelled = false;
     const key = `${filePath ?? '__new__'}:${externalVersion}`;
@@ -136,10 +157,10 @@ export default function ExcalidrawEditorPanel({
       loadedData
     ) {
       lastLoadedFilePathRef.current = filePath;
-      loadedSvgKeyRef.current = key;
+      loadedKeyRef.current = key;
       return;
     }
-    if (loadedSvgKeyRef.current === key && loadedData) {
+    if (loadedKeyRef.current === key && (loadedData || brokenJsonError)) {
       return;
     }
     lastLoadedFilePathRef.current = filePath;
@@ -148,13 +169,15 @@ export default function ExcalidrawEditorPanel({
     const load = async () => {
       const libraryItems = loadExcalidrawLibraryItems();
       setLocalExportError(null);
-      if (initialSvg === null) {
+      if (initialContent === null) {
         if (cancelled) return;
-        loadedSvgKeyRef.current = key;
+        loadedKeyRef.current = key;
         baselineVersionRef.current = 0;
         currentRevisionRef.current = 0;
         savedRevisionRef.current = 0;
         lastFileCountRef.current = 0;
+        setBrokenJsonError(null);
+        onBrokenJsonChangeRef.current?.(false);
         const emptyData = {
           elements: [],
           appState: { viewBackgroundColor: '#ffffff' },
@@ -172,73 +195,80 @@ export default function ExcalidrawEditorPanel({
         return;
       }
 
-      const inspected = inspectExcalidrawSvg(initialSvg);
-      if (!inspected.ok) {
-        if (!cancelled) {
-          onSceneParseErrorRef.current(inspected.message);
+      const loaded = isLegacySvg
+        ? await loadExcalidrawSvgScene(initialContent)
+        : parseAndRestoreExcalidrawJson(initialContent);
+
+      if (cancelled) return;
+
+      if (!loaded.ok) {
+        loadedKeyRef.current = key;
+        if (isLegacySvg) {
+          // Legacy SVG without recoverable Excalidraw scene stays read-only in ImageViewer
+          onSceneParseErrorRef.current(loaded.message);
+        } else {
+          // Broken or incompatible `.excalidraw` JSON enters explicit read-only error state;
+          // autosave/overwrite is strictly blocked and recovers automatically on next valid ETag.
+          if (saveTimerRef.current !== null) {
+            window.clearTimeout(saveTimerRef.current);
+            saveTimerRef.current = null;
+          }
+          apiRef.current = null;
+          setExcalidrawReady(false);
+          setLoadedData(null);
+          setBrokenJsonError(loaded.message || translate('excalidraw.brokenJsonEditor'));
+          onBrokenJsonChangeRef.current?.(true);
+          onDirtyChangeRef.current?.(false);
         }
         return;
       }
 
-      try {
-        const blob = new Blob([initialSvg], { type: 'image/svg+xml' });
-        const scene = await loadFromBlob(blob, null, null);
-        if (cancelled) return;
-        const sanitizedElements = sanitizeLoadedExcalidrawElements(scene.elements ?? []);
-        const decompressedSize = JSON.stringify({
-          elements: sanitizedElements,
-          files: scene.files ?? {},
-        }).length;
-        if (decompressedSize > MAX_EXCALIDRAW_DECOMPRESSED_JSON_BYTES) {
-          onSceneParseErrorRef.current(
-            translate('excalidrawEditorPanel.theUnpackedSketchIsTooLarge'),
-          );
-          return;
-        }
-        const version = getSceneVersion(sanitizedElements);
-        const fileCount = Object.keys(scene.files ?? {}).length;
-        loadedSvgKeyRef.current = key;
-        baselineVersionRef.current = version;
-        currentRevisionRef.current = 0;
-        savedRevisionRef.current = 0;
-        lastFileCountRef.current = fileCount;
+      const sanitizedElements = loaded.scene.elements;
+      const version = getSceneVersion(sanitizedElements as never);
+      const fileCount = Object.keys(loaded.scene.files ?? {}).length;
+      loadedKeyRef.current = key;
+      baselineVersionRef.current = version;
+      currentRevisionRef.current = 0;
+      savedRevisionRef.current = 0;
+      lastFileCountRef.current = fileCount;
+      setBrokenJsonError(null);
+      onBrokenJsonChangeRef.current?.(false);
 
-        const nextData = {
-          elements: sanitizedElements,
+      const nextData = {
+        elements: sanitizedElements,
+        appState: {
+          ...loaded.scene.appState,
+          viewBackgroundColor:
+            typeof loaded.scene.appState.viewBackgroundColor === 'string' &&
+            loaded.scene.appState.viewBackgroundColor
+              ? loaded.scene.appState.viewBackgroundColor
+              : '#ffffff',
+        },
+        files: loaded.scene.files,
+        libraryItems,
+      };
+      setLoadedData(nextData);
+      if (apiRef.current) {
+        if (fileCount > 0) {
+          apiRef.current.addFiles(Object.values(nextData.files));
+        }
+        apiRef.current.updateScene({
+          elements: nextData.elements as never,
           appState: {
-            ...(scene.appState ?? {}),
-            viewBackgroundColor: '#ffffff',
-          },
-          files: (scene.files ?? {}) as BinaryFiles,
-          libraryItems,
-        };
-        setLoadedData(nextData);
-        if (apiRef.current) {
-          if (fileCount > 0) {
-            apiRef.current.addFiles(Object.values(nextData.files));
-          }
-          apiRef.current.updateScene({
-            elements: nextData.elements as never,
-            appState: { viewBackgroundColor: '#ffffff' } as never,
-          });
-        }
-        onDirtyChangeRef.current?.(false);
-      } catch {
-        if (!cancelled) {
-          onSceneParseErrorRef.current(
-            translate('excalidrawEditorPanel.theExcalidrawSceneCouldNotBe'),
-          );
-        }
+            viewBackgroundColor: nextData.appState.viewBackgroundColor,
+          } as never,
+        });
       }
+      onDirtyChangeRef.current?.(false);
     };
 
     void load();
     return () => {
       cancelled = true;
     };
-  }, [filePath, initialSvg, externalVersion]);
+  }, [filePath, initialContent, externalVersion, isLegacySvg]);
 
-  const exportAndVerifySvg = useCallback(async (): Promise<string | null> => {
+  const exportAndVerifyLegacySvg = useCallback(async (): Promise<string | null> => {
     const api = apiRef.current;
     if (!api) return null;
     const elements = sanitizeLoadedExcalidrawElements(api.getSceneElements());
@@ -259,33 +289,135 @@ export default function ExcalidrawEditorPanel({
     const svgString = new XMLSerializer().serializeToString(svgEl);
     const svgBytes = new TextEncoder().encode(svgString).byteLength;
     if (svgBytes > MAX_EXCALIDRAW_FILE_BYTES) {
-      throw new Error(
-        translate('excalidrawEditorPanel.theSketchExceeds8MibAnd'),
-      );
+      throw new Error(translate('excalidrawEditorPanel.theSketchExceeds8MibAnd'));
     }
     const inspected = inspectExcalidrawSvg(svgString);
     if (!inspected.ok) {
       throw new Error(inspected.message);
     }
-    // Round-trip sanity verify (structure + element count + IDs) before replacing disk content
-    const roundTrip = await loadFromBlob(
-      new Blob([svgString], { type: 'image/svg+xml' }),
-      null,
-      null,
-    );
+    // Round-trip sanity verify via streaming byte-capped loader before replacing disk content
+    const roundTrip = await loadExcalidrawSvgScene(svgString);
+    if (!roundTrip.ok) {
+      throw new Error(translate('excalidrawEditorPanel.theEmbeddedSketchDataDidNot'));
+    }
     const expectedIds = elements.filter((e) => !e.isDeleted).map((e) => e.id);
-    const actualIds = new Set((roundTrip.elements ?? []).filter((e) => !e.isDeleted).map((e) => e.id));
+    const actualIds = new Set(
+      roundTrip.scene.elements
+        .filter((e) => !e.isDeleted)
+        .map((e) => String(e.id ?? '')),
+    );
     if (expectedIds.length !== actualIds.size || expectedIds.some((id) => !actualIds.has(id))) {
-      throw new Error(
-        translate('excalidrawEditorPanel.theEmbeddedSketchDataDidNot'),
-      );
+      throw new Error(translate('excalidrawEditorPanel.theEmbeddedSketchDataDidNot'));
     }
     return svgString;
   }, []);
 
+  const exportLiveJson = useCallback((): string | null => {
+    const api = apiRef.current;
+    if (!api) return null;
+    const elements = sanitizeLoadedExcalidrawElements(
+      api.getSceneElements() as unknown as Array<{ type?: string; link?: string | null }>,
+    ) as unknown as Record<string, unknown>[];
+    const appState = api.getAppState() as unknown as Record<string, unknown>;
+    const files = api.getFiles();
+    const serialized = serializeExcalidrawJson(elements, appState, files);
+    if (!serialized.ok) {
+      throw new Error(serialized.message);
+    }
+    return serialized.json;
+  }, []);
+
+  const exportLiveContent = useCallback(async (): Promise<string | null> => {
+    if (brokenJsonError) return null;
+    if (isLegacySvg) {
+      return exportAndVerifyLegacySvg();
+    }
+    return exportLiveJson();
+  }, [brokenJsonError, isLegacySvg, exportAndVerifyLegacySvg, exportLiveJson]);
+
+  const handleExportCleanSvg = useCallback(async () => {
+    const api = apiRef.current;
+    if (!api || brokenJsonError || exportingSvg) return;
+    setExportingSvg(true);
+    setLocalExportError(null);
+    try {
+      const elements = sanitizeLoadedExcalidrawElements(
+        api.getSceneElements() as unknown as Array<{ type?: string; link?: string | null }>,
+      ) as unknown as Record<string, unknown>[];
+      const appState = api.getAppState() as unknown as Record<string, unknown>;
+      const files = api.getFiles();
+      const svgString = await exportCleanLightSvg(elements, appState, files);
+      const baseName = stripExcalidrawExtension(fileName) || 'Skiss';
+      await saveExportedSvgFile(`${baseName}.svg`, svgString);
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : translate('excalidrawEditorPanel.couldNotExportTheSketchTo');
+      if (mountedRef.current) {
+        setLocalExportError(msg);
+      }
+    } finally {
+      if (mountedRef.current) {
+        setExportingSvg(false);
+      }
+    }
+  }, [brokenJsonError, exportingSvg, fileName]);
+
+  const discardPendingChanges = useCallback(() => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    queuedSaveRef.current = null;
+    savedRevisionRef.current = currentRevisionRef.current;
+    onDirtyChangeRef.current?.(false);
+  }, []);
+
+  const handleConvertToJson = useCallback(async () => {
+    if (!isLegacySvg || !onConvertToExcalidrawJson || brokenJsonError || convertingJson) return;
+    // Pause any pending autosave so converting never writes back to the original `.excalidraw.svg`
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    queuedSaveRef.current = null;
+    convertingRef.current = true;
+    setConvertingJson(true);
+    setLocalExportError(null);
+    try {
+      const jsonContent = exportLiveJson();
+      if (!jsonContent) return;
+      const converted = await onConvertToExcalidrawJson(jsonContent);
+      if (converted) {
+        discardPendingChanges();
+      }
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : translate('excalidrawEditorPanel.convertToJsonFailed');
+      if (mountedRef.current) {
+        setLocalExportError(msg);
+      }
+    } finally {
+      convertingRef.current = false;
+      if (mountedRef.current) {
+        setConvertingJson(false);
+      }
+    }
+  }, [
+    isLegacySvg,
+    onConvertToExcalidrawJson,
+    brokenJsonError,
+    convertingJson,
+    exportLiveJson,
+    discardPendingChanges,
+  ]);
+
   const runSave = useCallback(
     async (manual: boolean): Promise<boolean> => {
-      if (readOnlyRef.current) return true;
+      if (readOnlyRef.current || convertingRef.current) return true;
       if (conflictRef.current && !manual) return false;
 
       if (inFlightSaveRef.current) {
@@ -296,6 +428,7 @@ export default function ExcalidrawEditorPanel({
       const runLoop = async (): Promise<boolean> => {
         let nextManual = manual;
         while (true) {
+          if (readOnlyRef.current) return true;
           if (conflictRef.current && !nextManual) return false;
           const rev = currentRevisionRef.current;
           if (!nextManual && rev === savedRevisionRef.current) return true;
@@ -307,24 +440,26 @@ export default function ExcalidrawEditorPanel({
             return true;
           }
 
-          let svgString: string | null = null;
+          let serializedContent: string | null = null;
           try {
-            svgString = await exportAndVerifySvg();
+            serializedContent = await exportLiveContent();
             if (mountedRef.current) {
               setLocalExportError(null);
             }
           } catch (err) {
             const msg =
-              err instanceof Error ? err.message : translate('excalidrawEditorPanel.couldNotExportTheSketchTo');
+              err instanceof Error
+                ? err.message
+                : translate('excalidrawEditorPanel.couldNotExportTheSketchTo');
             if (mountedRef.current) {
               setLocalExportError(msg);
             }
             onSaveErrorRef.current?.(msg);
             return false;
           }
-          if (!svgString) return false;
+          if (!serializedContent) return false;
 
-          const ok = await onExportSaveRef.current(svgString, rev, nextManual);
+          const ok = await onExportSaveRef.current(serializedContent, rev, nextManual);
           if (!ok) {
             return false;
           }
@@ -362,11 +497,11 @@ export default function ExcalidrawEditorPanel({
       inFlightSaveRef.current = p;
       return p;
     },
-    [exportAndVerifySvg, filePath],
+    [exportLiveContent, filePath],
   );
 
   const scheduleAutosave = useCallback(() => {
-    if (readOnlyRef.current || conflictRef.current) return;
+    if (readOnlyRef.current || conflictRef.current || convertingRef.current) return;
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
     }
@@ -378,6 +513,7 @@ export default function ExcalidrawEditorPanel({
 
   const flushSave = useCallback(
     async (options?: { createIfUnmodified?: boolean }): Promise<boolean> => {
+      if (readOnlyRef.current) return true;
       if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current);
         saveTimerRef.current = null;
@@ -402,9 +538,12 @@ export default function ExcalidrawEditorPanel({
     () => ({
       flushSave,
       saveNow: () => runSave(true),
-      exportLiveSvg: exportAndVerifySvg,
+      exportLiveContent,
+      exportLiveJson,
+      exportCleanSvgFile: handleExportCleanSvg,
+      discardPendingChanges,
     }),
-    [flushSave, runSave, exportAndVerifySvg],
+    [flushSave, runSave, exportLiveContent, exportLiveJson, handleExportCleanSvg, discardPendingChanges],
   );
 
   // Refresh canvas offsets whenever modal geometry / container size changes
@@ -434,6 +573,7 @@ export default function ExcalidrawEditorPanel({
 
   const handleSceneChange = useCallback(
     (elements: readonly { isDeleted?: boolean }[], files: BinaryFiles) => {
+      if (readOnlyRef.current) return;
       const version = getSceneVersion(elements as never);
       const fileCount = Object.keys(files ?? {}).length;
       if (version === baselineVersionRef.current && fileCount === lastFileCountRef.current) {
@@ -466,6 +606,8 @@ export default function ExcalidrawEditorPanel({
     [],
   );
 
+  const canUseSceneActions = Boolean(loadedData && excalidrawReady && !brokenJsonError);
+
   return (
     <div ref={hostRef} className="excalidraw-panel-root">
       <div className="excalidraw-panel-header">
@@ -476,14 +618,43 @@ export default function ExcalidrawEditorPanel({
           {saving ? (
             <span className="excalidraw-panel-status">{translate('comparison.saving')}</span>
           ) : localExportError || saveError ? (
-            <span className="excalidraw-panel-status is-error" title={localExportError ?? saveError ?? ''}>
+            <span
+              className="excalidraw-panel-status is-error"
+              title={localExportError ?? saveError ?? ''}
+            >
               {localExportError ?? saveError}
             </span>
           ) : conflictActive ? (
-            <span className="excalidraw-panel-status is-error">{translate('excalidrawEditorPanel.conflictOnDisk')}</span>
+            <span className="excalidraw-panel-status is-error">
+              {translate('excalidrawEditorPanel.conflictOnDisk')}
+            </span>
           ) : null}
         </div>
         <div className="excalidraw-panel-actions">
+          {isLegacySvg && onConvertToExcalidrawJson && canUseSceneActions && (
+            <button
+              type="button"
+              className="excalidraw-header-btn"
+              disabled={convertingJson}
+              title={translate('excalidrawEditorPanel.convertToJsonTitle')}
+              onClick={() => void handleConvertToJson()}
+            >
+              <ArrowsClockwise size={14} weight="regular" />
+              <span>{translate('excalidrawEditorPanel.convertToJson')}</span>
+            </button>
+          )}
+          {canUseSceneActions && (
+            <button
+              type="button"
+              className="excalidraw-header-btn"
+              disabled={exportingSvg}
+              title={translate('excalidrawEditorPanel.exportAsSvgTitle')}
+              onClick={() => void handleExportCleanSvg()}
+            >
+              <DownloadSimple size={14} weight="regular" />
+              <span>{translate('excalidrawEditorPanel.exportAsSvg')}</span>
+            </button>
+          )}
           {onToggleOpenMode && (
             <button
               type="button"
@@ -496,14 +667,22 @@ export default function ExcalidrawEditorPanel({
               onClick={() => onToggleOpenMode(openMode === 'modal' ? 'tab' : 'modal')}
             >
               <Columns size={14} weight="regular" />
-              <span>{openMode === 'modal' ? translate('excalidrawEditorPanel.openFutureSketchesInATab') : translate('excalidrawEditorPanel.openFutureSketchesInADialog')}</span>
+              <span>
+                {openMode === 'modal'
+                  ? translate('excalidrawEditorPanel.openFutureSketchesInATab')
+                  : translate('excalidrawEditorPanel.openFutureSketchesInADialog')}
+              </span>
             </button>
           )}
           {!isTabView && onPopoutTab && filePath && (
             <button
               type="button"
               className="excalidraw-header-btn"
-              title={isDesktopApp ? translate('bigSearchModal.openInNewTab') : translate('excalidrawEditorPanel.openInANewBrowserTab')}
+              title={
+                isDesktopApp
+                  ? translate('bigSearchModal.openInNewTab')
+                  : translate('excalidrawEditorPanel.openInANewBrowserTab')
+              }
               onClick={onPopoutTab}
             >
               <ArrowsOutSimple size={14} weight="regular" />
@@ -533,7 +712,18 @@ export default function ExcalidrawEditorPanel({
       </div>
 
       <div className="excalidraw-canvas-host">
-        {loadedData && (
+        {brokenJsonError ? (
+          <div className="excalidraw-broken-state" role="alert">
+            <div className="excalidraw-broken-card">
+              <Warning size={28} weight="duotone" />
+              <h3>{translate('excalidrawEditorPanel.brokenJsonTitle')}</h3>
+              <p>{brokenJsonError}</p>
+              <p className="excalidraw-broken-hint">
+                {translate('excalidrawEditorPanel.brokenJsonReadOnlyHint')}
+              </p>
+            </div>
+          </div>
+        ) : loadedData ? (
           <Excalidraw
             excalidrawAPI={(api) => {
               apiRef.current = api;
@@ -542,7 +732,7 @@ export default function ExcalidrawEditorPanel({
             initialData={loadedData as never}
             langCode={getActiveLanguage() === 'sv' ? 'sv-SE' : 'en'}
             theme={theme}
-            viewModeEnabled={readOnly}
+            viewModeEnabled={effectiveReadOnly}
             handleKeyboardGlobally={false}
             validateEmbeddable={() => false}
             UIOptions={uiOptions}
@@ -550,6 +740,21 @@ export default function ExcalidrawEditorPanel({
             onLibraryChange={(items) => saveExcalidrawLibraryItems(items)}
           >
             <MainMenu>
+              <MainMenu.Item
+                icon={<DownloadSimple size={16} weight="regular" />}
+                onSelect={() => void handleExportCleanSvg()}
+              >
+                {translate('excalidrawEditorPanel.exportAsSvg')}
+              </MainMenu.Item>
+              {isLegacySvg && onConvertToExcalidrawJson && (
+                <MainMenu.Item
+                  icon={<ArrowsClockwise size={16} weight="regular" />}
+                  onSelect={() => void handleConvertToJson()}
+                >
+                  {translate('excalidrawEditorPanel.convertToJson')}
+                </MainMenu.Item>
+              )}
+              <MainMenu.Separator />
               <MainMenu.DefaultItems.ClearCanvas />
               <MainMenu.DefaultItems.ChangeCanvasBackground />
               <MainMenu.Separator />
@@ -557,7 +762,7 @@ export default function ExcalidrawEditorPanel({
               <MainMenu.DefaultItems.Help />
             </MainMenu>
           </Excalidraw>
-        )}
+        ) : null}
       </div>
     </div>
   );

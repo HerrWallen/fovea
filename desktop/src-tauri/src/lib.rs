@@ -485,6 +485,56 @@ async fn pick_main_folder(
     rx.await.map_err(|_| "Mappväljaren avbröts.".to_string())
 }
 
+#[tauri::command]
+async fn save_exported_svg(
+    app: AppHandle,
+    default_file_name: String,
+    svg_content: String,
+) -> Result<bool, String> {
+    if (svg_content.len() as u64) > fs_service::MAX_EXCALIDRAW_FILE_BYTES {
+        return Err("SVG-filen överskrider gränsen på 8 MiB och kunde inte exporteras.".to_string());
+    }
+    let raw_base = default_file_name
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("skiss.svg")
+        .trim();
+    let sanitized: String = raw_base
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let safe_name = if sanitized.to_ascii_lowercase().ends_with(".svg") && sanitized.len() > 4 {
+        sanitized
+    } else if sanitized.is_empty() {
+        "skiss.svg".to_string()
+    } else {
+        format!("{sanitized}.svg")
+    };
+
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_file_name(&safe_name)
+        .add_filter("SVG", &["svg"])
+        .save_file(move |file_path| {
+            let path = file_path.and_then(|fp| fp.into_path().ok());
+            let _ = tx.send(path);
+        });
+
+    let Some(target_path) = rx.await.map_err(|_| "Spardialogen avbröts.".to_string())? else {
+        return Ok(false);
+    };
+    std::fs::write(&target_path, svg_content.as_bytes())
+        .map_err(|e| format!("Kunde inte spara SVG-filen: {e}"))?;
+    Ok(true)
+}
+
 fn bundled_translations(language: Language) -> HashMap<String, String> {
     let source = match language {
         Language::En => include_str!("../../../web/src/i18n/locales/en.json"),
@@ -738,6 +788,7 @@ pub fn run() {
             get_desktop_settings,
             update_desktop_settings,
             pick_main_folder,
+            save_exported_svg,
             set_window_theme,
             confirm_close_app,
             open_in_default_app,

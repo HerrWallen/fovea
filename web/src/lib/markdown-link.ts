@@ -71,10 +71,24 @@ export function buildMarkdownDocumentLink(
   selectedText?: string,
 ): string {
   const escapedSelection = selectedText ? escapeMarkdownLinkText(selectedText) : '';
-  const defaultLabel = getBaseName(targetFilePath).replace(/\.(?:md|excalidraw\.svg)$/i, '');
+  const defaultLabel = getBaseName(targetFilePath).replace(
+    /\.(?:md|excalidraw\.svg|excalidraw)$/i,
+    '',
+  );
   const label = escapedSelection.length > 0 ? escapedSelection : escapeMarkdownLinkText(defaultLabel);
   const href = computeRelativeMarkdownPath(sourceFilePath, targetFilePath);
   return `[${label}](${href})`;
+}
+
+/**
+ * Builds an embedded Markdown image link `![label](relative/path.excalidraw)` for sketches.
+ */
+export function buildMarkdownSketchEmbedLink(
+  sourceFilePath: string,
+  targetFilePath: string,
+  selectedText?: string,
+): string {
+  return `!${buildMarkdownDocumentLink(sourceFilePath, targetFilePath, selectedText)}`;
 }
 
 /**

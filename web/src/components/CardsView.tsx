@@ -6,10 +6,12 @@ import {
 import { ApiError, getCards, readFile, type CardFile, type CardsResponse } from '../api';
 import { useI18n } from '../i18n/I18nProvider';
 import { filterCards, loadCardsSort, saveCardsSort, sortCards, type CardsSort } from '../lib/cards';
+import { stripExcalidrawExtension } from '../lib/excalidraw';
 import { resolveImageSrc } from '../lib/markdown-image';
 import { lexCardExcerpt, parseReadingDocument } from '../lib/reading-mode';
 import { getBaseName } from '../lib/storage';
 import { samePath } from '../lib/path-normalize';
+import { FileTypeIcon } from './FileTypeIcon';
 import { readingMarkdown, type ReadingMarkdownOptions } from './ReadingMarkdown';
 import './CardsView.css';
 
@@ -23,6 +25,8 @@ interface CardsViewProps {
   refreshNonce: number;
   restoredView?: CardsViewSnapshot;
   onRememberView?: (snapshot: CardsViewSnapshot) => void;
+  rootKey?: string;
+  knownFiles?: readonly string[];
   excalidrawVersions: Record<string, string>;
   onOpenFile: (path: string) => void;
   onCreateDocument: (folderPath: string) => void;
@@ -103,6 +107,7 @@ function CardImage({ src }: { src: string }) {
 const CardExcerpt = memo(function CardExcerpt({
   card,
   refreshGeneration,
+  knownFiles,
   excalidrawVersions,
   onOpenImage,
   onOpenLink,
@@ -110,6 +115,7 @@ const CardExcerpt = memo(function CardExcerpt({
 }: {
   card: CardFile;
   refreshGeneration: number;
+  knownFiles?: readonly string[];
   excalidrawVersions: Record<string, string>;
   onOpenImage: NonNullable<ReadingMarkdownOptions['onOpenImage']>;
   onOpenLink: (filePath: string, href: string) => void;
@@ -126,7 +132,10 @@ const CardExcerpt = memo(function CardExcerpt({
   const excerptRef = useRef<HTMLDivElement>(null);
   const target = card.firstImage?.trim().replace(/^<|>$/g, '').trim();
   const image = target && !/^(?:[a-z][a-z\d+.-]*:|[/\\]{2})/i.test(target.replace(/[\u0000-\u0020]/g, ''))
-    ? resolveImageSrc(target, card.path, excalidrawVersions)
+    ? resolveImageSrc(target, card.path, excalidrawVersions, {
+        isWikiEmbed: true,
+        knownFiles,
+      })
     : null;
   const markdownOptions = useMemo<ReadingMarkdownOptions>(() => ({
     filePath: card.path,
@@ -139,9 +148,21 @@ const CardExcerpt = memo(function CardExcerpt({
     links,
     onOpenAnchor: (hash) => openAnchor(excerptRef.current, hash),
   }), [card.path, excalidrawVersions, links, onOpenImage, onOpenLink, onOpenWikiLink]);
+  const sketchName = image?.isExcalidrawJson
+    ? getBaseName(image.resolvedPath || target || '')
+    : '';
   return (
     <>
-      {image && <CardImage key={`${image.src}:${card.mtime}:${refreshGeneration}`} src={image.src} />}
+      {image?.isExcalidrawJson ? (
+        <div className="cards-sketch-placeholder" aria-label={sketchName}>
+          <FileTypeIcon fileName={sketchName || 'skiss.excalidraw'} size={18} />
+          <span className="cards-sketch-placeholder-name">
+            {stripExcalidrawExtension(sketchName) || sketchName}
+          </span>
+        </div>
+      ) : image ? (
+        <CardImage key={`${image.src}:${card.mtime}:${refreshGeneration}`} src={image.src} />
+      ) : null}
       <h2 className="cards-title">{card.title}</h2>
       {tokens.length > 0 && (
         <div className="cards-markdown cards-excerpt" ref={excerptRef}>
@@ -218,7 +239,7 @@ export function CardsView(props: CardsViewProps) {
 
 function CardsFolder({
   folderPath, refreshNonce, restoredView, onRememberView,
-  excalidrawVersions, onOpenFile, onCreateDocument,
+  rootKey, knownFiles, excalidrawVersions, onOpenFile, onCreateDocument,
   onMissingFolder, onUnauthorized, onOpenImage, onOpenLink, onOpenWikiLink,
 }: CardsViewProps) {
   const { t } = useI18n();
@@ -378,7 +399,7 @@ function CardsFolder({
 
   function markdownOptions(path: string): CardMarkdownOptions {
     return {
-      filePath: path, blockExternalImages: true, excalidrawVersions, onOpenImage, onOpenWikiLink,
+      filePath: path, rootKey, knownFiles, blockExternalImages: true, excalidrawVersions, onOpenImage, onOpenWikiLink,
       onOpenLink: (href) => onOpenLink(path, href),
     };
   }
@@ -454,7 +475,8 @@ function CardsFolder({
                             else expandCard(card.path, event.currentTarget);
                           }}>
                           <CardExcerpt card={card} refreshGeneration={refreshGeneration}
-                            excalidrawVersions={excalidrawVersions} onOpenImage={stableOpenImage}
+                            knownFiles={knownFiles} excalidrawVersions={excalidrawVersions}
+                            onOpenImage={stableOpenImage}
                             onOpenLink={stableOpenLink} onOpenWikiLink={stableOpenWikiLink} />
                         </article>
                       ))}

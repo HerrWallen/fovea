@@ -56,6 +56,7 @@ import { EditorToolbar } from './components/EditorToolbar';
 import { ExcalidrawConflictModal } from './components/ExcalidrawConflictModal';
 import type { ExcalidrawEditorPanelHandle } from './components/ExcalidrawEditorPanel';
 import { ExcalidrawModal } from './components/ExcalidrawModal';
+import { ExcalidrawPreviewViewer } from './components/ExcalidrawPreviewViewer';
 import { FileCard } from './components/FileCard';
 import { FolderPickerModal } from './components/FolderPickerModal';
 import { ImageLightbox } from './components/ImageLightbox';
@@ -92,11 +93,17 @@ import {
   type ExcalidrawOpenMode,
   formatNowSketchBaseName,
   formatSketchCopyBaseName,
+  formatSketchCopyFileName,
+  getExcalidrawFileExtension,
   inspectExcalidrawSvg,
   loadWebExcalidrawOpenMode,
   resolveExactExcalidrawTarget,
+  resolveWikiSketchTarget,
   saveWebExcalidrawOpenMode,
+  stripExcalidrawExtension,
 } from './lib/excalidraw';
+import { clearExcalidrawPreviewCache } from './lib/excalidraw-preview';
+import { useEmbeddedSketchWatcher } from './lib/use-embedded-sketch-watcher';
 import type { CreateItemMode } from './lib/folder-picker';
 import {
   confirmDesktopClose,
@@ -179,6 +186,8 @@ import {
   formatFileSize,
   getFileCategory,
   isCodeFontTextFile,
+  isExcalidrawJsonFileName,
+  isExcalidrawSvgFileName,
   isMarkdownFileName,
   MAX_IMAGE_FILE_BYTES,
   MAX_PDF_FILE_BYTES,
@@ -569,6 +578,9 @@ export function App() {
   // Viewport & layout state
   const [viewport, setViewport] = useState<ViewportMode>(getViewportMode);
   const [finePointer, setFinePointer] = useState<boolean>(hasFinePointer);
+  const canEditExcalidraw = viewport === 'desktop' && finePointer;
+  const canEditExcalidrawRef = useRef<boolean>(canEditExcalidraw);
+  canEditExcalidrawRef.current = canEditExcalidraw;
   const [fineHover, setFineHover] = useState<boolean>(hasFineHover);
   const desktopHelpers = viewport !== 'mobile' && finePointer;
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(loadSidebarOpen);
@@ -788,6 +800,7 @@ export function App() {
     externalVersion: number;
     saving: boolean;
     dirty: boolean;
+    brokenJson?: boolean;
     saveError: string | null;
     conflict: { localSvg: string; copyName: string; busy: boolean; error: string | null } | null;
     savedCursorState: { scrollTop: number; anchor: number; head: number } | null;
@@ -3712,6 +3725,11 @@ export function App() {
               }
             : prev,
         );
+        if (fresh.fileCategory === 'excalidraw' && fresh.etag) {
+          setExcalidrawVersions((prev) =>
+            prev[fresh.path] === fresh.etag ? prev : { ...prev, [fresh.path]: fresh.etag },
+          );
+        }
         if (IS_DESKTOP_APP) {
           const matchingTab = findTabByPath(tabsStateRef.current, fresh.path);
           if (matchingTab) {
@@ -4782,6 +4800,10 @@ export function App() {
     };
   }, [handleSave, applyQueueWrite]);
 
+  const openExcalidrawSketchRef = useRef<
+    ((filePath: string, opts?: { forceModal?: boolean }) => Promise<void>) | null
+  >(null);
+
   const handleOpenWikiLink = useCallback(
     (target: string) => {
       const cleaned = target.split('#')[0].trim();
@@ -4790,6 +4812,29 @@ export function App() {
       const lowerWithMd = lower.endsWith('.md') ? lower : `${lower}.md`;
 
       const currentFiles = filesRef.current;
+      const current = docRef.current;
+      const draftDir = current?.targetDir ?? inboxDir;
+      const sourcePath = current?.isDraft
+        ? [draftDir, '__draft__.md'].filter(Boolean).join('/')
+        : current?.path ?? '';
+
+      const sketchMatch = resolveWikiSketchTarget(sourcePath, target, currentFiles);
+      if (sketchMatch) {
+        if (currentFiles.includes(sketchMatch)) {
+          void openExcalidrawSketchRef.current?.(sketchMatch);
+          return;
+        }
+        void getFileMeta(sketchMatch)
+          .then(() => {
+            void refreshIndex();
+            void openExcalidrawSketchRef.current?.(sketchMatch);
+          })
+          .catch(() => {
+            showToast(() => translate('workspace.noSketchFoundForTheLink', { value1: target }));
+          });
+        return;
+      }
+
       // 1. Exact path match
       let match = currentFiles.find(
         (f) => f.toLowerCase() === lower || f.toLowerCase() === lowerWithMd,
@@ -4816,7 +4861,7 @@ export function App() {
         showToast(() => translate('workspace.noFileMatches', { value1: target }));
       }
     },
-    [openFile, showToast],
+    [inboxDir, openFile, refreshIndex, showToast],
   );
 
   const effectiveExcalidrawOpenMode: ExcalidrawOpenMode = IS_DESKTOP_APP
@@ -4849,7 +4894,7 @@ export function App() {
 
   const openExcalidrawSketch = useCallback(
     async (filePath: string, opts: { forceModal?: boolean } = {}) => {
-      if (viewportRef.current !== 'desktop') {
+      if (!canEditExcalidrawRef.current) {
         void openFile(filePath);
         return;
       }
@@ -4880,19 +4925,21 @@ export function App() {
       const savedCursorState = editorHandleRef.current?.getViewState() ?? null;
       try {
         const file = await readFile(filePath);
-        const inspected = inspectExcalidrawSvg(file.content);
-        if (!inspected.ok) {
-          if (inspected.reason !== 'too_large') {
-            setExcalidrawReadOnlyReasons((prev) => ({
-              ...prev,
-              [file.path]: inspected.message,
-            }));
+        if (isExcalidrawSvgFileName(file.path)) {
+          const inspected = inspectExcalidrawSvg(file.content);
+          if (!inspected.ok && (inspected.reason === 'too_large' || inspected.reason === 'missing_scene')) {
+            if (inspected.reason !== 'too_large') {
+              setExcalidrawReadOnlyReasons((prev) => ({
+                ...prev,
+                [file.path]: inspected.message,
+              }));
+            }
+            showToast(inspected.message, { durationMs: 5000 });
+            if (inspected.reason !== 'too_large') {
+              await openFile(file.path);
+            }
+            return;
           }
-          showToast(inspected.message, { durationMs: 5000 });
-          if (inspected.reason !== 'too_large') {
-            await openFile(file.path);
-          }
-          return;
         }
         setExcalidrawReadOnlyReasons((prev) => {
           if (!(file.path in prev)) return prev;
@@ -4911,6 +4958,7 @@ export function App() {
           externalVersion: 0,
           saving: false,
           dirty: false,
+          brokenJson: false,
           saveError: null,
           conflict: null,
           savedCursorState,
@@ -4932,6 +4980,7 @@ export function App() {
       handleUnauthorized,
     ],
   );
+  openExcalidrawSketchRef.current = openExcalidrawSketch;
 
   const createStandaloneSketch = useCallback(
     async (targetDir: string, name?: string) => {
@@ -4968,7 +5017,7 @@ export function App() {
 
   const handleCreateStandaloneSketch = useCallback(
     async (contextDir: string | null) => {
-      if (viewportRef.current !== 'desktop') return;
+      if (!canEditExcalidrawRef.current) return;
       if (IS_DESKTOP_APP && !hasMainFolderRef.current) return;
       const targetDir =
         contextDir ??
@@ -4989,7 +5038,7 @@ export function App() {
 
   const handleRequestNewSketchInsert = useCallback(
     (ctx?: SketchInsertContext | null) => {
-      if (viewportRef.current !== 'desktop') return;
+      if (!canEditExcalidrawRef.current) return;
       const current = docRef.current;
       if (!current || current.readOnly || (current.fileCategory ?? 'markdown') !== 'markdown') {
         return;
@@ -5000,7 +5049,7 @@ export function App() {
       const targetDir = current.isDraft ? current.targetDir ?? inboxDir : getParentDir(current.path);
       setExcalidrawModal({
         filePath: null,
-        fileName: `${formatNowSketchBaseName()}.excalidraw.svg`,
+        fileName: `${formatNowSketchBaseName()}.excalidraw`,
         targetDir,
         insertContext: resolvedCtx,
         svg: null,
@@ -5008,6 +5057,7 @@ export function App() {
         externalVersion: 0,
         saving: false,
         dirty: false,
+        brokenJson: false,
         saveError: null,
         conflict: null,
         savedCursorState,
@@ -5018,7 +5068,7 @@ export function App() {
 
   const handleRequestExistingSketchInsert = useCallback(
     (ctx?: SketchInsertContext | null) => {
-      if (viewportRef.current !== 'desktop') return;
+      if (!canEditExcalidrawRef.current) return;
       const current = docRef.current;
       if (!current || current.readOnly || (current.fileCategory ?? 'markdown') !== 'markdown') {
         return;
@@ -5057,6 +5107,7 @@ export function App() {
             ...modal,
             filePath: created.path,
             fileName: created.name,
+            insertContext: null,
             etag: created.etag,
             svg: svgContent,
             saving: false,
@@ -5066,10 +5117,19 @@ export function App() {
           excalidrawModalRef.current = nextModal;
           setExcalidrawModal((prev) => (prev && prev.filePath === null ? nextModal : prev));
           if (modal.insertContext) {
-            editorHandleRef.current?.insertSketchLink({
+            const inserted = editorHandleRef.current?.insertSketchLink({
               targetPath: created.path,
               context: modal.insertContext,
             });
+            if (!inserted) {
+              showToast(
+                () =>
+                  translate('workspace.sketchCreatedLinkNotInserted', {
+                    value1: created.name,
+                  }),
+                { durationMs: 6000 },
+              );
+            }
           }
           return true;
         }
@@ -5099,7 +5159,7 @@ export function App() {
                   saving: false,
                   conflict: {
                     localSvg: svgContent,
-                    copyName: `${formatSketchCopyBaseName(modal.filePath!)}.excalidraw.svg`,
+                    copyName: formatSketchCopyFileName(modal.filePath!),
                     busy: false,
                     error: null,
                   },
@@ -5118,7 +5178,7 @@ export function App() {
         return false;
       }
     },
-    [bumpExcalidrawVersion, refreshIndex, handleUnauthorized],
+    [bumpExcalidrawVersion, refreshIndex, showToast, handleUnauthorized],
   );
 
   const handleExcalidrawTabExportSave = useCallback(
@@ -5179,7 +5239,7 @@ export function App() {
               filePath: current.path,
               fileName: current.name,
               localSvg: svgContent,
-              copyName: `${formatSketchCopyBaseName(current.path)}.excalidraw.svg`,
+              copyName: formatSketchCopyFileName(current.path),
               busy: false,
               error: null,
             },
@@ -5205,9 +5265,184 @@ export function App() {
     [bumpExcalidrawVersion, commitTabsState, handleUnauthorized],
   );
 
+  const handleConvertModalSketchToJson = useCallback(
+    async (jsonContent: string): Promise<boolean> => {
+      const modal = excalidrawModalRef.current;
+      if (!modal?.filePath) return false;
+      const baseName = stripExcalidrawExtension(modal.filePath);
+      try {
+        const created = await createExcalidraw(getParentDir(modal.filePath), {
+          baseName,
+          content: jsonContent,
+        });
+        bumpExcalidrawVersion(created.path, created.etag);
+        void refreshIndex();
+        setExcalidrawModal((prev) => {
+          if (!prev || prev.filePath !== modal.filePath) return prev;
+          const next = {
+            ...prev,
+            filePath: created.path,
+            fileName: created.name,
+            targetDir: getParentDir(created.path),
+            svg: created.content,
+            etag: created.etag,
+            externalVersion: prev.externalVersion + 1,
+            saving: false,
+            dirty: false,
+            brokenJson: false,
+            saveError: null,
+            conflict: null,
+          };
+          excalidrawModalRef.current = next;
+          return next;
+        });
+        showToast(
+          () =>
+            translate('workspace.convertedSketchNotice', {
+              value1: created.name,
+              value2: modal.fileName,
+            }),
+          { durationMs: 6500 },
+        );
+        return true;
+      } catch (err) {
+        if (!IS_DESKTOP_APP && err instanceof ApiError && err.status === 401) {
+          handleUnauthorized();
+        }
+        showToast(() =>
+          translateError(err, translate('excalidrawEditorPanel.convertToJsonFailed')),
+        );
+        return false;
+      }
+    },
+    [bumpExcalidrawVersion, refreshIndex, showToast, handleUnauthorized],
+  );
+
+  const handleConvertTabSketchToJson = useCallback(
+    async (jsonContent: string): Promise<boolean> => {
+      const current = docRef.current;
+      if (!current || current.isDraft || current.fileCategory !== 'excalidraw') return false;
+      const baseName = stripExcalidrawExtension(current.path);
+      try {
+        const created = await createExcalidraw(getParentDir(current.path), {
+          baseName,
+          content: jsonContent,
+        });
+        bumpExcalidrawVersion(created.path, created.etag);
+        void refreshIndex();
+        // Discard any pending unsaved revisions on the legacy `.excalidraw.svg` panel BEFORE
+        // switching tabs so `openFile` never flushes changes back into the original SVG file.
+        excalidrawTabPanelRef.current?.discardPendingChanges();
+        if (IS_DESKTOP_APP) {
+          const matchingTab = findTabByPath(tabsStateRef.current, current.path);
+          if (matchingTab) {
+            commitTabsState((prev) =>
+              updateTab(prev, matchingTab.id, (t) => ({
+                ...t,
+                hasConflict: false,
+                saveError: null,
+              })),
+            );
+          }
+        }
+        setTabExcalidrawState((prev) => ({
+          ...prev,
+          saving: false,
+          dirty: false,
+          saveError: null,
+          conflict: null,
+        }));
+        showToast(
+          () =>
+            translate('workspace.convertedSketchNotice', {
+              value1: created.name,
+              value2: current.name,
+            }),
+          { durationMs: 6500 },
+        );
+        const openResult = await openFile(created.path, {
+          mode: IS_DESKTOP_APP ? 'new-tab' : 'active',
+        });
+        return openResult.ok;
+      } catch (err) {
+        if (!IS_DESKTOP_APP && err instanceof ApiError && err.status === 401) {
+          handleUnauthorized();
+        }
+        showToast(() =>
+          translateError(err, translate('excalidrawEditorPanel.convertToJsonFailed')),
+        );
+        return false;
+      }
+    },
+    [bumpExcalidrawVersion, refreshIndex, commitTabsState, openFile, showToast, handleUnauthorized],
+  );
+
+  const previewRootKey = IS_DESKTOP_APP
+    ? (desktopSettings?.mainFolder || 'desktop')
+    : 'web';
+
+  useEffect(() => {
+    clearExcalidrawPreviewCache();
+  }, [previewRootKey]);
+
+  useEmbeddedSketchWatcher({
+    enabled: Boolean(
+      doc &&
+        !doc.isDraft &&
+        (doc.fileCategory ?? 'markdown') === 'markdown' &&
+        !doc.tooLargeError &&
+        !doc.readError,
+    ),
+    rootKey: previewRootKey,
+    docPath: doc?.path ?? '',
+    docContent: doc?.content ?? '',
+    isReadingMode: reading,
+    knownFiles: files,
+    excalidrawVersions,
+    onPreviewVersionUpdate: bumpExcalidrawVersion,
+  });
+
+  // Auto-recover a broken read-only `.excalidraw` modal when a new file version arrives on disk.
+  // Never touches save ETag of a normal editable modal (preserves strict 409 conflict isolation).
+  useEffect(() => {
+    if (!excalidrawModal?.brokenJson || !excalidrawModal.filePath) return;
+    const modalPath = excalidrawModal.filePath;
+    let cancelled = false;
+    const checkRecovery = async () => {
+      try {
+        const meta = await getFileMeta(modalPath);
+        if (cancelled || !meta.etag || meta.etag === excalidrawModal.etag) return;
+        const fresh = await readFile(modalPath);
+        if (cancelled) return;
+        bumpExcalidrawVersion(fresh.path, fresh.etag);
+        setExcalidrawModal((prev) =>
+          prev && prev.filePath === modalPath && prev.brokenJson
+            ? {
+                ...prev,
+                svg: fresh.content,
+                etag: fresh.etag,
+                externalVersion: prev.externalVersion + 1,
+                dirty: false,
+                saveError: null,
+              }
+            : prev,
+        );
+      } catch {
+        // File still missing or unreadable; retry on next tick
+      }
+    };
+    const timer = window.setInterval(() => void checkRecovery(), 4000);
+    window.addEventListener('focus', checkRecovery);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener('focus', checkRecovery);
+    };
+  }, [excalidrawModal?.brokenJson, excalidrawModal?.filePath, excalidrawModal?.etag, bumpExcalidrawVersion]);
+
   // Cmd/Ctrl+S saves active Excalidraw tab immediately
   useEffect(() => {
-    if (doc?.fileCategory !== 'excalidraw' || viewport !== 'desktop') return;
+    if (doc?.fileCategory !== 'excalidraw' || !canEditExcalidraw) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 's') {
         if (excalidrawModalRef.current || hasBlockingModalRef.current) return;
@@ -5217,7 +5452,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [doc?.fileCategory, viewport]);
+  }, [doc?.fileCategory, canEditExcalidraw]);
 
   const handleOpenMarkdownLink = useCallback(
     (href: string, fromFilePath?: string) => {
@@ -6585,7 +6820,7 @@ export function App() {
       rootLabel={rootFolderLabel}
       autoFocusName={finePointer}
       enableKanban={viewport === 'desktop' && (!IS_DESKTOP_APP || hasMainFolder)}
-      enableSketch={viewport === 'desktop' && (!IS_DESKTOP_APP || hasMainFolder)}
+      enableSketch={canEditExcalidraw && (!IS_DESKTOP_APP || hasMainFolder)}
       busy={modalBusy}
       error={modalError}
       templateIndex={templateIndex}
@@ -6845,10 +7080,10 @@ export function App() {
             onMobileBack={() => void handleMobileBackToFiles()}
             onFormat={(cmd) => editorHandleRef.current?.runFormat(cmd)}
             onInsertNewSketch={
-              viewport === 'desktop' ? () => handleRequestNewSketchInsert(null) : undefined
+              canEditExcalidraw ? () => handleRequestNewSketchInsert(null) : undefined
             }
             onInsertExistingSketch={
-              viewport === 'desktop' ? () => handleRequestExistingSketchInsert(null) : undefined
+              canEditExcalidraw ? () => handleRequestExistingSketchInsert(null) : undefined
             }
             onChangeLineWidth={handleChangeLineWidth}
             onToggleTypewriter={() => setTypewriterMode((v) => !v)}
@@ -7180,6 +7415,8 @@ export function App() {
                     <ReadingModeView
                       key={doc.path}
                       filePath={doc.path}
+                      rootKey={previewRootKey}
+                      knownFiles={files}
                       content={doc.content}
                       lineWidth={lineWidth}
                       excalidrawVersions={excalidrawVersions}
@@ -7213,9 +7450,29 @@ export function App() {
                           : undefined
                       }
                     />
+                  ) : doc.fileCategory === 'excalidraw' &&
+                    isExcalidrawJsonFileName(doc.path) &&
+                    !canEditExcalidraw ? (
+                    <ExcalidrawPreviewViewer
+                      key={`${doc.path}:${doc.docVersion}`}
+                      rootKey={previewRootKey}
+                      filePath={doc.path}
+                      fileName={doc.name}
+                      size={doc.size}
+                      cacheKey={
+                        doc.etag || excalidrawVersions[doc.path] || doc.mtime
+                      }
+                      isDesktopApp={IS_DESKTOP_APP}
+                      onDimensionsChange={setImageDimensions}
+                      onOpenInDefaultApp={
+                        IS_DESKTOP_APP
+                          ? () => void handleOpenInDefaultApp(doc.path)
+                          : undefined
+                      }
+                    />
                   ) : doc.fileCategory === 'image' ||
                     (doc.fileCategory === 'excalidraw' &&
-                      (viewport !== 'desktop' || Boolean(excalidrawReadOnlyReasons[doc.path]))) ? (
+                      (!canEditExcalidraw || Boolean(excalidrawReadOnlyReasons[doc.path]))) ? (
                     <>
                       {doc.fileCategory === 'excalidraw' && excalidrawReadOnlyReasons[doc.path] && (
                         <div className="banner excalidraw-readonly-banner" role="status">
@@ -7228,7 +7485,7 @@ export function App() {
                         fileName={doc.name}
                         size={doc.size}
                         cacheKey={
-                          excalidrawVersions[doc.path] || doc.mtime || doc.etag
+                          doc.etag || excalidrawVersions[doc.path] || doc.mtime
                         }
                         isDesktopApp={IS_DESKTOP_APP}
                         onDimensionsChange={setImageDimensions}
@@ -7247,7 +7504,7 @@ export function App() {
                           panelRef={excalidrawTabPanelRef}
                           filePath={doc.path}
                           fileName={doc.name}
-                          initialSvg={doc.content}
+                          initialContent={doc.content}
                           theme={resolvedTheme}
                           openMode={effectiveExcalidrawOpenMode}
                           isDesktopApp={IS_DESKTOP_APP}
@@ -7259,6 +7516,11 @@ export function App() {
                           saveError={tabExcalidrawState.saveError}
                           onToggleOpenMode={handleToggleExcalidrawOpenMode}
                           onExportSave={handleExcalidrawTabExportSave}
+                          onConvertToExcalidrawJson={
+                            isExcalidrawSvgFileName(doc.path)
+                              ? handleConvertTabSketchToJson
+                              : undefined
+                          }
                           onSceneParseError={(reason) => {
                             setExcalidrawReadOnlyReasons((prev) => ({
                               ...prev,
@@ -7352,6 +7614,11 @@ export function App() {
                         onOpenMarkdownLink={
                           viewport === 'desktop' ? handleOpenMarkdownLink : undefined
                         }
+                        onOpenExcalidrawPath={
+                          canEditExcalidraw
+                            ? (resolvedPath) => void openExcalidrawSketch(resolvedPath)
+                            : undefined
+                        }
                         onValidateLinkTarget={handleValidateQuickLinkTarget}
                         onOpenImage={(src, alt) => setLightboxImage({ src, alt })}
                         onImageError={(message) => showToast(message, { durationMs: 4500 })}
@@ -7362,9 +7629,14 @@ export function App() {
                           quickOverlayOpenRef.current = open;
                         }}
                         onDocMutation={() => setDocMutationVersion((n) => n + 1)}
-                        onRequestNewSketchInsert={handleRequestNewSketchInsert}
-                        onRequestExistingSketchInsert={handleRequestExistingSketchInsert}
+                        onRequestNewSketchInsert={
+                          canEditExcalidraw ? handleRequestNewSketchInsert : undefined
+                        }
+                        onRequestExistingSketchInsert={
+                          canEditExcalidraw ? handleRequestExistingSketchInsert : undefined
+                        }
                         excalidrawVersions={excalidrawVersions}
+                        rootKey={previewRootKey}
                         files={files}
                         zoomedDir={zoomedDir}
                         rootLabel={rootFolderLabel}
@@ -7384,6 +7656,8 @@ export function App() {
                       cardsSnapshotsRef.current.set(cardsTab.id, snapshot);
                     }
                   } : undefined}
+                  rootKey={previewRootKey}
+                  knownFiles={files}
                   excalidrawVersions={excalidrawVersions}
                   onOpenFile={(path) => void openFile(path)}
                   onCreateDocument={createCardsDocument}
@@ -7800,7 +8074,7 @@ export function App() {
           anchorRef={paperCardMainRef}
           filePath={excalidrawModal.filePath}
           fileName={excalidrawModal.fileName}
-          initialSvg={excalidrawModal.svg}
+          initialContent={excalidrawModal.svg}
           theme={resolvedTheme}
           openMode={effectiveExcalidrawOpenMode}
           isDesktopApp={IS_DESKTOP_APP}
@@ -7829,6 +8103,11 @@ export function App() {
           }
           onClose={handleCloseExcalidrawModal}
           onExportSave={handleExcalidrawModalExportSave}
+          onConvertToExcalidrawJson={
+            excalidrawModal.filePath && isExcalidrawSvgFileName(excalidrawModal.filePath)
+              ? handleConvertModalSketchToJson
+              : undefined
+          }
           onSceneParseError={(reason) => {
             const targetPath = excalidrawModal.filePath;
             handleCloseExcalidrawModal();
@@ -7838,6 +8117,11 @@ export function App() {
               void openFile(targetPath);
             }
           }}
+          onBrokenJsonChange={(brokenJson) =>
+            setExcalidrawModal((prev) =>
+              prev && Boolean(prev.brokenJson) !== brokenJson ? { ...prev, brokenJson } : prev,
+            )
+          }
           onDirtyChange={(dirty) =>
             setExcalidrawModal((prev) => (prev && prev.dirty !== dirty ? { ...prev, dirty } : prev))
           }
@@ -7850,6 +8134,15 @@ export function App() {
           copyNamePreview={excalidrawModal.conflict.copyName}
           busy={excalidrawModal.conflict.busy}
           error={excalidrawModal.conflict.error}
+          onExportSvg={() => void excalidrawModalPanelRef.current?.exportCleanSvgFile()}
+          onConvertToJson={
+            isExcalidrawSvgFileName(excalidrawModal.filePath)
+              ? () => {
+                  const json = excalidrawModalPanelRef.current?.exportLiveJson();
+                  if (json) void handleConvertModalSketchToJson(json);
+                }
+              : undefined
+          }
           onReloadFromDisk={() => {
             const targetPath = excalidrawModal.filePath!;
             setExcalidrawModal((prev) =>
@@ -7895,7 +8188,7 @@ export function App() {
             void (async () => {
               try {
                 const liveSvg =
-                  (await excalidrawModalPanelRef.current?.exportLiveSvg()) ??
+                  (await excalidrawModalPanelRef.current?.exportLiveContent()) ??
                   excalidrawModal.conflict!.localSvg;
                 const saved = await saveFile(targetPath, liveSvg, '', true);
                 bumpExcalidrawVersion(targetPath, saved.etag);
@@ -7939,10 +8232,11 @@ export function App() {
             void (async () => {
               try {
                 const liveSvg =
-                  (await excalidrawModalPanelRef.current?.exportLiveSvg()) ??
+                  (await excalidrawModalPanelRef.current?.exportLiveContent()) ??
                   excalidrawModal.conflict!.localSvg;
                 const copied = await createExcalidraw(getParentDir(targetPath), {
                   baseName: copyBase,
+                  ext: getExcalidrawFileExtension(targetPath),
                   content: liveSvg,
                 });
                 bumpExcalidrawVersion(copied.path, copied.etag);
@@ -7988,6 +8282,15 @@ export function App() {
           copyNamePreview={tabExcalidrawState.conflict.copyName}
           busy={tabExcalidrawState.conflict.busy}
           error={tabExcalidrawState.conflict.error}
+          onExportSvg={() => void excalidrawTabPanelRef.current?.exportCleanSvgFile()}
+          onConvertToJson={
+            isExcalidrawSvgFileName(tabExcalidrawState.conflict.filePath)
+              ? () => {
+                  const json = excalidrawTabPanelRef.current?.exportLiveJson();
+                  if (json) void handleConvertTabSketchToJson(json);
+                }
+              : undefined
+          }
           onReloadFromDisk={() => {
             const c = tabExcalidrawState.conflict!;
             setTabExcalidrawState((prev) =>
@@ -8039,7 +8342,7 @@ export function App() {
             );
             void (async () => {
               try {
-                const liveSvg = (await excalidrawTabPanelRef.current?.exportLiveSvg()) ?? c.localSvg;
+                const liveSvg = (await excalidrawTabPanelRef.current?.exportLiveContent()) ?? c.localSvg;
                 const saved = await saveFile(c.filePath, liveSvg, '', true);
                 bumpExcalidrawVersion(c.filePath, saved.etag);
                 setDoc((prev) =>
@@ -8095,9 +8398,10 @@ export function App() {
             );
             void (async () => {
               try {
-                const liveSvg = (await excalidrawTabPanelRef.current?.exportLiveSvg()) ?? c.localSvg;
+                const liveSvg = (await excalidrawTabPanelRef.current?.exportLiveContent()) ?? c.localSvg;
                 const copied = await createExcalidraw(getParentDir(c.filePath), {
                   baseName: copyBase,
+                  ext: getExcalidrawFileExtension(c.filePath),
                   content: liveSvg,
                 });
                 bumpExcalidrawVersion(copied.path, copied.etag);

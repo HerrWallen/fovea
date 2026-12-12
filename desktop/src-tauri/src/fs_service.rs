@@ -143,7 +143,9 @@ pub const MAX_TEXT_FILE_BYTES: u64 = 2 * 1024 * 1024;
 pub const MAX_IMAGE_FILE_BYTES: u64 = 25 * 1024 * 1024;
 pub const MAX_PDF_FILE_BYTES: u64 = 50 * 1024 * 1024;
 pub const MAX_EXCALIDRAW_FILE_BYTES: u64 = 8 * 1024 * 1024;
-pub const EXCALIDRAW_EXT: &str = ".excalidraw.svg";
+pub const EXCALIDRAW_JSON_EXT: &str = ".excalidraw";
+pub const EXCALIDRAW_SVG_EXT: &str = ".excalidraw.svg";
+pub const EXCALIDRAW_EXT: &str = EXCALIDRAW_JSON_EXT;
 const MAX_SEARCH_FILE_BYTES: u64 = MAX_TEXT_FILE_BYTES;
 const MAX_SEARCH_FILE_HITS: usize = 50;
 const DEFAULT_SEARCH_MAX_SNIPPETS: usize = 2;
@@ -662,7 +664,7 @@ pub fn get_file_category(name: &str) -> Option<FileCategory> {
     let (_, raw_ext) = split_ext(name);
     let ext = raw_ext.to_ascii_lowercase();
     match ext.as_str() {
-        ".excalidraw.svg" => Some(FileCategory::Excalidraw),
+        ".excalidraw" | ".excalidraw.svg" => Some(FileCategory::Excalidraw),
         ".md" => Some(FileCategory::Markdown),
         ".txt" | ".json" | ".yaml" | ".yml" | ".csv" => Some(FileCategory::EditableText),
         ".log" => Some(FileCategory::ReadOnlyLog),
@@ -686,6 +688,10 @@ fn base64_encode(input: &[u8]) -> String {
         out.push(if chunk.len() > 2 { CHARS[(n & 63) as usize] as char } else { '=' });
     }
     out
+}
+
+pub fn create_empty_excalidraw_json() -> String {
+    "{\n  \"type\": \"excalidraw\",\n  \"version\": 2,\n  \"source\": \"fovea\",\n  \"elements\": [],\n  \"appState\": {\n    \"viewBackgroundColor\": \"#ffffff\",\n    \"gridSize\": null\n  },\n  \"files\": {}\n}\n".to_string()
 }
 
 pub fn create_empty_excalidraw_svg() -> String {
@@ -734,6 +740,7 @@ fn get_download_mime(file_name: &str) -> &'static str {
     let (_, raw_ext) = split_ext(file_name);
     let ext = raw_ext.to_ascii_lowercase();
     match ext.as_str() {
+        ".excalidraw" => "application/json; charset=utf-8",
         ".excalidraw.svg" | ".svg" => "image/svg+xml",
         ".md" => "text/markdown; charset=utf-8",
         ".txt" | ".log" => "text/plain; charset=utf-8",
@@ -915,13 +922,22 @@ fn split_ext(file_name: &str) -> (&str, &str) {
     if base.starts_with('.') {
         return (file_name, "");
     }
-    if base.len() > EXCALIDRAW_EXT.len()
+    if base.len() > EXCALIDRAW_SVG_EXT.len()
         && base
-            .get(base.len() - EXCALIDRAW_EXT.len()..)
-            .map(|s| s.eq_ignore_ascii_case(EXCALIDRAW_EXT))
+            .get(base.len() - EXCALIDRAW_SVG_EXT.len()..)
+            .map(|s| s.eq_ignore_ascii_case(EXCALIDRAW_SVG_EXT))
             .unwrap_or(false)
     {
-        let cut = file_name.len() - EXCALIDRAW_EXT.len();
+        let cut = file_name.len() - EXCALIDRAW_SVG_EXT.len();
+        return (&file_name[..cut], &file_name[cut..]);
+    }
+    if base.len() > EXCALIDRAW_JSON_EXT.len()
+        && base
+            .get(base.len() - EXCALIDRAW_JSON_EXT.len()..)
+            .map(|s| s.eq_ignore_ascii_case(EXCALIDRAW_JSON_EXT))
+            .unwrap_or(false)
+    {
+        let cut = file_name.len() - EXCALIDRAW_JSON_EXT.len();
         return (&file_name[..cut], &file_name[cut..]);
     }
     match file_name.rfind('.') {
@@ -1236,7 +1252,7 @@ impl FsService {
             return Err(ApiError::new(
                 400,
                 "unsupported_file_type",
-                "Endast .md, skisser (.excalidraw.svg) och tillåtna textfiler kan öppnas.",
+                "Endast .md, skisser (.excalidraw, .excalidraw.svg) och tillåtna textfiler kan öppnas.",
             ));
         }
 
@@ -2314,6 +2330,23 @@ impl FsService {
         })
     }
 
+    fn strip_excalidraw_suffixes<'a>(raw: &'a str, also_strip_svg: bool) -> &'a str {
+        let mut s = raw;
+        loop {
+            let lower = s.to_ascii_lowercase();
+            if lower.ends_with(EXCALIDRAW_SVG_EXT) {
+                s = &s[..s.len() - EXCALIDRAW_SVG_EXT.len()];
+            } else if lower.ends_with(EXCALIDRAW_JSON_EXT) {
+                s = &s[..s.len() - EXCALIDRAW_JSON_EXT.len()];
+            } else if also_strip_svg && lower.ends_with(".svg") {
+                s = &s[..s.len() - 4];
+            } else {
+                break;
+            }
+        }
+        s
+    }
+
     pub fn create_excalidraw(
         &self,
         raw_dir: &str,
@@ -2322,6 +2355,31 @@ impl FsService {
         content: Option<&str>,
         auto_create_inbox_dir: &str,
     ) -> Result<FileResponse, ApiError> {
+        self.create_excalidraw_with_ext(raw_dir, name, raw_base_name, None, content, auto_create_inbox_dir)
+    }
+
+    pub fn create_excalidraw_with_ext(
+        &self,
+        raw_dir: &str,
+        name: Option<&str>,
+        raw_base_name: &str,
+        ext: Option<&str>,
+        content: Option<&str>,
+        auto_create_inbox_dir: &str,
+    ) -> Result<FileResponse, ApiError> {
+        let target_ext = match ext {
+            None => EXCALIDRAW_JSON_EXT,
+            Some(EXCALIDRAW_JSON_EXT) => EXCALIDRAW_JSON_EXT,
+            Some(EXCALIDRAW_SVG_EXT) => EXCALIDRAW_SVG_EXT,
+            Some(_) => {
+                return Err(ApiError::new(
+                    400,
+                    "invalid_body",
+                    "Ogiltig skissändelse. Använd .excalidraw eller .excalidraw.svg.",
+                ));
+            }
+        };
+
         let dir_segments = self.parse_relative_path(raw_dir, true)?;
         let parent_real =
             self.resolve_or_auto_create_parent_dir(&dir_segments, auto_create_inbox_dir)?;
@@ -2339,11 +2397,7 @@ impl FsService {
         // The creation dialog supplies name; copies still use raw_base_name and can get a numbered suffix.
         let has_exact_name = name.is_some() && !trimmed.is_empty();
         let stem = if has_exact_name {
-            let stem = if trimmed.to_ascii_lowercase().ends_with(EXCALIDRAW_EXT) {
-                &trimmed[..trimmed.len() - EXCALIDRAW_EXT.len()]
-            } else {
-                trimmed
-            };
+            let stem = Self::strip_excalidraw_suffixes(trimmed, false);
             let sanitized: String = stem
                 .chars()
                 .map(|c| {
@@ -2380,14 +2434,7 @@ impl FsService {
                     "Filnamnet innehåller ogiltiga tecken.",
                 ));
             }
-            let lower = trimmed.to_ascii_lowercase();
-            let s = if lower.ends_with(EXCALIDRAW_EXT) {
-                &trimmed[..trimmed.len() - EXCALIDRAW_EXT.len()]
-            } else if lower.ends_with(".svg") {
-                &trimmed[..trimmed.len() - 4]
-            } else {
-                trimmed
-            };
+            let s = Self::strip_excalidraw_suffixes(trimmed, true);
             if s.is_empty() || s.starts_with('.') {
                 return Err(ApiError::new(
                     400,
@@ -2395,7 +2442,7 @@ impl FsService {
                     "Filnamnet får inte vara tomt eller börja med punkt.",
                 ));
             }
-            s.to_string()
+            validate_windows_safe_name(s, "invalid_filename", "Filnamnet")?
         } else {
             let now = Local::now();
             format!("Skiss-{}", now.format("%Y-%m-%d-%H%M"))
@@ -2403,7 +2450,8 @@ impl FsService {
 
         let effective_content = match content {
             Some(c) if !c.is_empty() => c.to_string(),
-            _ => create_empty_excalidraw_svg(),
+            _ if target_ext == EXCALIDRAW_SVG_EXT => create_empty_excalidraw_svg(),
+            _ => create_empty_excalidraw_json(),
         };
         if (effective_content.len() as u64) > MAX_EXCALIDRAW_FILE_BYTES {
             let mut details = Map::new();
@@ -2426,9 +2474,9 @@ impl FsService {
         let mut suffix: u32 = 1;
         let (file_name, target_path) = loop {
             let name = if suffix == 1 {
-                format!("{stem}{EXCALIDRAW_EXT}")
+                format!("{stem}{target_ext}")
             } else {
-                format!("{stem}-{suffix}{EXCALIDRAW_EXT}")
+                format!("{stem}-{suffix}{target_ext}")
             };
             let candidate = parent_real.join(&name);
             if fs::symlink_metadata(&candidate).is_err() {
@@ -5078,34 +5126,73 @@ mod tests {
         let (_dir, svc) = make_service();
 
         assert_eq!(
+            get_file_category("Skiss.EXCALIDRAW"),
+            Some(FileCategory::Excalidraw)
+        );
+        assert_eq!(
             get_file_category("Skiss.EXCALIDRAW.SVG"),
             Some(FileCategory::Excalidraw)
         );
         assert_eq!(get_file_category("vanlig.SVG"), Some(FileCategory::Image));
+        assert_eq!(get_file_category("data.json"), Some(FileCategory::EditableText));
+        assert_eq!(get_file_category(".excalidraw"), None);
         assert_eq!(get_file_category(".excalidraw.svg"), None);
 
+        // Nyskapande blir alltid .excalidraw med giltig standard-JSON
         let c1 = svc.create_excalidraw("", None, "Flode", None, "").unwrap();
-        assert_eq!(c1.name, "Flode.excalidraw.svg");
+        assert_eq!(c1.name, "Flode.excalidraw");
+        let parsed: Value = serde_json::from_str(&c1.content).unwrap();
+        assert_eq!(parsed["type"], "excalidraw");
+        assert_eq!(parsed["version"], 2);
         let c2 = svc.create_excalidraw("", None, "Flode", None, "").unwrap();
-        assert_eq!(c2.name, "Flode-2.excalidraw.svg");
+        assert_eq!(c2.name, "Flode-2.excalidraw");
 
-        // Låst dubbeländelse åt båda hållen
-        let bad1 = svc.rename_file(&c1.path, "Bytt.svg").unwrap_err();
-        assert_eq!(bad1.status, 400);
-        assert_eq!(bad1.code, "extension_change_forbidden");
+        // Normalisering av Test / Test.excalidraw / Test.excalidraw.svg
+        let n1 = svc.create_excalidraw("", Some("Test"), "", None, "").unwrap();
+        assert_eq!(n1.name, "Test.excalidraw");
+        let n_dup1 = svc
+            .create_excalidraw("", Some("Test.excalidraw"), "", None, "")
+            .unwrap_err();
+        assert_eq!(n_dup1.status, 409);
+        let n_dup2 = svc
+            .create_excalidraw("", Some("Test.EXCALIDRAW.SVG"), "", None, "")
+            .unwrap_err();
+        assert_eq!(n_dup2.status, 409);
+
+        // Konfliktkopia bevarar .excalidraw.svg när ext anges explicit
+        let legacy_copy = svc
+            .create_excalidraw_with_ext("", None, "Gammal-kopia", Some(".excalidraw.svg"), None, "")
+            .unwrap();
+        assert_eq!(legacy_copy.name, "Gammal-kopia.excalidraw.svg");
+
+        // Låst ändelse för både .excalidraw och .excalidraw.svg
+        for (source, bad_target) in [
+            (c1.path.as_str(), "Bytt.excalidraw.svg"),
+            (c1.path.as_str(), "Bytt.svg"),
+            (c1.path.as_str(), "Bytt.md"),
+            (c1.path.as_str(), "Bytt.json"),
+            (legacy_copy.path.as_str(), "Bytt.excalidraw"),
+            (legacy_copy.path.as_str(), "Bytt.svg"),
+        ] {
+            let bad = svc.rename_file(source, bad_target).unwrap_err();
+            assert_eq!(bad.status, 400, "{source} -> {bad_target}");
+            assert_eq!(bad.code, "extension_change_forbidden");
+        }
 
         fs::write(svc.root_real_path.join("vanlig.svg"), b"<svg/>").unwrap();
-        let bad2 = svc
+        let bad_upgrade = svc
             .rename_file("vanlig.svg", "uppgraderad.excalidraw.svg")
             .unwrap_err();
-        assert_eq!(bad2.status, 400);
-        assert_eq!(bad2.code, "extension_change_forbidden");
+        assert_eq!(bad_upgrade.status, 400);
+        assert_eq!(bad_upgrade.code, "extension_change_forbidden");
 
         let renamed = svc.rename_file(&c1.path, "NyttFlode").unwrap();
-        assert_eq!(renamed.name, "NyttFlode.excalidraw.svg");
+        assert_eq!(renamed.name, "NyttFlode.excalidraw");
+        let renamed_svg = svc.rename_file(&legacy_copy.path, "Gammal-omdopt").unwrap();
+        assert_eq!(renamed_svg.name, "Gammal-omdopt.excalidraw.svg");
 
         // 8 MiB-tak och ETag-konflikt
-        let too_big = format!("<svg>{}</svg>", "x".repeat((MAX_EXCALIDRAW_FILE_BYTES as usize) + 8));
+        let too_big = format!("{{\"elements\":[\"{}\"]}}", "x".repeat((MAX_EXCALIDRAW_FILE_BYTES as usize) + 8));
         let err_big = svc
             .save_file(&renamed.path, &too_big, Some(&renamed.etag), false)
             .unwrap_err();
@@ -5115,7 +5202,15 @@ mod tests {
             .unwrap_err();
         assert_eq!(err_conflict.status, 409);
 
-        let asset = svc.read_asset_with_options(&renamed.path, "", false).unwrap();
+        // /api/asset: ren .excalidraw nekas för inline-visning (403), tillåts för download;
+        // .excalidraw.svg fortsätter serveras som image/svg+xml
+        let json_inline = svc.read_asset_with_options(&renamed.path, "", false).unwrap_err();
+        assert_eq!(json_inline.status, 403);
+        let json_download = svc.read_asset_with_options(&renamed.path, "", true).unwrap();
+        assert!(!json_download.is_svg);
+        assert_eq!(json_download.content_type, "application/json; charset=utf-8");
+
+        let asset = svc.read_asset_with_options(&renamed_svg.path, "", false).unwrap();
         assert!(asset.is_svg);
         assert_eq!(asset.content_type, "image/svg+xml");
     }

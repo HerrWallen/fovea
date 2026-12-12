@@ -108,3 +108,13 @@
 
 .reading-image { max-width: 100%; vertical-align: middle; }
 .reading-image img { display: block; max-width: 100%; height: auto; }
+
+.reading-sketch-loading,
+.reading-sketch-error {
+  display: inline-block;
+  padding: 8px 12px;
+  border: 1px dashed var(--sm-border);
+  border-radius: 6px;
+  color: var(--sm-muted);
+  font-size: 0.88rem;
+}

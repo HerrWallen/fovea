@@ -169,6 +169,41 @@ export function pickMainFolder(): Promise<string | null> {
   return invokeTauri<string | null>('pick_main_folder');
 }
 
+export async function saveExportedSvgFile(
+  defaultFileName: string,
+  svgContent: string,
+): Promise<boolean> {
+  const safeName = defaultFileName.toLowerCase().endsWith('.svg')
+    ? defaultFileName
+    : `${defaultFileName}.svg`;
+
+  if (isTauriDesktop()) {
+    return invokeTauri<boolean>('save_exported_svg', {
+      defaultFileName: safeName,
+      svgContent,
+    });
+  }
+
+  const blob = new Blob([svgContent], { type: 'image/svg+xml;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = safeName;
+  anchor.rel = 'noopener';
+  anchor.style.display = 'none';
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
+  window.setTimeout(() => {
+    try {
+      URL.revokeObjectURL(url);
+    } catch {
+      // Ignore revoke errors
+    }
+  }, 1500);
+  return true;
+}
+
 export function setDesktopWindowTheme(theme: 'system' | 'light' | 'dark'): Promise<void> {
   return invokeTauri<void>('set_window_theme', { theme });
 }

@@ -11,7 +11,7 @@ interface ExcalidrawModalProps {
   anchorRef: RefObject<HTMLElement | null>;
   filePath: string | null;
   fileName: string;
-  initialSvg: string | null;
+  initialContent: string | null;
   theme: 'light' | 'dark';
   openMode: ExcalidrawOpenMode;
   isDesktopApp: boolean;
@@ -23,8 +23,10 @@ interface ExcalidrawModalProps {
   onToggleOpenMode: (nextMode: ExcalidrawOpenMode) => void;
   onPopoutTab?: () => void;
   onClose: () => void;
-  onExportSave: (svgContent: string, sceneRevision: number, manual: boolean) => Promise<boolean>;
+  onExportSave: (content: string, sceneRevision: number, manual: boolean) => Promise<boolean>;
+  onConvertToExcalidrawJson?: (jsonContent: string) => Promise<boolean>;
   onSceneParseError: (reason: string) => void;
+  onBrokenJsonChange?: (broken: boolean) => void;
   onDirtyChange?: (dirty: boolean) => void;
 }
 
@@ -33,7 +35,7 @@ export function ExcalidrawModal({
   anchorRef,
   filePath,
   fileName,
-  initialSvg,
+  initialContent,
   theme,
   openMode,
   isDesktopApp,
@@ -46,7 +48,9 @@ export function ExcalidrawModal({
   onPopoutTab,
   onClose,
   onExportSave,
+  onConvertToExcalidrawJson,
   onSceneParseError,
+  onBrokenJsonChange,
   onDirtyChange,
 }: ExcalidrawModalProps) {
   const [rect, setRect] = useState<{
@@ -146,7 +150,7 @@ export function ExcalidrawModal({
             panelRef={panelRef}
             filePath={filePath}
             fileName={fileName}
-            initialSvg={initialSvg}
+            initialContent={initialContent}
             theme={theme}
             openMode={openMode}
             isDesktopApp={isDesktopApp}
@@ -161,7 +165,9 @@ export function ExcalidrawModal({
             onPopoutTab={onPopoutTab}
             onRequestClose={onClose}
             onExportSave={onExportSave}
+            onConvertToExcalidrawJson={onConvertToExcalidrawJson}
             onSceneParseError={onSceneParseError}
+            onBrokenJsonChange={onBrokenJsonChange}
             onDirtyChange={onDirtyChange}
           />
         </Suspense>
