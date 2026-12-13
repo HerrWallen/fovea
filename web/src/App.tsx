@@ -1,92 +1,48 @@
-import { WebAppearanceMenu } from './components/WebAppearanceMenu';
-import { useDocumentAutosave } from './hooks/useDocumentAutosave';
-import { useFileOperations } from './hooks/useFileOperations';
-import { useGlobalShortcuts } from './hooks/useGlobalShortcuts';
-import { useWorkspaceTabs, type WorkspaceTabOpeners } from './hooks/useWorkspaceTabs';
-import { translate, translateError } from './i18n/translations';
-import { useI18n } from './i18n';
-import { FoveaLogo } from './components/FoveaLogo';
-import { FormEvent, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { CornersIn, FolderOpen, WarningCircle } from '@phosphor-icons/react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   type AiConfigResponse,
   ApiError,
-  buildAssetUrl,
   configureApiClient,
   createExcalidraw,
-  createFile,
-  createFolder,
   createInboxFile,
-  createOrConvertKanbanBoard,
-  deactivateKanbanBoard,
-  deleteEmptyFolder,
   getAiConfig,
   getAuthMe,
   getFileMeta,
   getIndex,
-  getKanbanCardDependents,
   type IndexResponse,
   logout,
-  moveFile,
   readFile,
-  renameFile,
-  restoreTrashFile,
   saveFile,
-  saveFileKeepalive,
   subscribeToFileChanges,
-  trashFile,
-  uploadAsset,
 } from './api';
-import { AboutModal } from './components/AboutModal';
-import { resolveSidePanelTransition } from './lib/side-panel';
-import { AiPromptBar } from './components/AiPromptBar';
-import { BigSearchModal, type BigSearchOpenResult } from './components/BigSearchModal';
 import {
-  type AppearanceSettings,
-  DesktopSettingsModal,
-} from './components/DesktopSettingsModal';
-import { DesktopSidebar } from './components/DesktopSidebar';
-import { DesktopTabBar } from './components/DesktopTabBar';
-import { WindowControls } from './components/WindowControls';
-import { DESKTOP_PLATFORM, IS_WINDOWS, isPrimaryModifier } from './lib/platform';
-import { ConflictCompareView } from './components/ConflictCompareView';
-import { CreateItemModal } from './components/CreateItemModal';
-import { InsertTemplateDialog } from './components/TemplatePicker';
-import { renderTemplate, type TemplateIndex } from './lib/templates';
-import { DocumentSearchBar } from './components/DocumentSearchBar';
-import { ReadingModeView } from './components/ReadingModeView';
-import { useReadingMode } from './lib/use-reading-mode';
-import { EditorToolbar } from './components/EditorToolbar';
-import { ExcalidrawConflictModal } from './components/ExcalidrawConflictModal';
+  AppModals,
+  type ExcalidrawModalState,
+  type TabExcalidrawState,
+  type ToastState,
+} from './components/AppModals';
+import type { BigSearchOpenResult } from './components/BigSearchModal';
+import type { CardsRenamedFile, CardsViewSnapshot } from './components/CardsView';
+import { DesktopWorkspaceShell } from './components/DesktopWorkspaceShell';
 import type { ExcalidrawEditorPanelHandle } from './components/ExcalidrawEditorPanel';
-import { ExcalidrawModal } from './components/ExcalidrawModal';
-import { ExcalidrawPreviewViewer } from './components/ExcalidrawPreviewViewer';
-import { FileCard } from './components/FileCard';
-import { FolderPickerModal } from './components/FolderPickerModal';
-import { ImageLightbox } from './components/ImageLightbox';
-import { ImageViewer } from './components/ImageViewer';
-import { KanbanBoardView, type KanbanBoardViewHandle } from './components/KanbanBoardView';
-import { CardsView, type CardsRenamedFile, type CardsViewSnapshot } from './components/CardsView';
-import { TimelineView } from './components/TimelineView';
+import type { KanbanBoardViewHandle } from './components/KanbanBoardView';
 import { LoginForm } from './components/LoginForm';
-import {
-  MarkdownEditor,
+import type {
   MarkdownEditorHandle,
   PendingJumpTarget,
-  type SketchInsertContext,
-  type TemplateInsertion,
+  SketchInsertContext,
+  TemplateInsertion,
 } from './components/MarkdownEditor';
-import { MobileFormatBar } from './components/MobileFormatBar';
-import { MobileFileBrowser, MobileStartScreen } from './components/MobileViews';
-import { PdfViewer } from './components/PdfViewer';
-import { RenameModal } from './components/RenameModal';
-import { SketchLinkPickerModal } from './components/SketchLinkPickerModal';
-import { StatusBar } from './components/StatusBar';
-import { TrashModal } from './components/TrashModal';
+import { MobileWorkspaceShell } from './components/MobileWorkspaceShell';
+import { WebAppearanceMenu } from './components/WebAppearanceMenu';
+import { useDocumentAutosave } from './hooks/useDocumentAutosave';
+import { useFileOperations } from './hooks/useFileOperations';
+import { useGlobalShortcuts } from './hooks/useGlobalShortcuts';
+import { useThemeAndSettings } from './hooks/useThemeAndSettings';
+import { useWorkspaceTabs, type WorkspaceTabOpeners } from './hooks/useWorkspaceTabs';
+import { translate, translateError } from './i18n/translations';
 import type { AiSelection } from './lib/ai-prompt';
 import { AutosaveController } from './lib/autosave';
-import { triggerBackgroundSave } from './lib/background-save';
-import { syncRenamedCardHeading } from './lib/card-heading';
 import {
   type BigSearchOpenSource,
   type BigSearchScopeMode,
@@ -94,10 +50,20 @@ import {
   resolveBigSearchOpenState,
   shouldExitZoomForFolder,
 } from './lib/big-search';
+import { canOpenCardsFolder } from './lib/cards';
+import {
+  getDesktopBackendConfig,
+  getDesktopSettings,
+  isTauriDesktop,
+  listenDesktopCloseRequested,
+  listenDesktopMenuAction,
+  pickMainFolder,
+  updateDesktopSettings,
+} from './lib/desktop';
+import type { DocumentStats } from './lib/editor-stats';
 import {
   type ExcalidrawOpenMode,
   formatNowSketchBaseName,
-  formatSketchCopyBaseName,
   formatSketchCopyFileName,
   getExcalidrawFileExtension,
   inspectExcalidrawSvg,
@@ -108,89 +74,10 @@ import {
   stripExcalidrawExtension,
 } from './lib/excalidraw';
 import { clearExcalidrawPreviewCache } from './lib/excalidraw-preview';
-import { useEmbeddedSketchWatcher } from './lib/use-embedded-sketch-watcher';
-import type { CreateItemMode } from './lib/folder-picker';
-import {
-  confirmDesktopClose,
-  changeChatGptAccount,
-  clearDesktopChatGptModelPreference,
-  getDesktopAiConfig,
-  type ChatGptAccountAction,
-  DesktopSettings,
-  getDesktopBackendConfig,
-  getDesktopSettings,
-  isTauriDesktop,
-  listenDesktopCloseRequested,
-  listenDesktopMenuAction,
-  openInDefaultApp,
-  pickMainFolder,
-  revealInFinder,
-  setDesktopWindowTheme,
-  updateDesktopAiSettings,
-  updateDesktopSettings,
-  type UpdateAiSettingsInput,
-  type UpdateDesktopSettingsInput,
-} from './lib/desktop';
-import { resolveRelativeMarkdownLink } from './lib/markdown-link';
-import { DEFAULT_PALETTE_ID, normalizePaletteId } from './lib/palettes';
-import { useFocusMode } from './lib/useFocusMode';
-import {
-  applyBoardDeactivated,
-  applyFileRenamedOrMoved,
-  applyFileTrashed,
-  clearPersistedTabs,
-  closeTab,
-  createEmptyTabsState,
-  filterPersistedSnapshot,
-  findTabByBoardPath,
-  findTabByPath,
-  findTabByTimelinePath,
-  findTabByCardsPath,
-  generateTabId,
-  getActiveTab,
-  getAdjacentTabId,
-  getTabIdForShortcut,
-  getTabTitle,
-  isTabAttentionNeeded,
-  isTabDirty,
-  loadPersistedTabs,
-  NewTabDocInput,
-  openBoardInTab,
-  openDraftTab,
-  openFileInActiveTab,
-  openFileInNewTab,
-  openTimelineInTab,
-  openCardsInTab,
-  promoteDraftTab,
-  pruneMissingTimelineTabs,
-  pruneMissingCardsTabs,
-  reconcileTabPathsWithIndex,
-  removeRecentlyClosed,
-  reorderTabs,
-  savePersistedTabs,
-  serializeTabsState,
-  switchTab,
-  type TabKind,
-  TabDocState,
-  TabsState,
-  updateTab,
-} from './lib/tabs';
-import { canOpenCardsFolder } from './lib/cards';
-import {
-  buildNormalizedPathMap,
-  findMatchingPath,
-  isPathInSet,
-  normalizePathKey,
-  samePath,
-} from './lib/path-normalize';
-import { canOpenTimelineFolder } from './lib/timeline';
-import { DocumentStats } from './lib/editor-stats';
 import {
   extractTextFormatMeta,
-  FileCategory,
-  formatFileSize,
+  type FileCategory,
   getFileCategory,
-  isCodeFontTextFile,
   isExcalidrawJsonFileName,
   isExcalidrawSvgFileName,
   isMarkdownFileName,
@@ -200,79 +87,102 @@ import {
   restoreTextFormat,
   type TextFormatMeta,
 } from './lib/file-types';
+import type { CreateItemMode } from './lib/folder-picker';
 import { isDraftOnlyPlaceholders } from './lib/image-paste';
+import { resolveRelativeMarkdownLink } from './lib/markdown-link';
+import {
+  buildNormalizedPathMap,
+  findMatchingPath,
+  normalizePathKey,
+  samePath,
+} from './lib/path-normalize';
 import {
   clearSaveQueue,
   enqueueFileSave,
   enqueueInboxSave,
   findQueuedFile,
-  flushSaveQueue,
   getBlockedQueueItems,
   getPendingQueueItems,
   isRetryableNetworkError,
   loadSaveQueue,
   markQueuedFileBlocked,
-  QueueWriteResult,
+  type QueueWriteResult,
   removeQueuedFile,
   removeQueuedFileIfUnchanged,
   removeQueuedInbox,
-  RETRY_DELAYS_MS,
-  SaveQueueItem,
+  type SaveQueueItem,
 } from './lib/save-queue';
 import {
-  normalizeCursorStyle,
-  normalizeSmoothCursorMode,
-  resolveEffectiveCursorStyle,
-  resolveEffectiveSmoothCursorMode,
-} from './editor/smoothCursor';
-import {
+  buildCardsUrl,
   buildFileTree,
   buildFileUrl,
   buildTimelineUrl,
-  buildCardsUrl,
   clearLastOpenFile,
   clearZoomedDir,
   getBaseName,
   getBoardFromUrl,
+  getCardsFromUrl,
   getFileFromUrl,
   getParentDir,
   getTimelineFromUrl,
-  getCardsFromUrl,
   isPathInsideDir,
-  LineWidthMode,
-  loadBulletThreads,
-  loadCursorStyle,
   loadExpandedDirs,
   loadLastOpenFile,
-  loadLineWidth,
-  loadPaletteId,
-  loadRawThemeMode,
   loadRecentFiles,
   loadSidebarOpen,
-  loadSmoothCursor,
-  loadThemeMode,
   loadZoomedDir,
   pruneRecentFiles,
   pushRecentFile,
   replaceRecentFile,
-  saveBulletThreads,
   saveExpandedDirs,
   saveLastOpenFile,
-  saveLineWidth,
-  saveCursorStyle,
-  saveSmoothCursor,
-  savePaletteId,
   saveRecentFiles,
   saveSidebarOpen,
-  saveThemeMode,
   saveZoomedDir,
-  ThemeMode,
   updateBoardUrl,
+  updateCardsUrl,
   updateFileUrl,
   updateTimelineUrl,
-  updateCardsUrl,
   validateZoomedDir,
 } from './lib/storage';
+import {
+  applyFileRenamedOrMoved,
+  clearPersistedTabs,
+  closeTab,
+  createEmptyTabsState,
+  filterPersistedSnapshot,
+  findTabByBoardPath,
+  findTabByCardsPath,
+  findTabByPath,
+  findTabByTimelinePath,
+  generateTabId,
+  getActiveTab,
+  isTabAttentionNeeded,
+  isTabDirty,
+  loadPersistedTabs,
+  type NewTabDocInput,
+  openBoardInTab,
+  openCardsInTab,
+  openDraftTab,
+  openFileInActiveTab,
+  openFileInNewTab,
+  openTimelineInTab,
+  promoteDraftTab,
+  pruneMissingCardsTabs,
+  pruneMissingTimelineTabs,
+  reconcileTabPathsWithIndex,
+  removeRecentlyClosed,
+  savePersistedTabs,
+  serializeTabsState,
+  switchTab,
+  type TabDocState,
+  type TabsState,
+  updateTab,
+} from './lib/tabs';
+import type { TemplateIndex } from './lib/templates';
+import { canOpenTimelineFolder } from './lib/timeline';
+import { useEmbeddedSketchWatcher } from './lib/use-embedded-sketch-watcher';
+import { useReadingMode } from './lib/use-reading-mode';
 
 const POLL_INTERVAL_MS = 4000;
 const AUTOSAVE_DELAY_MS = 1700;
@@ -346,8 +256,6 @@ export function toDiskPayload(
     target?.textFormat ?? { hasBom: target?.hasBom, lineEnding: target?.lineEnding },
   );
 }
-
-const LazyExcalidrawEditorPanel = lazy(() => import('./components/ExcalidrawEditorPanel'));
 
 export async function loadDocumentForTab(filePath: string): Promise<NewTabDocInput> {
   const category = getFileCategory(filePath) ?? 'markdown';
@@ -459,7 +367,6 @@ export interface CompareSession {
 }
 
 export function App() {
-  const { applyLanguage, language } = useI18n();
   // Auth state (skipped in Tauri desktop app, which bootstraps local backend config instead)
   const [authState, setAuthState] = useState<'checking' | 'authenticated' | 'unauthenticated'>(() =>
     IS_DESKTOP_APP
@@ -471,106 +378,128 @@ export function App() {
   const [sessionExpired, setSessionExpired] = useState(false);
   const [showReloginModal, setShowReloginModal] = useState(false);
 
-  // Desktop app (Tauri) local settings & tab engine state
-  const [desktopSettings, setDesktopSettings] = useState<DesktopSettings | null>(null);
-  const desktopSettingsRef = useRef<DesktopSettings | null>(null);
-  desktopSettingsRef.current = desktopSettings;
-  const [showDesktopSettings, setShowDesktopSettings] = useState(false);
-  const showDesktopSettingsRef = useRef(false);
-  showDesktopSettingsRef.current = showDesktopSettings;
-  const [showAbout, setShowAbout] = useState(false);
-  const showAboutRef = useRef(false);
-  showAboutRef.current = showAbout;
-  const [skipSettingsExit, setSkipSettingsExit] = useState(false);
-  const [skipAboutExit, setSkipAboutExit] = useState(false);
+  // Viewport & input capability state
+  const [viewport, setViewport] = useState<ViewportMode>(getViewportMode);
+  const [finePointer, setFinePointer] = useState<boolean>(hasFinePointer);
+  const canEditExcalidraw = viewport === 'desktop' && finePointer;
+  const canEditExcalidrawRef = useRef<boolean>(canEditExcalidraw);
+  canEditExcalidrawRef.current = canEditExcalidraw;
+  const [fineHover, setFineHover] = useState<boolean>(hasFineHover);
+  const desktopHelpers = viewport !== 'mobile' && finePointer;
+
+  // Shared refs needed by useThemeAndSettings before modal states are declared
   const paperCardRef = useRef<HTMLDivElement | null>(null);
-  const aboutReturnFocusRef = useRef<HTMLElement | null>(null);
-
-  const handleOpenAbout = useCallback(() => {
-    if (showAboutRef.current) return;
-    const transition = resolveSidePanelTransition(
-      showDesktopSettingsRef.current ? 'settings' : 'none',
-      'about',
-      { settingsBusy: desktopSettingsBusyRef.current },
-    );
-    if (transition.blocked) return;
-    let returnTarget: HTMLElement | null = null;
-    if (transition.skipExitAnimation) {
-      returnTarget = settingsReturnFocusRef.current;
-      settingsReturnFocusRef.current = null;
-      setSkipSettingsExit(true);
-      setShowDesktopSettings(false);
-    } else {
-      const activeEl = document.activeElement;
-      if (activeEl instanceof HTMLElement) {
-        const wrapper = activeEl.closest('.menu-wrapper');
-        const triggerBtn = wrapper?.querySelector<HTMLElement>('button');
-        returnTarget =
-          triggerBtn && activeEl.closest('.dropdown-menu') ? triggerBtn : activeEl;
-      }
-    }
-    if (transition.shouldResetSettingsPreview) {
-      setPreviewAppearance(null);
-      setDesktopSettingsError(null);
-    }
-    aboutReturnFocusRef.current = returnTarget;
-    setSkipAboutExit(false);
-    setMenuOpen(false);
-    setShowAbout(true);
-  }, []);
-
-  const handleCloseAbout = useCallback(() => {
-    setSkipAboutExit(false);
-    setShowAbout(false);
-    const returnEl = aboutReturnFocusRef.current;
-    aboutReturnFocusRef.current = null;
-    if (returnEl) {
-      requestAnimationFrame(() => {
-        if (returnEl.isConnected) returnEl.focus();
-      });
-    }
-  }, []);
-
-  const handleOpenDesktopSettings = useCallback(() => {
-    if (showDesktopSettingsRef.current || !desktopSettingsRef.current) return;
-    if (hasSettingsBlockingModalRef.current) return;
-    const transition = resolveSidePanelTransition(
-      showAboutRef.current ? 'about' : 'none',
-      'settings',
-    );
-    let returnTarget: HTMLElement | null = null;
-    if (transition.skipExitAnimation) {
-      returnTarget = aboutReturnFocusRef.current;
-      aboutReturnFocusRef.current = null;
-      setSkipAboutExit(true);
-      setShowAbout(false);
-    } else {
-      const activeEl = document.activeElement;
-      if (activeEl instanceof HTMLElement) {
-        const wrapper = activeEl.closest('.menu-wrapper');
-        const triggerBtn = wrapper?.querySelector<HTMLElement>('button');
-        returnTarget =
-          triggerBtn && activeEl.closest('.dropdown-menu') ? triggerBtn : activeEl;
-      }
-    }
-    settingsReturnFocusRef.current = returnTarget;
-    setSkipSettingsExit(false);
-    setMenuOpen(false);
-    setDesktopSettingsError(null);
-    setPreviewAppearance(null);
-    setShowDesktopSettings(true);
-  }, []);
-  const [desktopSettingsBusy, setDesktopSettingsBusy] = useState(false);
-  const desktopSettingsBusyRef = useRef(false);
-  desktopSettingsBusyRef.current = desktopSettingsBusy;
-  const [desktopSettingsError, setDesktopSettingsError] = useState<string | null>(null);
-  const [aiConfig, setAiConfig] = useState<AiConfigResponse>({ enabled: false, providers: [] });
   const aiConfigGeneration = useRef(0);
+  const refreshIndexRef = useRef<(() => Promise<unknown>) | null>(null);
+  const hasSettingsBlockingModalRef = useRef<boolean>(false);
+  const hasBlockingModalRef = useRef<boolean>(false);
+  const lightboxImageRef = useRef<{ src: string; alt: string } | null>(null);
+  const docSearchOpenRef = useRef<boolean>(false);
+  const bigSearchOpenRef = useRef<boolean>(false);
+  const quickOverlayOpenRef = useRef<boolean>(false);
+  const aiPromptOpenRef = useRef<boolean>(false);
+  const excalidrawModalRef = useRef<ExcalidrawModalState | null>(null);
+
+  const [aiConfig, setAiConfig] = useState<AiConfigResponse>({ enabled: false, providers: [] });
+  const [menuOpen, setMenuOpen] = useState(false);
+
+  // Subtle notice (with optional action button such as Undo)
+  const [toast, setToast] = useState<ToastState | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const showToast = useCallback(
+    (
+      message: string | (() => string),
+      options?: {
+        durationMs?: number;
+        actionLabel?: () => string;
+        onAction?: () => void | Promise<void>;
+      },
+    ) => {
+      setToast({
+        message,
+        actionLabel: options?.actionLabel,
+        onAction: options?.onAction,
+      });
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      toastTimerRef.current = window.setTimeout(() => {
+        setToast(null);
+        toastTimerRef.current = null;
+      }, options?.durationMs ?? 3000);
+    },
+    [],
+  );
+
+  const triggerRefreshIndex = useCallback(
+    () => refreshIndexRef.current?.() ?? Promise.resolve(null),
+    [],
+  );
+
+  const {
+    language,
+    desktopSettings,
+    setDesktopSettings,
+    showDesktopSettings,
+    showAbout,
+    skipSettingsExit,
+    skipAboutExit,
+    desktopSettingsBusy,
+    setDesktopSettingsBusy,
+    desktopSettingsError,
+    setDesktopSettingsError,
+    hasMainFolder,
+    hasMainFolderRef,
+    mainFolderRef,
+    committedAppearance,
+    setPreviewAppearance,
+    activeAppearance,
+    bulletThreadsEnabled,
+    effectiveSmoothCursorMode,
+    effectiveCursorStyle,
+    systemDark,
+    resolvedTheme,
+    lineWidth,
+    handleChangeLineWidth,
+    focusMode,
+    setFocusMode,
+    typewriterMode,
+    setTypewriterMode,
+    handleOpenAbout,
+    handleCloseAbout,
+    handleOpenDesktopSettings,
+    handleCloseDesktopSettings,
+    handleChangeTheme,
+    handleToggleBulletThreads,
+    handleToggleSmoothCursor,
+    handleToggleBlockCursor,
+    handleChatGptAccountAction,
+    handleSaveDesktopSettings,
+    applyBootstrappedDesktopSettings,
+  } = useThemeAndSettings({
+    isDesktopApp: IS_DESKTOP_APP,
+    viewport,
+    finePointer,
+    fineHover,
+    hasSettingsBlockingModalRef,
+    hasBlockingModalRef,
+    lightboxImageRef,
+    docSearchOpenRef,
+    bigSearchOpenRef,
+    quickOverlayOpenRef,
+    aiPromptOpenRef,
+    excalidrawModalRef,
+    aiConfigGeneration,
+    setAiConfig,
+    setMenuOpen,
+    refreshIndex: triggerRefreshIndex,
+    showToast,
+  });
+
   const [aiOpenSignal, setAiOpenSignal] = useState(0);
   const [aiPromptOpen, setAiPromptOpen] = useState(false);
   const [aiSelection, setAiSelection] = useState<AiSelection>({ from: 0, to: 0, hasSelection: false });
   const [docMutationVersion, setDocMutationVersion] = useState(0);
-  const hasMainFolder = !IS_DESKTOP_APP || desktopSettings?.mainFolderStatus === 'ok';
   const [tabsState, setTabsState] = useState<TabsState>(createEmptyTabsState);
   const [renameTargetPath, setRenameTargetPath] = useState<string | null>(null);
   const [renameSyncHeading, setRenameSyncHeading] = useState(false);
@@ -581,14 +510,7 @@ export function App() {
     | null
   >(null);
 
-  // Viewport & layout state
-  const [viewport, setViewport] = useState<ViewportMode>(getViewportMode);
-  const [finePointer, setFinePointer] = useState<boolean>(hasFinePointer);
-  const canEditExcalidraw = viewport === 'desktop' && finePointer;
-  const canEditExcalidrawRef = useRef<boolean>(canEditExcalidraw);
-  canEditExcalidrawRef.current = canEditExcalidraw;
-  const [fineHover, setFineHover] = useState<boolean>(hasFineHover);
-  const desktopHelpers = viewport !== 'mobile' && finePointer;
+  // Sidebar & mobile screen state
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(loadSidebarOpen);
   const [tabletDrawerOpen, setTabletDrawerOpen] = useState(false);
   const [mobileScreen, setMobileScreen] = useState<'start' | 'browser' | 'editor'>(() =>
@@ -695,8 +617,7 @@ export function App() {
   const [saveAsName, setSaveAsName] = useState('');
   const [saveAsError, setSaveAsError] = useState<string | null>(null);
 
-  // File menu (⋯) + Create / Rename / Move / Trash modals
-  const [menuOpen, setMenuOpen] = useState(false);
+  // Create / Rename / Move / Trash modals
   const [createModalState, setCreateModalState] = useState<{
     initialMode: CreateItemMode;
     contextDir: string | null;
@@ -708,49 +629,7 @@ export function App() {
   const [modalBusy, setModalBusy] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
 
-  // Theme, writing modes & status bar state
-  const [committedAppearance, setCommittedAppearance] = useState<AppearanceSettings>(() => ({
-    mode: loadThemeMode(),
-    paletteId: IS_DESKTOP_APP ? loadPaletteId() : DEFAULT_PALETTE_ID,
-    bulletThreads: loadBulletThreads(),
-    smoothCursor: IS_DESKTOP_APP ? 'normal' : loadSmoothCursor() ? 'normal' : 'off',
-    cursorStyle: IS_DESKTOP_APP ? 'line' : loadCursorStyle(),
-  }));
-  const [previewAppearance, setPreviewAppearance] = useState<AppearanceSettings | null>(null);
-  const activeAppearance = previewAppearance ?? committedAppearance;
-  const bulletThreadsEnabled = !IS_DESKTOP_APP && !fineHover ? true : activeAppearance.bulletThreads;
-  const [prefersReducedMotion, setPrefersReducedMotion] = useState<boolean>(() =>
-    typeof window !== 'undefined' && window.matchMedia
-      ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
-      : false,
-  );
-  const effectiveSmoothCursorMode = resolveEffectiveSmoothCursorMode({
-    isDesktopViewport: viewport === 'desktop' && finePointer,
-    reducedMotion: prefersReducedMotion,
-    mode: activeAppearance.smoothCursor,
-  });
-  const effectiveCursorStyle = resolveEffectiveCursorStyle({
-    isDesktopViewport: viewport === 'desktop' && finePointer,
-    style: activeAppearance.cursorStyle,
-  });
-  const [systemDark, setSystemDark] = useState<boolean>(() =>
-    typeof window !== 'undefined' && window.matchMedia
-      ? window.matchMedia('(prefers-color-scheme: dark)').matches
-      : false,
-  );
-  const resolvedTheme: 'light' | 'dark' =
-    activeAppearance.mode === 'system' ? (systemDark ? 'dark' : 'light') : activeAppearance.mode;
-  const userChangedAppearanceRef = useRef<boolean>(false);
-  const appearancePersistSeqRef = useRef<number>(0);
-  const appearancePersistChainRef = useRef<Promise<void>>(Promise.resolve());
-  const lastConfirmedAppearanceRef = useRef<AppearanceSettings>(committedAppearance);
-  const lastWindowThemeModeRef = useRef<ThemeMode | null>(null);
-  const windowThemeSeqRef = useRef<number>(0);
-  const settingsReturnFocusRef = useRef<HTMLElement | null>(null);
-  const [lineWidth, setLineWidth] = useState<LineWidthMode>(loadLineWidth);
-  const { focusMode, setFocusMode, typewriterMode, setTypewriterMode } = useFocusMode({
-    autoTypewriterInFocus: Boolean(IS_DESKTOP_APP && desktopSettings?.focusWithTypewriter),
-  });
+  // Reading mode & status bar state
   const { canRead, reading, setReading, resetWebReading } = useReadingMode(doc, IS_DESKTOP_APP ? tabsState : null);
   const readingRef = useRef(reading);
   readingRef.current = reading;
@@ -798,28 +677,8 @@ export function App() {
   const [excalidrawVersions, setExcalidrawVersions] = useState<Record<string, string>>({});
   const [excalidrawReadOnlyReasons, setExcalidrawReadOnlyReasons] = useState<Record<string, string>>({});
   const [sketchPickerContext, setSketchPickerContext] = useState<SketchInsertContext | null>(null);
-  const [excalidrawModal, setExcalidrawModal] = useState<{
-    filePath: string | null;
-    fileName: string;
-    targetDir: string;
-    insertContext: SketchInsertContext | null;
-    svg: string | null;
-    etag: string | null;
-    externalVersion: number;
-    saving: boolean;
-    dirty: boolean;
-    brokenJson?: boolean;
-    saveError: string | null;
-    conflict: { localSvg: string; copyName: string; busy: boolean; error: string | null } | null;
-    savedCursorState: { scrollTop: number; anchor: number; head: number } | null;
-  } | null>(null);
-  const [tabExcalidrawState, setTabExcalidrawState] = useState<{
-    saving: boolean;
-    dirty: boolean;
-    saveError: string | null;
-    externalVersion: number;
-    conflict: { filePath: string; fileName: string; localSvg: string; copyName: string; busy: boolean; error: string | null } | null;
-  }>({
+  const [excalidrawModal, setExcalidrawModal] = useState<ExcalidrawModalState | null>(null);
+  const [tabExcalidrawState, setTabExcalidrawState] = useState<TabExcalidrawState>({
     saving: false,
     dirty: false,
     saveError: null,
@@ -866,13 +725,6 @@ export function App() {
     };
   }, [authState]);
 
-  // Subtle notice (with optional action button such as Undo)
-  const [toast, setToast] = useState<{
-    message: string | (() => string);
-    actionLabel?: () => string;
-    onAction?: () => void | Promise<void>;
-  } | null>(null);
-  const toastTimerRef = useRef<number | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const editorHandleRef = useRef<MarkdownEditorHandle | null>(null);
@@ -880,7 +732,6 @@ export function App() {
   const paperCardMainRef = useRef<HTMLDivElement | null>(null);
   const excalidrawModalPanelRef = useRef<ExcalidrawEditorPanelHandle | null>(null);
   const excalidrawTabPanelRef = useRef<ExcalidrawEditorPanelHandle | null>(null);
-  const excalidrawModalRef = useRef(excalidrawModal);
   excalidrawModalRef.current = excalidrawModal;
   const tabExcalidrawDirtyRef = useRef(tabExcalidrawState.dirty);
   tabExcalidrawDirtyRef.current = tabExcalidrawState.dirty;
@@ -953,23 +804,15 @@ export function App() {
   const zoomedDirRef = useRef<string | null>(zoomedDir);
   const compareSessionRef = useRef<CompareSession | null>(compareSession);
   const saveQueueRef = useRef<SaveQueueItem[]>(saveQueue);
-  const docSearchOpenRef = useRef<boolean>(docSearchOpen);
   const docSearchQueryRef = useRef<string>(docSearchQuery);
-  const lightboxImageRef = useRef<{ src: string; alt: string } | null>(lightboxImage);
-  const bigSearchOpenRef = useRef<boolean>(Boolean(bigSearchState));
-  const quickOverlayOpenRef = useRef<boolean>(false);
-  const aiPromptOpenRef = useRef<boolean>(false);
   const missingOnDiskRef = useRef<boolean>(missingOnDisk);
   const bigSearchMemoryRef = useRef<BigSearchSessionMemory | null>(null);
   const bigSearchReturnFocusRef = useRef<HTMLElement | null>(null);
-  const hasMainFolderRef = useRef<boolean>(hasMainFolder);
   const tabsStateRef = useRef<TabsState>(tabsState);
-  const mainFolderRef = useRef<string | null>(desktopSettings?.mainFolder ?? null);
   const tabsHydratedRef = useRef<boolean>(false);
   const openRequestIdRef = useRef<number>(0);
   const lastPersistedTabsJsonRef = useRef<string>('');
   const openCompareForActiveRef = useRef<((currentEtag?: string) => Promise<void>) | null>(null);
-  const refreshIndexRef = useRef<(() => Promise<unknown>) | null>(null);
   const indexRequestIdRef = useRef(0);
   const indexInFlightRef = useRef<{
     requestId: number;
@@ -981,7 +824,6 @@ export function App() {
   const latestIndexRef = useRef<{ id: number; data: IndexResponse } | null>(null);
   const hydrateEditorFromTabRef = useRef<((tab: TabDocState | null) => void) | null>(null);
   const modalSubmitLockRef = useRef<boolean>(false);
-  const hasSettingsBlockingModalRef = useRef<boolean>(false);
   hasSettingsBlockingModalRef.current = Boolean(
     createModalState ||
       templateInsertion ||
@@ -998,7 +840,6 @@ export function App() {
       deactivateBoardTarget ||
       dependentsConfirm,
   );
-  const hasBlockingModalRef = useRef<boolean>(false);
   hasBlockingModalRef.current = Boolean(
     hasSettingsBlockingModalRef.current ||
       showDesktopSettings ||
@@ -1144,56 +985,7 @@ export function App() {
     savePersistedTabs(desktopSettings.mainFolder, tabsState);
   }, [tabsState, hasMainFolder, desktopSettings?.mainFolder]);
 
-  // Mark root element in Tauri desktop mode so desktop-only frosted chrome CSS applies cleanly
-  useEffect(() => {
-    if (!IS_DESKTOP_APP) return;
-    document.documentElement.setAttribute('data-desktop', 'true');
-    document.documentElement.setAttribute('data-desktop-platform', DESKTOP_PLATFORM);
-    return () => {
-      document.documentElement.removeAttribute('data-desktop');
-      document.documentElement.removeAttribute('data-desktop-platform');
-    };
-  }, []);
-
   const tree = useMemo(() => buildFileTree(dirs, files), [dirs, files]);
-
-  // Keep system color scheme listener active so switching back to "system" always resolves cleanly
-  useEffect(() => {
-    if (typeof window === 'undefined' || !window.matchMedia) return;
-    const mq = window.matchMedia('(prefers-color-scheme: dark)');
-    setSystemDark(mq.matches);
-    const onChange = (e: MediaQueryListEvent) => setSystemDark(e.matches);
-    mq.addEventListener('change', onChange);
-    return () => mq.removeEventListener('change', onChange);
-  }, []);
-
-  // Apply light/dark theme + desktop palette to <html> and <meta name="theme-color"> for PWA
-  useEffect(() => {
-    const resolved =
-      activeAppearance.mode === 'system' ? (systemDark ? 'dark' : 'light') : activeAppearance.mode;
-    document.documentElement.setAttribute('data-theme', resolved);
-    document.documentElement.style.colorScheme = resolved;
-    if (IS_DESKTOP_APP) {
-      document.documentElement.setAttribute('data-desktop', 'true');
-      document.documentElement.setAttribute('data-palette', activeAppearance.paletteId);
-      if (lastWindowThemeModeRef.current !== activeAppearance.mode) {
-        lastWindowThemeModeRef.current = activeAppearance.mode;
-        const seq = ++windowThemeSeqRef.current;
-        void setDesktopWindowTheme(activeAppearance.mode)
-          .catch(() => {
-            if (windowThemeSeqRef.current === seq) {
-              lastWindowThemeModeRef.current = null;
-            }
-          });
-      }
-    } else {
-      document.documentElement.removeAttribute('data-palette');
-      const themeMeta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
-      if (themeMeta) {
-        themeMeta.content = resolved === 'dark' ? '#1A1A1D' : '#FCFCFB';
-      }
-    }
-  }, [activeAppearance.mode, activeAppearance.paletteId, systemDark]);
 
   // Update browser tab title to show current document name (+ unsaved dot)
   useEffect(() => {
@@ -1210,12 +1002,7 @@ export function App() {
     document.title = hasUnsaved ? `• ${displayName}` : displayName;
   }, [authState, doc?.name, doc?.isDraft, doc?.content, isDirty, viewport, mobileScreen, language]);
 
-  const handleChangeLineWidth = useCallback((mode: LineWidthMode) => {
-    setLineWidth(mode);
-    saveLineWidth(mode);
-  }, []);
-
-  // Exit focus mode on Escape or if viewport shrinks below desktop
+  // Close desktop-only overlays if viewport shrinks below desktop
   useEffect(() => {
     if (viewport !== 'desktop' && compareSession) {
       setCompareSession(null);
@@ -1235,42 +1022,12 @@ export function App() {
     setLightboxImage(null);
   }, [doc?.docVersion, doc === null]);
 
-  useEffect(() => {
-    if (!focusMode) return;
-    if (viewport !== 'desktop') {
-      setFocusMode(false);
-      return;
-    }
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        if (
-          hasBlockingModalRef.current ||
-          lightboxImageRef.current ||
-          docSearchOpenRef.current ||
-          bigSearchOpenRef.current ||
-          quickOverlayOpenRef.current ||
-          aiPromptOpenRef.current ||
-          Boolean(excalidrawModalRef.current)
-        ) {
-          return;
-        }
-        e.preventDefault();
-        setFocusMode(false);
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [focusMode, viewport]);
-
   // Listen for responsive breakpoint and input capability changes.
   useEffect(() => {
     const pointerQuery = window.matchMedia?.(FINE_POINTER_QUERY);
     const hoverQuery = window.matchMedia?.(FINE_HOVER_QUERY);
-    const reducedMotionQuery = window.matchMedia?.('(prefers-reduced-motion: reduce)');
     const onPointerChange = () => setFinePointer(hasFinePointer());
     const onHoverChange = () => setFineHover(hasFineHover());
-    const onReducedMotionChange = () =>
-      setPrefersReducedMotion(Boolean(reducedMotionQuery?.matches));
     const onResize = () => {
       setViewport(getViewportMode());
       onPointerChange();
@@ -1278,15 +1035,12 @@ export function App() {
     window.addEventListener('resize', onResize);
     pointerQuery?.addEventListener('change', onPointerChange);
     hoverQuery?.addEventListener('change', onHoverChange);
-    reducedMotionQuery?.addEventListener('change', onReducedMotionChange);
     onPointerChange();
     onHoverChange();
-    onReducedMotionChange();
     return () => {
       window.removeEventListener('resize', onResize);
       pointerQuery?.removeEventListener('change', onPointerChange);
       hoverQuery?.removeEventListener('change', onHoverChange);
-      reducedMotionQuery?.removeEventListener('change', onReducedMotionChange);
     };
   }, []);
 
@@ -1308,103 +1062,6 @@ export function App() {
       document.removeEventListener('keydown', onKey);
     };
   }, [menuOpen]);
-
-  const showToast = useCallback(
-    (
-      message: string | (() => string),
-      options?: {
-        durationMs?: number;
-        actionLabel?: () => string;
-        onAction?: () => void | Promise<void>;
-      },
-    ) => {
-      setToast({
-        message,
-        actionLabel: options?.actionLabel,
-        onAction: options?.onAction,
-      });
-      if (toastTimerRef.current !== null) {
-        window.clearTimeout(toastTimerRef.current);
-      }
-      toastTimerRef.current = window.setTimeout(() => {
-        setToast(null);
-        toastTimerRef.current = null;
-      }, options?.durationMs ?? 3000);
-    },
-    [],
-  );
-
-  const handleChangeTheme = useCallback(
-    (mode: ThemeMode) => {
-      userChangedAppearanceRef.current = true;
-      if (!IS_DESKTOP_APP) {
-        setCommittedAppearance((prev) => ({ ...prev, mode }));
-        saveThemeMode(mode);
-        return;
-      }
-
-      const seq = ++appearancePersistSeqRef.current;
-      setCommittedAppearance((prev) => ({ ...prev, mode }));
-
-      appearancePersistChainRef.current = appearancePersistChainRef.current
-        .then(async () => {
-          const updated = await updateDesktopSettings({ themeMode: mode });
-          const nextAppearance: AppearanceSettings = {
-            mode: updated.themeMode,
-            paletteId: normalizePaletteId(updated.paletteId),
-            bulletThreads: updated.bulletThreads,
-            smoothCursor: normalizeSmoothCursorMode(updated.smoothCursor),
-            cursorStyle: normalizeCursorStyle(updated.cursorStyle),
-          };
-          lastConfirmedAppearanceRef.current = nextAppearance;
-          saveThemeMode(nextAppearance.mode);
-          savePaletteId(nextAppearance.paletteId);
-          saveBulletThreads(nextAppearance.bulletThreads);
-          setDesktopSettings(updated);
-          if (appearancePersistSeqRef.current === seq) {
-            setCommittedAppearance(nextAppearance);
-          }
-        })
-        .catch((err) => {
-          if (appearancePersistSeqRef.current !== seq) return;
-          const rollback = lastConfirmedAppearanceRef.current;
-          setCommittedAppearance(rollback);
-          saveThemeMode(rollback.mode);
-          savePaletteId(rollback.paletteId);
-          showToast(() => translateError(err, translate('workspace.couldNotSaveLightDarkMode')),
-            { durationMs: 5000 },
-          );
-        });
-    },
-    [showToast],
-  );
-
-  const handleToggleBulletThreads = useCallback(() => {
-    if (IS_DESKTOP_APP) return;
-    const next = !committedAppearance.bulletThreads;
-    setCommittedAppearance((prev) => ({ ...prev, bulletThreads: next }));
-    saveBulletThreads(next);
-  }, [committedAppearance.bulletThreads]);
-
-  const handleToggleSmoothCursor = useCallback(() => {
-    if (IS_DESKTOP_APP) return;
-    const nextEnabled = committedAppearance.smoothCursor === 'off';
-    setCommittedAppearance((prev) => ({
-      ...prev,
-      smoothCursor: nextEnabled ? 'normal' : 'off',
-    }));
-    saveSmoothCursor(nextEnabled);
-  }, [committedAppearance.smoothCursor]);
-
-  const handleToggleBlockCursor = useCallback(() => {
-    if (IS_DESKTOP_APP) return;
-    const nextStyle = committedAppearance.cursorStyle === 'block' ? 'line' : 'block';
-    setCommittedAppearance((prev) => ({
-      ...prev,
-      cursorStyle: nextStyle,
-    }));
-    saveCursorStyle(nextStyle);
-  }, [committedAppearance.cursorStyle]);
 
   const getAiDocMutationCount = useCallback(
     () => editorHandleRef.current?.getDocMutationCount() ?? 0,
@@ -2612,57 +2269,7 @@ export function App() {
           ]);
           if (cancelled) return;
           configureApiClient(cfg.baseUrl, cfg.token);
-          if (settings.language === 'en' || settings.language === 'sv') applyLanguage(settings.language);
-          setDesktopSettings(settings);
-          if (!userChangedAppearanceRef.current) {
-            const filePalette = normalizePaletteId(settings.paletteId);
-            const rawLocalMode = loadRawThemeMode();
-            saveBulletThreads(settings.bulletThreads);
-            if (!settings.themeModePresent && !settings.corruptReset && rawLocalMode) {
-              const migratedDraft: AppearanceSettings = {
-                mode: rawLocalMode,
-                paletteId: filePalette,
-                bulletThreads: settings.bulletThreads,
-                smoothCursor: normalizeSmoothCursorMode(settings.smoothCursor),
-                cursorStyle: normalizeCursorStyle(settings.cursorStyle),
-              };
-              lastConfirmedAppearanceRef.current = migratedDraft;
-              setCommittedAppearance(migratedDraft);
-              savePaletteId(filePalette);
-              appearancePersistChainRef.current = updateDesktopSettings({ themeMode: rawLocalMode })
-                .then((migrated) => {
-                  if (userChangedAppearanceRef.current) return;
-                  const confirmed: AppearanceSettings = {
-                    mode: migrated.themeMode,
-                    paletteId: normalizePaletteId(migrated.paletteId),
-                    bulletThreads: migrated.bulletThreads,
-                    smoothCursor: normalizeSmoothCursorMode(migrated.smoothCursor),
-                    cursorStyle: normalizeCursorStyle(migrated.cursorStyle),
-                  };
-                  lastConfirmedAppearanceRef.current = confirmed;
-                  saveThemeMode(confirmed.mode);
-                  savePaletteId(confirmed.paletteId);
-                  saveBulletThreads(confirmed.bulletThreads);
-                  setDesktopSettings(migrated);
-                  setCommittedAppearance(confirmed);
-                })
-                .catch(() => {});
-            } else {
-              const confirmed: AppearanceSettings = {
-                mode: settings.themeMode,
-                paletteId: filePalette,
-                bulletThreads: settings.bulletThreads,
-                smoothCursor: normalizeSmoothCursorMode(settings.smoothCursor),
-                cursorStyle: normalizeCursorStyle(settings.cursorStyle),
-              };
-              lastConfirmedAppearanceRef.current = confirmed;
-              setCommittedAppearance(confirmed);
-              saveThemeMode(confirmed.mode);
-              savePaletteId(confirmed.paletteId);
-            }
-          }
-          mainFolderRef.current = settings.mainFolder ?? null;
-          hasMainFolderRef.current = settings.mainFolderStatus === 'ok';
+          applyBootstrappedDesktopSettings(settings);
           setRecentFiles(
             settings.mainFolderStatus === 'ok' && settings.mainFolder
               ? loadRecentFiles(settings.mainFolder)
@@ -4419,110 +4026,6 @@ export function App() {
     showToast,
   ]);
 
-  const handleCloseDesktopSettings = useCallback(() => {
-    setSkipSettingsExit(false);
-    setPreviewAppearance(null);
-    setDesktopSettingsError(null);
-    setShowDesktopSettings(false);
-    const returnEl = settingsReturnFocusRef.current;
-    settingsReturnFocusRef.current = null;
-    if (returnEl) {
-      requestAnimationFrame(() => {
-        if (returnEl.isConnected) returnEl.focus();
-      });
-    }
-  }, []);
-
-  const handleChatGptAccountAction = useCallback(async (action: ChatGptAccountAction) => {
-    const generation = ++aiConfigGeneration.current;
-    try {
-      const updated = await changeChatGptAccount(action);
-      if (action === 'disconnect') {
-        clearDesktopChatGptModelPreference();
-      }
-      if (aiConfigGeneration.current === generation) setAiConfig(updated);
-    } catch (error) {
-      // A local disconnection can succeed even if deleting a backup reports an error.
-      if (action === 'disconnect' && aiConfigGeneration.current === generation) {
-        const updated = await getDesktopAiConfig().catch(() => null);
-        if (updated && !updated.providers.some((p) => p.id === 'chatgpt' && p.configured)) {
-          clearDesktopChatGptModelPreference();
-        }
-        if (updated && aiConfigGeneration.current === generation) setAiConfig(updated);
-      }
-      throw error;
-    }
-  }, []);
-
-  const handleSaveDesktopSettings = useCallback(
-    async (
-      input: UpdateDesktopSettingsInput,
-      aiInput: UpdateAiSettingsInput | null = null,
-    ) => {
-      if (!IS_DESKTOP_APP) return;
-      userChangedAppearanceRef.current = true;
-      const hasGeneralChanges = Object.keys(input).length > 0;
-      if (!hasGeneralChanges && !aiInput) {
-        handleCloseDesktopSettings();
-        return;
-      }
-
-      const hasFolderChanges =
-        input.mainFolder !== undefined ||
-        input.inboxDir !== undefined ||
-        input.assetsDir !== undefined ||
-        input.templatesDir !== undefined;
-      setDesktopSettingsBusy(true);
-      setDesktopSettingsError(null);
-      try {
-        if (hasGeneralChanges) {
-          await appearancePersistChainRef.current;
-          const updated = await updateDesktopSettings(input);
-          setDesktopSettings(updated);
-          const nextAppearance: AppearanceSettings = {
-            mode: updated.themeMode,
-            paletteId: normalizePaletteId(updated.paletteId),
-            bulletThreads: updated.bulletThreads,
-            smoothCursor: normalizeSmoothCursorMode(updated.smoothCursor),
-            cursorStyle: normalizeCursorStyle(updated.cursorStyle),
-          };
-          lastConfirmedAppearanceRef.current = nextAppearance;
-          setCommittedAppearance(nextAppearance);
-          saveThemeMode(nextAppearance.mode);
-          savePaletteId(nextAppearance.paletteId);
-          saveBulletThreads(nextAppearance.bulletThreads);
-          if (hasFolderChanges && updated.mainFolderStatus === 'ok') {
-            void refreshIndex();
-          }
-        }
-        if (aiInput) {
-          ++aiConfigGeneration.current;
-          const updatedAi = await updateDesktopAiSettings(aiInput);
-          setAiConfig(updatedAi);
-        }
-        setPreviewAppearance(null);
-        setShowDesktopSettings(false);
-        const returnEl = settingsReturnFocusRef.current;
-        settingsReturnFocusRef.current = null;
-        if (returnEl) {
-          requestAnimationFrame(() => {
-            if (returnEl.isConnected) returnEl.focus();
-          });
-        }
-        showToast(() => translate('workspace.settingsSaved'));
-      } catch (err) {
-        const msg =
-          typeof err === 'string'
-            ? err
-            : translateError(err, translate('workspace.couldNotSaveSettings'));
-        setDesktopSettingsError(msg);
-      } finally {
-        setDesktopSettingsBusy(false);
-      }
-    },
-    [handleCloseDesktopSettings, refreshIndex, showToast],
-  );
-
   if (authState === 'checking') {
     return (
       <div className="login-page">
@@ -4560,212 +4063,19 @@ export function App() {
       ? getBaseName(desktopSettings.mainFolder.replace(/[/\\]+$/, ''))
       : undefined;
 
-  const sidebarElement = (
-    <DesktopSidebar
-      tree={tree}
-      dirs={dirs}
-      files={files}
-      kanbanDirs={kanbanDirSet}
-      assetsDir={assetsDir}
-      activeTemplatesDir={activeTemplatesDir}
-      activeFilePath={doc && !doc.isDraft ? doc.path : null}
-      activeBoardPath={activeBoardPath}
-      expandedDirs={expandedDirs}
-      zoomedDir={viewport === 'desktop' ? zoomedDir : null}
-      enableContextMenu={viewport === 'desktop' && finePointer && hasMainFolder}
-      enableContentSearch={viewport === 'desktop' && hasMainFolder}
-      enableBigSearch={viewport === 'desktop'}
-      disabled={IS_DESKTOP_APP && !hasMainFolder}
-      isDesktopApp={IS_DESKTOP_APP}
-      mainFolderName={mainFolderName}
-      searchInputRef={searchInputRef}
-      loading={indexLoading}
-      error={indexError}
-      onToggleDir={toggleDir}
-      onExpandDir={expandDir}
-      onZoomDir={handleZoomDir}
-      onOpenFile={(p, target) => void openFile(p, { target })}
-      onOpenFileInNewTab={
-        IS_DESKTOP_APP ? (p, target) => void openFile(p, { target, mode: 'new-tab' }) : undefined
-      }
-      onOpenBigSearch={(opts) =>
-        openBigSearch(opts?.bridgeQuery ? 'bridge' : 'button', opts)
-      }
-      onOpenCreate={openCreateModal}
-      onCreateSketch={
-        viewport === 'desktop' && (!IS_DESKTOP_APP || hasMainFolder)
-          ? (dir) => void handleCreateStandaloneSketch(dir)
-          : undefined
-      }
-      onRenameFile={
-        viewport === 'desktop' && hasMainFolder
-          ? (p) => {
-              setModalError(null);
-              setRenameTargetPath(p);
-              setRenameSyncHeading(false);
-              setShowRenameModal(true);
-            }
-          : undefined
-      }
-      onMoveFile={
-        viewport === 'desktop' && hasMainFolder
-          ? (p) => {
-              setModalError(null);
-              setMoveTargetPath(p);
-              void refreshIndex();
-              setShowMoveModal(true);
-            }
-          : undefined
-      }
-      onOpenInDefaultApp={
-        IS_DESKTOP_APP && hasMainFolder ? (p) => void handleOpenInDefaultApp(p) : undefined
-      }
-      onRevealInFinder={
-        IS_DESKTOP_APP && hasMainFolder ? (p) => void handleRevealInFinder(p) : undefined
-      }
-      onTrashFile={viewport === 'desktop' && hasMainFolder ? (p) => void handleTrashFile(p) : undefined}
-      onDeleteEmptyFolder={
-        viewport === 'desktop' && hasMainFolder ? (d) => void handleDeleteEmptyFolder(d) : undefined
-      }
-      onOpenKanbanBoard={
-        viewport === 'desktop' && hasMainFolder ? (d) => void openKanbanBoard(d) : undefined
-      }
-      onOpenTimelineView={
-        viewport === 'desktop' && hasMainFolder ? (d) => void openTimelineView(d) : undefined
-      }
-      onOpenCardsView={
-        viewport === 'desktop' && hasMainFolder ? (d) => void openCardsView(d) : undefined
-      }
-      onConvertToKanban={
-        viewport === 'desktop' && hasMainFolder ? (d) => void handleConvertToKanban(d) : undefined
-      }
-      onDeactivateKanban={
-        viewport === 'desktop' && hasMainFolder
-          ? (d) => setDeactivateBoardTarget(d)
-          : undefined
-      }
-    />
-  );
-
-  const toastElement = toast && (
-    <div className="toast" role="status" aria-live="polite">
-      <span>{typeof toast.message === 'function' ? toast.message() : toast.message}</span>
-      {toast.actionLabel && toast.onAction && (
-        <button
-          type="button"
-          className="toast-action-btn"
-          onClick={() => {
-            const action = toast.onAction!;
-            if (toastTimerRef.current !== null) {
-              window.clearTimeout(toastTimerRef.current);
-              toastTimerRef.current = null;
-            }
-            setToast(null);
-            void action();
-          }}
-        >
-          {toast.actionLabel?.()}
-        </button>
-      )}
-    </div>
-  );
-
-  // Mobile Start or File Browser full-screen views
-  const blockedMobileNotice = visibleBlockedItems.map((item) => (
-    <div key={item.path} className="banner banner-conflict" role="alert">
-      <span>
-        {translate('workspace.couldNotSave')} <strong>{getBaseName(item.path)}</strong> (
-        {item.blocked === 'conflict' ? translate('workspace.changedOnDisk') : translate('workspace.fileMissingFromDisk')})
-      </span>
-      <div className="banner-actions">
-        <button
-          type="button"
-          className="btn btn-primary"
-          onClick={() => void openFile(item.path)}
-        >
-          {translate('workspace.open')}
-        </button>
-      </div>
-    </div>
-  ));
 
   const rootFolderLabel = mainFolderName || translate('workspace.mainFolder');
-
-  const createModalElement = createModalState && (
-    <CreateItemModal
-      initialMode={createModalState.initialMode}
-      contextDir={createModalState.contextDir}
-      lockFolder={createModalState.lockFolder}
-      zoomedDir={viewport === 'desktop' ? zoomedDir : null}
-      inboxDir={inboxDir}
-      dirs={dirs}
-      rootLabel={rootFolderLabel}
-      autoFocusName={finePointer}
-      enableKanban={viewport === 'desktop' && (!IS_DESKTOP_APP || hasMainFolder)}
-      enableSketch={canEditExcalidraw && (!IS_DESKTOP_APP || hasMainFolder)}
-      busy={modalBusy}
-      error={modalError}
-      templateIndex={templateIndex}
-      desktopApp={IS_DESKTOP_APP}
-      onOpenTemplates={() => void refreshIndex()}
-      onSubmit={(mode, targetDir, name, templatePath) =>
-        void handleCreateItemSubmit(mode, targetDir, name, templatePath)
-      }
-      onCreateSubfolder={handleCreateSubfolder}
-      onCancel={() => {
-        setCreateModalState(null);
-        setModalError(null);
-      }}
-    />
-  );
-
-  if (viewport === 'mobile' && mobileScreen === 'start') {
-    return (
-      <>
-        {blockedMobileNotice}
-        <MobileStartScreen
-          appearanceMenu={<WebAppearanceMenu themeMode={activeAppearance.mode} onChangeTheme={handleChangeTheme} />}
-          recentFiles={recentFiles}
-          pendingQueueCount={pendingQueueItems.length}
-          onQuickCreate={() => void startQuickInbox()}
-          onOpenBrowser={() => {
-            setMobileScreen('browser');
-            void refreshIndex();
-          }}
-          onOpenFile={(p) => void openFile(p)}
-          onLogout={() => void handleLogout()}
-        />
-        {toastElement}
-      </>
-    );
-  }
-
-  if (viewport === 'mobile' && mobileScreen === 'browser') {
-    return (
-      <>
-        {blockedMobileNotice}
-        <MobileFileBrowser
-          appearanceMenu={<WebAppearanceMenu themeMode={activeAppearance.mode} onChangeTheme={handleChangeTheme} />}
-          dirs={dirs}
-          files={files}
-          initialDir={mobileBrowserInitialDir}
-          loading={indexLoading}
-          error={indexError}
-          onBackToStart={() => setMobileScreen('start')}
-          onOpenFile={(p) => void openFile(p)}
-          onOpenCreate={(contextDir) => openCreateModal({ mode: 'file', contextDir })}
-        />
-        {createModalElement}
-        {toastElement}
-      </>
-    );
-  }
-
   const canInsertTemplate = Boolean(
-    !reading && doc && (doc.isDraft || isMarkdownFileName(doc.path)) &&
-    (doc.fileCategory ?? 'markdown') === 'markdown' &&
-    !doc.readOnly && !doc.tooLargeError && !doc.readError &&
-    !missingOnDisk && !sessionExpired && !compareSession,
+    !reading &&
+      doc &&
+      (doc.isDraft || isMarkdownFileName(doc.path)) &&
+      (doc.fileCategory ?? 'markdown') === 'markdown' &&
+      !doc.readOnly &&
+      !doc.tooLargeError &&
+      !doc.readError &&
+      !missingOnDisk &&
+      !sessionExpired &&
+      !compareSession,
   );
   const openTemplateInsertion = (insert: TemplateInsertion) => {
     setTemplateInsertion(() => insert);
@@ -4776,1675 +4086,751 @@ export function App() {
   const showDesktopSidebar = viewport === 'desktop' && sidebarOpen && !focusMode;
   const hasStatusFloor = Boolean(doc && viewport === 'desktop' && !focusMode);
 
-  return (
-    <div
-      className={`app-shell ${showDesktopSidebar ? 'sidebar-visible' : 'sidebar-collapsed'}${
-        focusMode ? ' focus-active' : ''
-      }`}
-    >
-      {/* Portrait tablet overlay drawer */}
-      {viewport === 'tablet' && tabletDrawerOpen && (
-        <div
-          className="drawer-backdrop"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setTabletDrawerOpen(false);
-          }}
-        >
-          <div className="drawer-panel">{sidebarElement}</div>
-        </div>
-      )}
+  const modalsMode: 'full' | 'mobile-start' | 'mobile-browser' =
+    viewport === 'mobile' && mobileScreen === 'start'
+      ? 'mobile-start'
+      : viewport === 'mobile' && mobileScreen === 'browser'
+        ? 'mobile-browser'
+        : 'full';
 
-      {/* Main pane: Layer 1 (app frame + titlebar in desktop) -> Layer 2 (chassis card) -> Layer 3 (editor card) */}
-      <main className="editor-pane">
-        {/* macOS Overlay titlebar med flikrad, snabbnotering och Fliköversikt (bara i Tauri-datorappen) */}
-        {IS_DESKTOP_APP && !focusMode && (
-          <DesktopTabBar
-            tabs={tabsState.tabs}
-            activeTabId={tabsState.activeTabId}
-            recentlyClosed={tabsState.recentlyClosed}
-            hasMainFolder={hasMainFolder}
-            onSelectTab={(id) => void switchToDesktopTab(id)}
-            onCloseTab={(id) => void handleCloseDesktopTab(id)}
-            onReorderTabs={handleReorderDesktopTabs}
-            onNewDraftTab={() => void startQuickInbox()}
-            onReopenClosedTab={(path, kind) => void handleReopenClosedTab(path, kind)}
-          />
-        )}
-        {IS_DESKTOP_APP && focusMode && (
-          <div className="desktop-titlebar-focus" data-tauri-drag-region>
-            {IS_WINDOWS && <WindowControls className="is-focus" />}
-          </div>
-        )}
+  const modalsElement = (
+    <AppModals
+      mode={modalsMode}
+      shared={{
+        isDesktopApp: IS_DESKTOP_APP,
+        viewport,
+        finePointer,
+        hasMainFolder,
+        canEditExcalidraw,
+        dirs,
+        files,
+        recentFiles,
+        zoomedDir,
+        inboxDir,
+        mainFolderName,
+        rootFolderLabel,
+        doc,
+        resolvedTheme,
+        effectiveExcalidrawOpenMode,
+        modalBusy,
+        modalError,
+        setModalError,
+        paperCardRef,
+        paperCardMainRef,
+        editorHandleRef,
+        tabsStateRef,
+        setDoc,
+        commitTabsState,
+        refreshIndex,
+        handleUnauthorized,
+        showToast,
+        openFile,
+      }}
+      create={{
+        state: createModalState,
+        templateIndex,
+        onSubmit: handleCreateItemSubmit,
+        onCreateSubfolder: handleCreateSubfolder,
+        onCancel: () => {
+          setCreateModalState(null);
+          setModalError(null);
+        },
+      }}
+      template={{
+        insertion: templateInsertion,
+        templateIndex,
+        onClose: () => setTemplateInsertion(null),
+        onClear: () => setTemplateInsertion(null),
+      }}
+      rename={{
+        open: showRenameModal,
+        targetPath: renameTargetPath,
+        onSubmit: handleRenameSubmit,
+        onCancel: closeRenameModal,
+      }}
+      move={{
+        open: showMoveModal,
+        targetPath: moveTargetPath,
+        onSelect: handleMoveSelect,
+        onCreateSubfolder: handleCreateSubfolder,
+        onCancel: () => {
+          setShowMoveModal(false);
+          setMoveTargetPath(null);
+        },
+      }}
+      closeGuard={{
+        pending: pendingCloseGuard,
+        conflictActive,
+        onDismiss: () => setPendingCloseGuard(null),
+        onResolveConflict: () => {
+          setPendingCloseGuard(null);
+          void handleOpenCompare();
+        },
+        onForceCloseTab: (tabId) => void handleCloseDesktopTab(tabId, true),
+      }}
+      about={{
+        open: showAbout,
+        skipExitAnimation: skipAboutExit,
+        onClose: handleCloseAbout,
+      }}
+      desktopSettings={{
+        open: showDesktopSettings,
+        skipExitAnimation: skipSettingsExit,
+        settings: desktopSettings,
+        aiConfig,
+        committedAppearance,
+        systemDark,
+        busy: desktopSettingsBusy,
+        error: desktopSettingsError,
+        onChatGptAccountAction: handleChatGptAccountAction,
+        onPickMainFolder: handlePickMainFolder,
+        onPreviewAppearance: setPreviewAppearance,
+        onSaveSettings: handleSaveDesktopSettings,
+        onClose: handleCloseDesktopSettings,
+      }}
+      bigSearch={{
+        state: bigSearchState,
+        focusTrigger: bigSearchFocusTrigger,
+        onSessionChange: handleBigSearchSessionChange,
+        onOpenFile: handleBigSearchOpenFile,
+        onOpenFileInNewTab: handleBigSearchOpenFileInNewTab,
+        onOpenFolder: handleBigSearchOpenFolder,
+        onClose: closeBigSearch,
+      }}
+      trash={{
+        open: showTrashModal,
+        onClose: () => setShowTrashModal(false),
+      }}
+      lightbox={{
+        image: lightboxImage,
+        onClose: () => setLightboxImage(null),
+      }}
+      sketchPicker={{
+        context: sketchPickerContext,
+        onClose: () => setSketchPickerContext(null),
+      }}
+      excalidraw={{
+        modal: excalidrawModal,
+        setModal: setExcalidrawModal,
+        modalPanelRef: excalidrawModalPanelRef,
+        tabState: tabExcalidrawState,
+        setTabState: setTabExcalidrawState,
+        tabPanelRef: excalidrawTabPanelRef,
+        setReadOnlyReasons: setExcalidrawReadOnlyReasons,
+        bumpVersion: bumpExcalidrawVersion,
+        onToggleOpenMode: handleToggleExcalidrawOpenMode,
+        onCloseModal: handleCloseExcalidrawModal,
+        onModalExportSave: handleExcalidrawModalExportSave,
+        onConvertModalToJson: handleConvertModalSketchToJson,
+        onConvertTabToJson: handleConvertTabSketchToJson,
+      }}
+      kanbanConfirm={{
+        deactivateBoardTarget,
+        onDismissDeactivate: () => setDeactivateBoardTarget(null),
+        onConfirmDeactivate: handleConfirmDeactivateKanban,
+        dependentsConfirm,
+        onDismissDependents: () => setDependentsConfirm(null),
+        onConfirmTrash: (filePath) => handleTrashFile(filePath, true),
+        onConfirmMove: (filePath, targetDir) => performMoveFile(filePath, targetDir),
+      }}
+      relogin={{
+        open: showReloginModal,
+        onSuccess: () => {
+          try {
+            localStorage.setItem('fovea:has-session', 'true');
+          } catch {
+            // Ignore
+          }
+          setSessionExpired(false);
+          setShowReloginModal(false);
+          autosaveRef.current?.resume();
+          showToast(() => translate('workspace.signedInAgainYouCanNow'));
+        },
+        onCancel: () => setShowReloginModal(false),
+      }}
+      toast={{
+        value: toast,
+        timerRef: toastTimerRef,
+        onClear: () => setToast(null),
+      }}
+    />
+  );
 
-        <div className={`chassis-card${hasStatusFloor ? ' has-status-floor' : ''}`}>
+  const handleSaveToolbarClick = () => {
+    if (doc?.fileCategory === 'excalidraw') {
+      void excalidrawTabPanelRef.current?.saveNow();
+      return;
+    }
+    if (!missingOnDisk && !showReloginModal && !compareSession) {
+      if (isOpenDocQueued) {
+        void flushSaveQueueRunner({ showEmptyNotice: true });
+      } else {
+        void handleSave(false);
+      }
+    }
+  };
 
-        {/* Utgången session (401) — behåller all text och erbjuder återinloggning */}
-        {sessionExpired && doc && (
-          <div className="banner banner-auth" role="alert">
-            <span>
-              <strong>{translate('workspace.yourSessionHasExpired')}</strong> {translate('workspace.yourChangesAreStillInThe')}</span>
-            <div className="banner-actions">
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => setShowReloginModal(true)}
-              >
-                {translate('workspace.signInAgain')}
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Lagringsvarning vid misslyckad lokal kö-sparning (t.ex. QuotaExceededError) */}
-        {queueStorageWarning && (
-          <div className="banner banner-missing" role="alert">
-            <span>{queueStorageWarning}</span>
-          </div>
-        )}
-
-        {/* Bakgrundsköade filer som blockerats av 409 eller 404 */}
-        {visibleBlockedItems.map((item) => (
-          <div key={item.path} className="banner banner-conflict" role="alert">
-            <span>
-              {translate('workspace.couldNotSave')} <strong>{getBaseName(item.path)}</strong> (
-              {item.blocked === 'conflict' ? translate('workspace.changedOnDisk') : translate('workspace.fileMissingFromDisk')})
-            </span>
-            <div className="banner-actions">
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => void openFile(item.path)}
-              >
-                {translate('workspace.open')}
-              </button>
-            </div>
-          </div>
-        ))}
-
-        {/* 404-banner MÅSTE visas ovanför verktygsfältet enligt spec */}
-        {missingOnDisk && doc && (
-          <div className="banner banner-missing" role="alert">
-            <span>
-              <strong>{translate('workspace.theFileIsNoLongerOn3')}</strong> {translate('workspace.movedOrDeletedOutsideFoveaChoose')}</span>
-            <div className="banner-actions">
-              {!reading && (
-                <button type="button" className="btn btn-primary" onClick={openSaveAs}>
-                  {translate('workspace.saveAs')}
-                </button>
-              )}
-              <button type="button" className="btn" onClick={handleCloseMissingDoc}>
-                {translate('workspace.close')}
-              </button>
-            </div>
-          </div>
-        )}
-
-        {!reading && missingOnDisk && showSaveAs && doc && (
-          <form className="save-as-box" onSubmit={(e) => void handleSaveAsSubmit(e)}>
-            <label>
-              {translate('workspace.folder')}<input
-                type="text"
-                className="text-input"
-                placeholder={translate('workspace.mainFolderPlaceholder')}
-                value={saveAsDir}
-                onChange={(e) => setSaveAsDir(e.target.value)}
-                style={{ marginLeft: 6 }}
-              />
-            </label>
-            <label>
-              {translate('workspace.filename')}<input
-                type="text"
-                className="text-input"
-                placeholder={translate('workspace.filenameExample')}
-                value={saveAsName}
-                onChange={(e) => setSaveAsName(e.target.value)}
-                style={{ marginLeft: 6 }}
-                autoFocus
-              />
-            </label>
-            <button type="submit" className="btn btn-primary" disabled={saving}>
-              {translate('workspace.saveNewFile')}
-            </button>
-            <button
-              type="button"
-              className="btn"
-              onClick={() => setShowSaveAs(false)}
-              disabled={saving}
-            >
-              {translate('workspace.cancel')}
-            </button>
-            {saveAsError && <div className="error-inline">{saveAsError}</div>}
-          </form>
-        )}
-
-        {!focusMode && (
-          <EditorToolbar
-            viewport={viewport}
-            sidebarOpen={sidebarOpen}
-            tabletDrawerOpen={tabletDrawerOpen}
-            hasDoc={Boolean(doc)}
-            docPath={doc?.path ?? ''}
-            docName={doc?.isDraft ? translate('workspace.newNote') : doc?.name ?? ''}
-            isDraft={Boolean(doc?.isDraft)}
-            fileCategory={doc?.fileCategory ?? 'markdown'}
-            isReadOnly={Boolean(doc?.readOnly)}
-            tooLarge={Boolean(doc?.tooLargeError || doc?.readError)}
-            missingOnDisk={missingOnDisk}
-            isDirty={doc?.fileCategory === 'excalidraw' ? tabExcalidrawState.dirty : isDirty}
-            saving={doc?.fileCategory === 'excalidraw' ? tabExcalidrawState.saving : saving}
-            queuedWaiting={isOpenDocQueued && !conflictActive && !missingOnDisk && !sessionExpired}
-            hasErrorState={conflictActive || sessionExpired || missingOnDisk}
-            lineWidth={lineWidth}
-            typewriterMode={typewriterMode}
-            focusMode={focusMode}
-            reading={reading}
-            onToggleReading={canRead ? () => void toggleReading() : undefined}
-            themeMode={activeAppearance.mode}
-            bulletThreads={activeAppearance.bulletThreads}
-            onToggleBulletThreads={!IS_DESKTOP_APP && fineHover ? handleToggleBulletThreads : undefined}
-            smoothCursor={activeAppearance.smoothCursor !== 'off'}
-            onToggleSmoothCursor={
-              !IS_DESKTOP_APP && viewport === 'desktop' && finePointer
-                ? handleToggleSmoothCursor
-                : undefined
-            }
-            blockCursor={activeAppearance.cursorStyle === 'block'}
-            onToggleBlockCursor={
-              !IS_DESKTOP_APP && viewport === 'desktop' && finePointer
-                ? handleToggleBlockCursor
-                : undefined
-            }
-            menuOpen={menuOpen}
-            menuRef={menuRef}
-            isDesktopApp={IS_DESKTOP_APP}
-            hasMainFolder={hasMainFolder}
-            onToggleSidebar={toggleSidebar}
-            onMobileBack={() => void handleMobileBackToFiles()}
-            onFormat={(cmd) => editorHandleRef.current?.runFormat(cmd)}
-            onInsertNewSketch={
-              canEditExcalidraw ? () => handleRequestNewSketchInsert(null) : undefined
-            }
-            onInsertExistingSketch={
-              canEditExcalidraw ? () => handleRequestExistingSketchInsert(null) : undefined
-            }
-            onChangeLineWidth={handleChangeLineWidth}
-            onToggleTypewriter={() => setTypewriterMode((v) => !v)}
-            onToggleFocus={() => {
-              if (reading) void toggleReading();
-              setFocusMode((v) => !v);
-            }}
-            onSaveClick={() => {
-              if (doc?.fileCategory === 'excalidraw') {
-                void excalidrawTabPanelRef.current?.saveNow();
-                return;
-              }
-              if (!missingOnDisk && !showReloginModal && !compareSession) {
-                if (isOpenDocQueued) {
-                  void flushSaveQueueRunner({ showEmptyNotice: true });
-                } else {
-                  void handleSave(false);
-                }
-              }
-            }}
-            onCaptureTemplatePosition={canInsertTemplate ? () => {
-              templateMenuInsertRef.current = editorHandleRef.current?.captureTemplateInsertion() ?? null;
-            } : undefined}
-            onInsertTemplate={canInsertTemplate ? () => {
-              const insert = templateMenuInsertRef.current ?? editorHandleRef.current?.captureTemplateInsertion() ?? null;
-              templateMenuInsertRef.current = null;
-              setMenuOpen(false);
-              if (insert) openTemplateInsertion(insert);
-            } : undefined}
-            onToggleMenu={() => setMenuOpen((o) => !o)}
-            onOpenRename={() => {
-              setMenuOpen(false);
-              setModalError(null);
-              setRenameTargetPath(null);
-              setRenameSyncHeading(false);
-              setShowRenameModal(true);
-            }}
-            onOpenMove={() => {
-              setMenuOpen(false);
-              setModalError(null);
-              setMoveTargetPath(null);
-              void refreshIndex();
-              setShowMoveModal(true);
-            }}
-            onOpenInDefaultApp={
-              IS_DESKTOP_APP && hasMainFolder && doc && !doc.isDraft && !missingOnDisk
-                ? () => {
-                    setMenuOpen(false);
-                    void handleOpenInDefaultApp(doc.path);
-                  }
-                : undefined
-            }
-            onRevealInFinder={
-              IS_DESKTOP_APP && hasMainFolder && doc && !doc.isDraft && !missingOnDisk
-                ? () => {
-                    setMenuOpen(false);
-                    void handleRevealInFinder(doc.path);
-                  }
-                : undefined
-            }
-            onTrashFile={
-              viewport === 'desktop' && doc && !doc.isDraft
-                ? () => {
-                    setMenuOpen(false);
-                    void handleTrashFile(doc.path);
-                  }
-                : undefined
-            }
-            onOpenTrash={
-              viewport === 'desktop'
-                ? () => {
-                    if (IS_DESKTOP_APP && !hasMainFolder) return;
-                    setMenuOpen(false);
-                    setShowTrashModal(true);
-                  }
-                : undefined
-            }
-            onPickMainFolder={
-              IS_DESKTOP_APP
-                ? () => {
-                    void handlePickMainFolder();
-                  }
-                : undefined
-            }
-            onOpenDesktopSettings={IS_DESKTOP_APP ? handleOpenDesktopSettings : undefined}
-            onOpenAbout={handleOpenAbout}
-            onChangeTheme={(mode) => {
-              handleChangeTheme(mode);
-              setMenuOpen(false);
-            }}
-            onLogout={() => {
-              setMenuOpen(false);
-              void handleLogout();
-            }}
-          />
-        )}
-
-        <div className="paper-stage">
-          <div
-            ref={paperCardRef}
-            className={
-              editorDragActive &&
-              doc &&
-              (doc.fileCategory ?? 'markdown') === 'markdown' &&
-              !doc.readOnly &&
-              desktopHelpers &&
-              !(compareSession)
-                ? 'paper-card is-drop-active'
-                : 'paper-card'
-            }
-          >
-            {/* Diskret fokus-avslutsknapp integrerad i kortets övre högra hörn (visas bara i fokusläge) */}
-            {focusMode && (
-              <button
-                type="button"
-                className="focus-exit-btn"
-                title={translate('workspace.exitFocusModeEsc')}
-                aria-label={translate('workspace.exitFocusMode')}
-                onClick={() => setFocusMode(false)}
-              >
-                <CornersIn size={16} weight="regular" />
-              </button>
-            )}
-            {showDesktopSidebar && sidebarElement}
-            <div
-              ref={paperCardMainRef}
-              className="paper-card-main"
-              onDragEnter={(e) => {
-                if (
-                  reading ||
-                  !doc ||
-                  (doc.fileCategory ?? 'markdown') !== 'markdown' ||
-                  doc.readOnly ||
-                  !desktopHelpers ||
-                  (compareSession)
-                )
-                  return;
-                if (!Array.from(e.dataTransfer?.types ?? []).includes('Files')) return;
-                dragDepthRef.current += 1;
-                setEditorDragActive(true);
-              }}
-              onDragOver={(e) => {
-                if (reading && Array.from(e.dataTransfer?.types ?? []).includes('Files')) {
-                  e.preventDefault();
-                  e.dataTransfer.dropEffect = 'none';
-                  return;
-                }
-                if (
-                  !doc ||
-                  (doc.fileCategory ?? 'markdown') !== 'markdown' ||
-                  doc.readOnly ||
-                  !desktopHelpers ||
-                  (compareSession)
-                )
-                  return;
-                if (!Array.from(e.dataTransfer?.types ?? []).includes('Files')) return;
-                e.preventDefault();
-                e.dataTransfer.dropEffect = 'copy';
-              }}
-              onDragLeave={() => {
-                if (!editorDragActive && dragDepthRef.current === 0) return;
-                dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
-                if (dragDepthRef.current === 0) {
-                  setEditorDragActive(false);
-                }
-              }}
-              onDrop={(e) => {
-                if (reading) {
-                  e.preventDefault();
-                  return;
-                }
-                dragDepthRef.current = 0;
-                setEditorDragActive(false);
-                if (
-                  !doc ||
-                  (doc.fileCategory ?? 'markdown') !== 'markdown' ||
-                  doc.readOnly ||
-                  !desktopHelpers ||
-                  (compareSession)
-                )
-                  return;
-                if (e.defaultPrevented) return;
-                const droppedFiles = e.dataTransfer?.files ? Array.from(e.dataTransfer.files) : [];
-                if (droppedFiles.length === 0) return;
-                e.preventDefault();
-                editorHandleRef.current?.uploadImageFiles(droppedFiles, {
-                  x: e.clientX,
-                  y: e.clientY,
-                });
-              }}
-            >
-              {doc ? (
-                <>
-                  {conflictActive && !missingOnDisk && !(compareSession) && (
-                    <div className="banner banner-conflict" role="alert">
-                      <span>
-                        <strong>{translate('errors.conflict')}</strong> {translate('workspace.yourLocalChangesAreStillIntact')}</span>
-                      <div className="banner-actions">
-                        <button
-                          type="button"
-                          className="btn btn-primary"
-                          onClick={() => void handleOpenCompare()}
-                          disabled={compareLoading}
-                        >
-                          {compareLoading ? translate('workspace.loading2') : translate('workspace.compareChanges')}
-                        </button>
-                        <button
-                          type="button"
-                          className="btn"
-                          onClick={() => void reloadFromDisk(translate('workspace.reloadedFromDisk'))}
-                        >
-                          {translate('workspace.reloadFromDisk')}
-                        </button>
-                        {!reading && (
-                          <button
-                            type="button"
-                            className="btn btn-danger"
-                            onClick={() => void handleSave(true)}
-                          >
-                            {translate('workspace.overwriteAnyway')}
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  )}
-
-                  {editorError && <div className="error-inline">{editorError}</div>}
-
-                  {doc.readOnly &&
-                    !doc.tooLargeError &&
-                    !doc.readError &&
-                    (doc.fileCategory === 'log' || doc.encodingWarning) && (
-                      <div className="readonly-notice-banner" role="status">
-                        <WarningCircle size={15} weight="regular" aria-hidden="true" />
-                        <span>
-                          {doc.encodingWarning
-                            ? translate('workspace.theFileCouldNotBeDecoded')
-                            : translate('workspace.logFilesLogOpenInReading')}
-                        </span>
-                      </div>
-                    )}
-
-                  {!reading && docSearchOpen &&
-                    viewport === 'desktop' &&
-                    finePointer &&
-                    !doc.tooLargeError &&
-                    !doc.readError &&
-                    (doc.fileCategory === undefined ||
-                      doc.fileCategory === 'markdown' ||
-                      doc.fileCategory === 'text' ||
-                      doc.fileCategory === 'log') &&
-                    !(compareSession) && (
-                      <DocumentSearchBar
-                        query={docSearchQuery}
-                        replacement={docSearchReplacement}
-                        showReplace={docSearchShowReplace}
-                        allowReplace={!doc.readOnly}
-                        activeIndex={docSearchActiveIndex}
-                        totalMatches={docSearchTotalMatches}
-                        focusTrigger={docSearchFocusTrigger}
-                        onQueryChange={(nextQuery) => {
-                          setDocSearchQuery(nextQuery);
-                          const res = editorHandleRef.current?.setDocSearch(nextQuery, 0, true);
-                          setDocSearchTotalMatches(res?.total ?? 0);
-                          setDocSearchActiveIndex(res?.activeIndex ?? -1);
-                        }}
-                        onReplacementChange={setDocSearchReplacement}
-                        onToggleReplace={() => setDocSearchShowReplace((v) => !v)}
-                        onStepMatch={(delta) => {
-                          if (docSearchTotalMatches <= 0) return;
-                          const nextIdx =
-                            (docSearchActiveIndex + delta + docSearchTotalMatches) %
-                            docSearchTotalMatches;
-                          const res = editorHandleRef.current?.setDocSearch(
-                            docSearchQuery,
-                            nextIdx,
-                            true,
-                          );
-                          if (res) {
-                            setDocSearchTotalMatches(res.total);
-                            setDocSearchActiveIndex(res.activeIndex);
-                          }
-                        }}
-                        onReplaceCurrent={() => {
-                          const res = editorHandleRef.current?.replaceDocSearchCurrent(
-                            docSearchQuery,
-                            docSearchReplacement,
-                            docSearchActiveIndex,
-                          );
-                          if (res) {
-                            setDocSearchTotalMatches(res.total);
-                            setDocSearchActiveIndex(res.activeIndex);
-                          }
-                        }}
-                        onReplaceAll={() => {
-                          const count =
-                            editorHandleRef.current?.replaceDocSearchAll(
-                              docSearchQuery,
-                              docSearchReplacement,
-                            ) ?? 0;
-                          setDocSearchTotalMatches(0);
-                          setDocSearchActiveIndex(-1);
-                          if (count > 0) {
-                            showToast(() => translate(count === 1 ? 'workspace.replacedOne' : 'workspace.replacedMany', { count }));
-                          }
-                        }}
-                        onClose={() => {
-                          setDocSearchOpen(false);
-                          editorHandleRef.current?.setDocSearch('', -1, false);
-                          editorHandleRef.current?.focus();
-                        }}
-                      />
-                    )}
-
-                  {compareSession?.filePath === doc.path && (
-                    <ConflictCompareView
-                      fileName={doc.name}
-                      mineContent={doc.content}
-                      diskContent={compareSession.diskContent}
-                      diskChangedAgain={compareSession.diskChangedAgain}
-                      busy={compareSession.busy}
-                      error={compareSession.error?.() ?? null}
-                      onRefreshDisk={() => void handleRefreshCompare()}
-                      onApply={(merged) => void handleApplyCompare(merged)}
-                      onCancel={() => setCompareSession(null)}
-                    />
-                  )}
-
-                  {reading && !compareSession && (
-                    <ReadingModeView
-                      key={doc.path}
-                      filePath={doc.path}
-                      rootKey={previewRootKey}
-                      knownFiles={files}
-                      content={doc.content}
-                      lineWidth={lineWidth}
-                      excalidrawVersions={excalidrawVersions}
-                      onOpenImage={(src, alt) => setLightboxImage({ src, alt })}
-                      onOpenLink={handleOpenMarkdownLink}
-                      onOpenWikiLink={handleOpenWikiLink}
-                    />
-                  )}
-
-                  {doc.tooLargeError || doc.readError ? (
-                    <FileCard
-                      fileName={doc.name}
-                      filePath={doc.path}
-                      size={doc.tooLargeError?.size ?? doc.size}
-                      reason={
-                        doc.tooLargeError
-                          ? translate('workspace.theFileExceedsTheInApp', { value1: formatFileSize(doc.tooLargeError.maxBytes, language) ?? '' })
-                          : doc.readError ?? translate('workspace.couldNotOpenTheFileIn2')
-                      }
-                      isError
-                      primaryLabel={IS_DESKTOP_APP ? translate('workspace.openInDefaultApp') : translate('workspace.download')}
-                      primaryKind={IS_DESKTOP_APP ? 'open' : 'download'}
-                      primaryHref={
-                        IS_DESKTOP_APP
-                          ? undefined
-                          : buildAssetUrl(doc.path, '', { download: true })
-                      }
-                      onPrimaryAction={
-                        IS_DESKTOP_APP
-                          ? () => void handleOpenInDefaultApp(doc.path)
-                          : undefined
-                      }
-                    />
-                  ) : doc.fileCategory === 'excalidraw' &&
-                    isExcalidrawJsonFileName(doc.path) &&
-                    !canEditExcalidraw ? (
-                    <ExcalidrawPreviewViewer
-                      key={`${doc.path}:${doc.docVersion}`}
-                      rootKey={previewRootKey}
-                      filePath={doc.path}
-                      fileName={doc.name}
-                      size={doc.size}
-                      cacheKey={
-                        doc.etag || excalidrawVersions[doc.path] || doc.mtime
-                      }
-                      isDesktopApp={IS_DESKTOP_APP}
-                      onDimensionsChange={setImageDimensions}
-                      onOpenInDefaultApp={
-                        IS_DESKTOP_APP
-                          ? () => void handleOpenInDefaultApp(doc.path)
-                          : undefined
-                      }
-                    />
-                  ) : doc.fileCategory === 'image' ||
-                    (doc.fileCategory === 'excalidraw' &&
-                      (!canEditExcalidraw || Boolean(excalidrawReadOnlyReasons[doc.path]))) ? (
-                    <>
-                      {doc.fileCategory === 'excalidraw' && excalidrawReadOnlyReasons[doc.path] && (
-                        <div className="banner excalidraw-readonly-banner" role="status">
-                          <span>{excalidrawReadOnlyReasons[doc.path]}</span>
-                        </div>
-                      )}
-                      <ImageViewer
-                        key={`${doc.path}:${doc.docVersion}`}
-                        filePath={doc.path}
-                        fileName={doc.name}
-                        size={doc.size}
-                        cacheKey={
-                          doc.etag || excalidrawVersions[doc.path] || doc.mtime
-                        }
-                        isDesktopApp={IS_DESKTOP_APP}
-                        onDimensionsChange={setImageDimensions}
-                        onOpenInDefaultApp={
-                          IS_DESKTOP_APP
-                            ? () => void handleOpenInDefaultApp(doc.path)
-                            : undefined
-                        }
-                      />
-                    </>
-                  ) : doc.fileCategory === 'excalidraw' ? (
-                    <div className="excalidraw-tab-view">
-                      <Suspense fallback={<div className="empty-state">{translate('workspace.loadingSketchEditor')}</div>}>
-                        <LazyExcalidrawEditorPanel
-                          key={`${doc.path}:${doc.docVersion}`}
-                          panelRef={excalidrawTabPanelRef}
-                          filePath={doc.path}
-                          fileName={doc.name}
-                          initialContent={doc.content}
-                          theme={resolvedTheme}
-                          openMode={effectiveExcalidrawOpenMode}
-                          isDesktopApp={IS_DESKTOP_APP}
-                          isTabView
-                          conflictActive={Boolean(tabExcalidrawState.conflict)}
-                          externalVersion={tabExcalidrawState.externalVersion}
-                          readOnly={Boolean(doc.readOnly)}
-                          saving={tabExcalidrawState.saving}
-                          saveError={tabExcalidrawState.saveError}
-                          onToggleOpenMode={handleToggleExcalidrawOpenMode}
-                          onExportSave={handleExcalidrawTabExportSave}
-                          onConvertToExcalidrawJson={
-                            isExcalidrawSvgFileName(doc.path)
-                              ? handleConvertTabSketchToJson
-                              : undefined
-                          }
-                          onSceneParseError={(reason) => {
-                            setExcalidrawReadOnlyReasons((prev) => ({
-                              ...prev,
-                              [doc.path]: reason,
-                            }));
-                            showToast(reason, { durationMs: 5000 });
-                          }}
-                          onDirtyChange={(dirty) =>
-                            setTabExcalidrawState((prev) =>
-                              prev.dirty === dirty ? prev : { ...prev, dirty },
-                            )
-                          }
-                        />
-                      </Suspense>
-                    </div>
-                  ) : doc.fileCategory === 'pdf' ? (
-                    <PdfViewer
-                      key={`${doc.path}:${doc.docVersion}`}
-                      filePath={doc.path}
-                      fileName={doc.name}
-                      size={doc.size}
-                      cacheKey={doc.mtime || doc.etag}
-                      finePointer={finePointer}
-                      isDesktopApp={IS_DESKTOP_APP}
-                      onOpenInDefaultApp={
-                        IS_DESKTOP_APP
-                          ? () => void handleOpenInDefaultApp(doc.path)
-                          : undefined
-                      }
-                    />
-                  ) : (
-                    <div
-                      inert={reading || undefined}
-                      className={
-                        reading ? 'reading-hidden-editor'
-                          : compareSession ? 'editor-cm-hidden' : 'editor-cm-wrapper'
-                      }
-                    >
-                      <MarkdownEditor
-                        filePath={
-                          doc.isDraft ? [draftDir, '__draft__.md'].filter(Boolean).join('/') : doc.path
-                        }
-                        isDraft={doc.isDraft}
-                        inboxDir={draftDir}
-                        docVersion={doc.docVersion}
-                        initialContent={doc.content}
-                        mode={
-                          (doc.fileCategory ?? 'markdown') === 'markdown'
-                            ? 'markdown'
-                            : 'plain-text'
-                        }
-                        readOnly={Boolean(doc.readOnly)}
-                        isCodeFont={!doc.isDraft && isCodeFontTextFile(doc.name)}
-                        bulletThreadsEnabled={!reading && bulletThreadsEnabled}
-                        bulletThreadsHover={fineHover}
-                        smoothCursorMode={effectiveSmoothCursorMode}
-                        cursorStyle={effectiveCursorStyle}
-                        lineWidth={lineWidth}
-                        focusMode={focusMode}
-                        typewriterMode={typewriterMode}
-                        aiPromptOpen={isAiBarEligible && aiPromptOpen}
-                        onAiSelectionChange={viewport === 'desktop' ? handleAiSelectionChange : undefined}
-                        desktopHelpers={desktopHelpers}
-                        quickCommandsEnabled={!reading && viewport === 'desktop'}
-                        onRequestTemplateInsert={canInsertTemplate ? openTemplateInsertion : undefined}
-                        missingOnDisk={missingOnDisk}
-                        pendingJump={pendingJump}
-                        onJumpHandled={() => setPendingJump(null)}
-                        onDocSearchMatchesChange={(total, activeIdx) => {
-                          if (docSearchOpenRef.current) {
-                            setDocSearchTotalMatches(total);
-                            setDocSearchActiveIndex(activeIdx);
-                          }
-                        }}
-                        onChange={handleEditorChange}
-                        onSave={() => {
-                          if (
-                            !readingRef.current &&
-                            !missingOnDisk &&
-                            !showReloginModal &&
-                            !compareSession &&
-                            !doc.readOnly &&
-                            !doc.tooLargeError &&
-                            !doc.readError
-                          ) {
-                            void handleSave(false);
-                          }
-                        }}
-                        onStatsChange={setDocStats}
-                        onOpenWikiLink={handleOpenWikiLink}
-                        onOpenMarkdownLink={
-                          viewport === 'desktop' ? handleOpenMarkdownLink : undefined
-                        }
-                        onOpenExcalidrawPath={
-                          canEditExcalidraw
-                            ? (resolvedPath) => void openExcalidrawSketch(resolvedPath)
-                            : undefined
-                        }
-                        onValidateLinkTarget={handleValidateQuickLinkTarget}
-                        onOpenImage={(src, alt) => setLightboxImage({ src, alt })}
-                        onImageError={(message) => showToast(message, { durationMs: 4500 })}
-                        onUnauthorized={handleImageUploadUnauthorized}
-                        onUploadAsset={uploadAsset}
-                        onFocusChange={setEditorFocused}
-                        onQuickOverlayOpenChange={(open) => {
-                          quickOverlayOpenRef.current = open;
-                        }}
-                        onDocMutation={() => setDocMutationVersion((n) => n + 1)}
-                        onRequestNewSketchInsert={
-                          canEditExcalidraw ? handleRequestNewSketchInsert : undefined
-                        }
-                        onRequestExistingSketchInsert={
-                          canEditExcalidraw ? handleRequestExistingSketchInsert : undefined
-                        }
-                        excalidrawVersions={excalidrawVersions}
-                        rootKey={previewRootKey}
-                        files={files}
-                        zoomedDir={zoomedDir}
-                        rootLabel={rootFolderLabel}
-                        editorHandleRef={editorHandleRef}
-                      />
-                    </div>
-                  )}
-                </>
-              ) : visibleCardsPath ? (
-                <CardsView
-                  key={cardsTab?.id ?? visibleCardsPath}
-                  folderPath={visibleCardsPath}
-                  refreshNonce={cardsRefreshNonce}
-                  restoredView={cardsTab ? cardsSnapshotsRef.current.get(cardsTab.id) : undefined}
-                  onRememberView={cardsTab ? (snapshot) => {
-                    if (tabsStateRef.current.tabs.some((tab) => tab.id === cardsTab.id)) {
-                      cardsSnapshotsRef.current.set(cardsTab.id, snapshot);
-                    }
-                  } : undefined}
-                  rootKey={previewRootKey}
-                  knownFiles={files}
-                  excalidrawVersions={excalidrawVersions}
-                  onOpenFile={(path) => void openFile(path)}
-                  onCreateDocument={createCardsDocument}
-                  onRenameFile={(path) => {
-                    setModalError(null);
-                    setRenameTargetPath(path);
-                    setRenameSyncHeading(true);
-                    setShowRenameModal(true);
-                  }}
-                  renamedFile={cardsRenamedFile}
-                  onMissingFolder={handleMissingCardsFolder}
-                  onUnauthorized={handleUnauthorized}
-                  onOpenImage={(src, alt) => setLightboxImage({ src, alt })}
-                  onOpenLink={(path, href) => handleOpenMarkdownLink(href, path)}
-                  onOpenWikiLink={handleOpenWikiLink}
-                />
-              ) : visibleTimelinePath ? (
-                <TimelineView
-                  key={`${timelineTab?.id ?? 'web'}:${visibleTimelinePath}`}
-                  folderPath={visibleTimelinePath}
-                  tabId={timelineTab?.id}
-                  isActive
-                  refreshNonce={timelineRefreshNonce}
-                  onOpenFile={(filePath) => void openFile(filePath, { updateHistory: true })}
-                  onMissingFolder={() => void refreshIndex()}
-                  onUnauthorized={handleUnauthorized}
-                />
-              ) : viewport === 'desktop' && activeBoardPath ? (
-                <KanbanBoardView
-                  ref={kanbanBoardRef}
-                  folderPath={activeBoardPath}
-                  isOnline={IS_DESKTOP_APP || browserOnline}
-                  dirtyTabPaths={dirtyTabPaths}
-                  externalRefreshNonce={boardRefreshNonce}
-                  onOpenFileInEditor={(filePath) =>
-                    openFile(filePath, {
-                      mode: IS_DESKTOP_APP ? 'new-tab' : 'active',
-                      updateHistory: true,
-                    })
-                  }
-                  onOpenConflictCompare={async (filePath, mineContentOverride) => {
-                    const res = await openFile(filePath, {
-                      mode: IS_DESKTOP_APP ? 'new-tab' : 'active',
-                      updateHistory: true,
-                      skipKanbanFlush: true,
-                    });
-                    if (!res.ok || mineContentOverride === undefined) return;
-                    const loadedDoc = docRef.current;
-                    if (!loadedDoc || !samePath(loadedDoc.path, filePath)) return;
-                    const mineNormalized = extractTextFormatMeta(mineContentOverride).normalized;
-                    if (mineNormalized !== loadedDoc.content) {
-                      const diskContent = loadedDoc.content;
-                      const diskEtag = loadedDoc.etag;
-                      const diskMtime = loadedDoc.mtime;
-                      const diskBirthtime = loadedDoc.birthtime;
-                      setDoc((prev) =>
-                        prev && samePath(prev.path, filePath)
-                          ? { ...prev, content: mineNormalized, docVersion: prev.docVersion + 1 }
-                          : prev,
-                      );
-                      if (IS_DESKTOP_APP) {
-                        const matchingTab = findTabByPath(tabsStateRef.current, filePath);
-                        if (matchingTab) {
-                          commitTabsState((prev) =>
-                            updateTab(prev, matchingTab.id, (t) => ({
-                              ...t,
-                              content: mineNormalized,
-                              hasConflict: true,
-                            })),
-                          );
-                        }
-                      }
-                      setConflictActive(true);
-                      autosaveRef.current?.pause();
-                      setCompareSession({
-                        filePath,
-                        diskContent,
-                        diskEtag,
-                        diskMtime,
-                        diskBirthtime,
-                        diskChangedAgain: false,
-                        busy: false,
-                        error: null,
-                      });
-                    }
-                  }}
-                  onCardRenamed={(oldPath, newPath, newName) => {
-                    if (IS_DESKTOP_APP) {
-                      commitTabsState((prev) =>
-                        applyFileRenamedOrMoved(prev, oldPath, { path: newPath, name: newName }),
-                      );
-                    }
-                    setDoc((prev) =>
-                      prev && samePath(prev.path, oldPath)
-                        ? { ...prev, path: newPath, name: newName }
-                        : prev,
-                    );
-                    replaceScopedRecentFile(oldPath, newPath);
-                  }}
-                  onTrashCardFile={(cardPath) => handleTrashFile(cardPath, true)}
-                  onBoardIndexRefresh={() => void refreshIndex()}
-                  onDeactivateBoard={(dirPath) => setDeactivateBoardTarget(dirPath)}
-                />
-              ) : IS_DESKTOP_APP && !hasMainFolder ? (
-                <div className="editor-placeholder desktop-empty-folder">
-                  <strong>
-                    {desktopSettings?.mainFolderStatus === 'missing'
-                      ? translate('workspace.mainFolderNotFound')
-                      : translate('workspace.selectAMainFolder')}
-                  </strong>
-                  <span>
-                    {desktopSettings?.mainFolderStatus === 'missing' &&
-                    desktopSettings.mainFolderError
-                      ? translate('errors.invalid_main_folder')
-                      : translate('workspace.chooseTheLocalFolderContainingThe')}
-                  </span>
-                  <div style={{ marginTop: 10, display: 'flex', gap: 8 }}>
-                    <button
-                      type="button"
-                      className="btn btn-primary desktop-pick-folder-btn"
-                      disabled={desktopSettingsBusy}
-                      onClick={() => void handlePickMainFolder()}
-                    >
-                      <FolderOpen size={15} weight="regular" />
-                      <span>{translate('workspace.chooseMainFolder')}</span>
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <div className="editor-placeholder">
-                  <FoveaLogo />
-                  <strong>{translate('workspace.noFileOpen')}</strong>
-                  <span>{translate('workspace.chooseAMarkdownFileInThe')}</span>
-                  <div style={{ marginTop: 8, display: 'flex', gap: 8 }}>
-                    <button
-                      type="button"
-                      className="btn btn-primary"
-                      onClick={() => void startQuickInbox()}
-                    >
-                      {translate('workspace.createNew')}
-                    </button>
-                  </div>
-                </div>
-              )}
-              {isAiBarEligible && doc && (
-                <AiPromptBar
-                  docKey={
-                    IS_DESKTOP_APP && tabsState.activeTabId
-                      ? `${tabsState.activeTabId}:${doc.path}`
-                      : doc.isDraft
-                        ? '__draft__'
-                        : doc.path
-                  }
-                  aiConfig={aiConfig}
-                  readOnly={Boolean(doc.readOnly)}
-                  focusMode={focusMode}
-                  openSignal={aiOpenSignal}
-                  aiSelection={aiSelection}
-                  getEditorSelection={getAiEditorSelection}
-                  shouldIgnoreGlobalEscape={shouldIgnoreAiGlobalEscape}
-                  onFocusEditor={handleAiFocusEditor}
-                  docMutationVersion={docMutationVersion}
-                  getDocMutationCount={getAiDocMutationCount}
-                  getEditorContext={getAiEditorContext}
-                  onInsertAnswer={handleAiInsertAnswer}
-                  onReplaceTarget={handleAiReplaceTarget}
-                  onOpenChange={handleAiOpenChange}
-                  onShowToast={handleAiShowToast}
-                />
-              )}
-            </div>
-          </div>
-        </div>
-
-        {hasStatusFloor && doc && !doc.tooLargeError && !doc.readError && (
-          <StatusBar
-            stats={docStats}
-            mtime={doc.mtime}
-            birthtime={doc.birthtime}
-            size={doc.size}
-            fileCategory={doc.fileCategory ?? 'markdown'}
-            readOnly={reading || Boolean(doc.readOnly)}
-            imageDimensions={doc.fileCategory === 'image' ? imageDimensions : null}
-          />
-        )}
-        </div>
-
-        {!reading && doc &&
-          (doc.fileCategory ?? 'markdown') === 'markdown' &&
-          !doc.readOnly &&
-          !doc.tooLargeError &&
-          !doc.readError &&
-          (viewport === 'mobile' || viewport === 'tablet') && (
-          <MobileFormatBar
-            visible={editorFocused}
-            onFormat={(cmd) => editorHandleRef.current?.runFormat(cmd)}
-            onIndent={(dir) => editorHandleRef.current?.indentList(dir)}
-            onUndo={() => editorHandleRef.current?.undo()}
-            onDismissKeyboard={() => editorHandleRef.current?.blur()}
-          />
-        )}
-      </main>
-
-      {createModalElement}
-      {templateInsertion && (
-        <InsertTemplateDialog
-          index={templateIndex}
-          desktopApp={IS_DESKTOP_APP}
-          onClose={() => {
-            setTemplateInsertion(null);
-            if (viewport === 'desktop') editorHandleRef.current?.focus();
-          }}
-          onInsert={(source) => {
-            setTemplateInsertion(null);
-            if (!templateInsertion(source)) showToast(() => translate('templates.documentChanged'));
-          }}
-          onReadError={(error) => {
-            if (error instanceof ApiError && error.status === 401) {
-              setTemplateInsertion(null);
-              handleUnauthorized();
-            }
-          }}
-          onRefresh={() => void refreshIndex()}
-        />
-      )}
-      {showRenameModal && (renameTargetPath || (doc && !doc.isDraft)) && (
-        <RenameModal
-          currentName={renameTargetPath ? getBaseName(renameTargetPath) : doc!.name}
-          busy={modalBusy}
-          error={modalError}
-          onSubmit={(newName) => void handleRenameSubmit(newName)}
-          onCancel={closeRenameModal}
-        />
-      )}
-
-      {showMoveModal && (moveTargetPath || (doc && !doc.isDraft)) && (
-        <FolderPickerModal
-          fileName={moveTargetPath ? getBaseName(moveTargetPath) : doc!.name}
-          currentDir={getParentDir(moveTargetPath ?? doc!.path)}
-          dirs={dirs}
-          rootLabel={rootFolderLabel}
-          autoFocusFilter={finePointer}
-          busy={modalBusy}
-          error={modalError}
-          onSelect={(targetDir) => void handleMoveSelect(targetDir)}
-          onCreateSubfolder={handleCreateSubfolder}
-          onCancel={() => {
-            setShowMoveModal(false);
-            setMoveTargetPath(null);
-          }}
-        />
-      )}
-
-      {IS_DESKTOP_APP && pendingCloseGuard && (
-        <div
-          className="modal-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label={translate('workspace.unsavedChangesOrConflict')}
-        >
-          <div className="modal-card">
-            <div className="modal-header">
-              <h3 className="modal-title">
-                {pendingCloseGuard.kind === 'app'
-                  ? translate('workspace.unsavedChangesBeforeQuitting')
-                  : translate('workspace.couldNotSaveTab')}
-              </h3>
-            </div>
-            <div className="modal-body">
-              <p className="modal-body-text">
-                {pendingCloseGuard.fileNames.length === 1 ? (
-                  <>
-                    <strong>{pendingCloseGuard.fileNames[0]}</strong> {translate('workspace.hasAnUnresolvedSaveConflictOr')}</>
-                ) : (
-                  <>
-                    {translate('workspace.theseTabsHaveUnresolvedSaveConflicts')}{' '}
-                    <strong>{pendingCloseGuard.fileNames.join(', ')}</strong>.
-                  </>
-                )}
-              </p>
-            </div>
-            <div className="modal-footer">
-              <button
-                type="button"
-                className="btn"
-                onClick={() => setPendingCloseGuard(null)}
-              >
-                {translate('workspace.cancel')}
-              </button>
-              {conflictActive && (
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={() => {
-                    setPendingCloseGuard(null);
-                    void handleOpenCompare();
-                  }}
-                >
-                  {translate('workspace.resolveConflict')}
-                </button>
-              )}
-              <button
-                type="button"
-                className="btn btn-danger"
-                onClick={() => {
-                  const guard = pendingCloseGuard;
-                  setPendingCloseGuard(null);
-                  if (guard.kind === 'tab') {
-                    void handleCloseDesktopTab(guard.tabId, true);
-                  } else {
-                    void confirmDesktopClose();
-                  }
-                }}
-              >
-                {pendingCloseGuard.kind === 'app'
-                  ? translate('workspace.quitWithoutSaving')
-                  : translate('workspace.closeWithoutSaving')}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      <AboutModal
-        open={showAbout}
-        skipExitAnimation={skipAboutExit}
-        anchorRef={paperCardRef}
-        isDesktopApp={IS_DESKTOP_APP}
-        onClose={handleCloseAbout}
-      />
-
-      {IS_DESKTOP_APP && desktopSettings && (
-        <DesktopSettingsModal
-          open={showDesktopSettings}
-          skipExitAnimation={skipSettingsExit}
-          anchorRef={paperCardRef}
-          settings={desktopSettings}
-          aiConfig={aiConfig}
-          onChatGptAccountAction={handleChatGptAccountAction}
-          committedAppearance={committedAppearance}
-          systemDark={systemDark}
-          busy={desktopSettingsBusy}
-          error={desktopSettingsError}
-          onPickMainFolder={handlePickMainFolder}
-          onPreviewAppearance={setPreviewAppearance}
-          onSaveSettings={handleSaveDesktopSettings}
-          onClose={handleCloseDesktopSettings}
-        />
-      )}
-
-      {bigSearchState && viewport === 'desktop' && hasMainFolder && (
-        <BigSearchModal
-          key={bigSearchState.openId}
-          initialQuery={bigSearchState.initialQuery}
-          initialSelectAll={bigSearchState.initialSelectAll}
-          initialScopeMode={bigSearchState.initialScopeMode}
-          focusTrigger={bigSearchFocusTrigger}
-          dirs={dirs}
-          files={files}
-          recentFiles={recentFiles}
-          activeFilePath={doc && !doc.isDraft ? doc.path : null}
-          zoomedDir={zoomedDir}
-          isDesktopApp={IS_DESKTOP_APP}
-          mainFolderName={mainFolderName}
-          onSessionChange={handleBigSearchSessionChange}
-          onOpenFile={handleBigSearchOpenFile}
-          onOpenFileInNewTab={handleBigSearchOpenFileInNewTab}
-          onOpenFolder={handleBigSearchOpenFolder}
-          onClose={closeBigSearch}
-        />
-      )}
-
-      {showTrashModal && viewport === 'desktop' && hasMainFolder && (
-        <TrashModal
-          onRestored={(res) => {
+  if (viewport === 'mobile') {
+    return (
+      <MobileWorkspaceShell
+        screen={mobileScreen}
+        language={language}
+        themeMode={activeAppearance.mode}
+        onChangeTheme={handleChangeTheme}
+        blockedItems={visibleBlockedItems}
+        onOpenBlockedFile={(path) => void openFile(path)}
+        start={{
+          recentFiles,
+          pendingQueueCount: pendingQueueItems.length,
+          onQuickCreate: () => void startQuickInbox(),
+          onOpenBrowser: () => {
+            setMobileScreen('browser');
             void refreshIndex();
-            showToast(
-              res.renamed ? translate('workspace.restoredAs', { value1: res.name }) : translate('workspace.restored', { value1: res.name }),
+          },
+          onOpenFile: (p) => void openFile(p),
+          onLogout: () => void handleLogout(),
+        }}
+        browser={{
+          dirs,
+          files,
+          initialDir: mobileBrowserInitialDir,
+          loading: indexLoading,
+          error: indexError,
+          onBackToStart: () => setMobileScreen('start'),
+          onOpenFile: (p) => void openFile(p),
+          onOpenCreate: (contextDir) => openCreateModal({ mode: 'file', contextDir }),
+        }}
+        editor={{
+          paperCardRef,
+          paperCardMainRef,
+          doc,
+          draftDir,
+          finePointer,
+          fineHover,
+          reading,
+          readingRef,
+          canRead,
+          onToggleReading: () => void toggleReading(),
+          sessionExpired,
+          onOpenRelogin: () => setShowReloginModal(true),
+          queueStorageWarning,
+          missingOnDisk,
+          showSaveAs,
+          saveAsDir,
+          setSaveAsDir,
+          saveAsName,
+          setSaveAsName,
+          saveAsError,
+          saving,
+          isDirty,
+          isOpenDocQueued,
+          conflictActive,
+          compareLoading,
+          showReloginModal,
+          editorError,
+          lineWidth,
+          typewriterMode,
+          activeAppearance,
+          bulletThreadsEnabled,
+          effectiveSmoothCursorMode,
+          effectiveCursorStyle,
+          menuOpen,
+          menuRef,
+          canInsertTemplate,
+          templateMenuInsertRef,
+          editorHandleRef,
+          quickOverlayOpenRef,
+          editorFocused,
+          setEditorFocused,
+          pendingJump,
+          setPendingJump,
+          setDocStats,
+          setImageDimensions,
+          excalidrawVersions,
+          excalidrawReadOnlyReasons,
+          previewRootKey,
+          files,
+          zoomedDir,
+          rootFolderLabel,
+          onOpenSaveAs: openSaveAs,
+          onCloseMissingDoc: handleCloseMissingDoc,
+          onSaveAsSubmit: handleSaveAsSubmit,
+          onCancelSaveAs: () => setShowSaveAs(false),
+          onToggleBulletThreads: !IS_DESKTOP_APP && fineHover ? handleToggleBulletThreads : undefined,
+          onMobileBack: () => void handleMobileBackToFiles(),
+          onChangeLineWidth: handleChangeLineWidth,
+          onToggleTypewriter: () => setTypewriterMode((v) => !v),
+          onToggleFocus: () => {
+            if (reading) void toggleReading();
+            setFocusMode((v) => !v);
+          },
+          onSaveClick: handleSaveToolbarClick,
+          onOpenTemplateInsertion: openTemplateInsertion,
+          onToggleMenu: () => setMenuOpen((o) => !o),
+          onCloseMenu: () => setMenuOpen(false),
+          onOpenRename: () => {
+            setMenuOpen(false);
+            setModalError(null);
+            setRenameTargetPath(null);
+            setRenameSyncHeading(false);
+            setShowRenameModal(true);
+          },
+          onOpenMove: () => {
+            setMenuOpen(false);
+            setModalError(null);
+            setMoveTargetPath(null);
+            void refreshIndex();
+            setShowMoveModal(true);
+          },
+          onOpenAbout: handleOpenAbout,
+          onChangeThemeFromMenu: (mode) => {
+            handleChangeTheme(mode);
+            setMenuOpen(false);
+          },
+          onLogout: () => {
+            setMenuOpen(false);
+            void handleLogout();
+          },
+          onOpenCompare: () => void handleOpenCompare(),
+          onReloadFromDisk: () => void reloadFromDisk(translate('workspace.reloadedFromDisk')),
+          onForceSave: () => void handleSave(true),
+          onOpenImage: (src, alt) => setLightboxImage({ src, alt }),
+          onOpenMarkdownLink: handleOpenMarkdownLink,
+          onOpenWikiLink: handleOpenWikiLink,
+          onEditorChange: handleEditorChange,
+          onSaveDoc: () => void handleSave(false),
+          onValidateLinkTarget: handleValidateQuickLinkTarget,
+          onImageError: (message) => showToast(message, { durationMs: 4500 }),
+          onImageUnauthorized: handleImageUploadUnauthorized,
+          onDocMutation: () => setDocMutationVersion((n) => n + 1),
+          onStartQuickInbox: () => void startQuickInbox(),
+        }}
+      >
+        {modalsElement}
+      </MobileWorkspaceShell>
+    );
+  }
+
+  return (
+    <DesktopWorkspaceShell
+      layout={{
+        isDesktopApp: IS_DESKTOP_APP,
+        viewport,
+        finePointer,
+        fineHover,
+        desktopHelpers,
+        hasMainFolder,
+        focusMode,
+        setFocusMode,
+        sidebarOpen,
+        tabletDrawerOpen,
+        setTabletDrawerOpen,
+        showDesktopSidebar,
+        hasStatusFloor,
+        editorDragActive,
+        setEditorDragActive,
+        dragDepthRef,
+        paperCardRef,
+        paperCardMainRef,
+        language,
+      }}
+      tabs={{
+        state: tabsState,
+        onSelectTab: (id) => void switchToDesktopTab(id),
+        onCloseTab: (id) => void handleCloseDesktopTab(id),
+        onReorderTabs: handleReorderDesktopTabs,
+        onNewDraftTab: () => void startQuickInbox(),
+        onReopenClosedTab: (path, kind) => void handleReopenClosedTab(path, kind),
+      }}
+      sidebar={{
+        tree,
+        dirs,
+        files,
+        kanbanDirSet,
+        assetsDir,
+        activeTemplatesDir,
+        activeFilePath: doc && !doc.isDraft ? doc.path : null,
+        activeBoardPath,
+        expandedDirs,
+        zoomedDir,
+        mainFolderName,
+        searchInputRef,
+        loading: indexLoading,
+        error: indexError,
+        onToggleDir: toggleDir,
+        onExpandDir: expandDir,
+        onZoomDir: handleZoomDir,
+        onOpenFile: (p, target) => void openFile(p, { target }),
+        onOpenFileInNewTab: IS_DESKTOP_APP
+          ? (p, target) => void openFile(p, { target, mode: 'new-tab' })
+          : undefined,
+        onOpenBigSearch: (opts) => openBigSearch(opts?.bridgeQuery ? 'bridge' : 'button', opts),
+        onOpenCreate: openCreateModal,
+        onCreateSketch:
+          viewport === 'desktop' && (!IS_DESKTOP_APP || hasMainFolder)
+            ? (dir) => void handleCreateStandaloneSketch(dir)
+            : undefined,
+        onRenameFile:
+          viewport === 'desktop' && hasMainFolder
+            ? (p) => {
+                setModalError(null);
+                setRenameTargetPath(p);
+                setRenameSyncHeading(false);
+                setShowRenameModal(true);
+              }
+            : undefined,
+        onMoveFile:
+          viewport === 'desktop' && hasMainFolder
+            ? (p) => {
+                setModalError(null);
+                setMoveTargetPath(p);
+                void refreshIndex();
+                setShowMoveModal(true);
+              }
+            : undefined,
+        onOpenInDefaultApp:
+          IS_DESKTOP_APP && hasMainFolder ? (p) => void handleOpenInDefaultApp(p) : undefined,
+        onRevealInFinder:
+          IS_DESKTOP_APP && hasMainFolder ? (p) => void handleRevealInFinder(p) : undefined,
+        onTrashFile:
+          viewport === 'desktop' && hasMainFolder ? (p) => void handleTrashFile(p) : undefined,
+        onDeleteEmptyFolder:
+          viewport === 'desktop' && hasMainFolder
+            ? (d) => void handleDeleteEmptyFolder(d)
+            : undefined,
+        onOpenKanbanBoard:
+          viewport === 'desktop' && hasMainFolder ? (d) => void openKanbanBoard(d) : undefined,
+        onOpenTimelineView:
+          viewport === 'desktop' && hasMainFolder ? (d) => void openTimelineView(d) : undefined,
+        onOpenCardsView:
+          viewport === 'desktop' && hasMainFolder ? (d) => void openCardsView(d) : undefined,
+        onConvertToKanban:
+          viewport === 'desktop' && hasMainFolder
+            ? (d) => void handleConvertToKanban(d)
+            : undefined,
+        onDeactivateKanban:
+          viewport === 'desktop' && hasMainFolder
+            ? (d) => setDeactivateBoardTarget(d)
+            : undefined,
+      }}
+      banners={{
+        sessionExpired,
+        onOpenRelogin: () => setShowReloginModal(true),
+        queueStorageWarning,
+        visibleBlockedItems,
+        onOpenBlockedFile: (path) => void openFile(path),
+        missingOnDisk,
+        showSaveAs,
+        saveAsDir,
+        setSaveAsDir,
+        saveAsName,
+        setSaveAsName,
+        saveAsError,
+        saving,
+        onOpenSaveAs: openSaveAs,
+        onCloseMissingDoc: handleCloseMissingDoc,
+        onSaveAsSubmit: handleSaveAsSubmit,
+        onCancelSaveAs: () => setShowSaveAs(false),
+      }}
+      toolbar={{
+        isDirty,
+        saving,
+        isOpenDocQueued,
+        conflictActive,
+        lineWidth,
+        typewriterMode,
+        reading,
+        canRead,
+        activeAppearance,
+        menuOpen,
+        menuRef,
+        canEditExcalidraw,
+        canInsertTemplate,
+        templateMenuInsertRef,
+        onToggleReading: () => void toggleReading(),
+        onToggleBulletThreads: !IS_DESKTOP_APP && fineHover ? handleToggleBulletThreads : undefined,
+        onToggleSmoothCursor:
+          !IS_DESKTOP_APP && viewport === 'desktop' && finePointer
+            ? handleToggleSmoothCursor
+            : undefined,
+        onToggleBlockCursor:
+          !IS_DESKTOP_APP && viewport === 'desktop' && finePointer
+            ? handleToggleBlockCursor
+            : undefined,
+        onToggleSidebar: toggleSidebar,
+        onMobileBack: () => void handleMobileBackToFiles(),
+        onInsertNewSketch: canEditExcalidraw ? () => handleRequestNewSketchInsert(null) : undefined,
+        onInsertExistingSketch: canEditExcalidraw
+          ? () => handleRequestExistingSketchInsert(null)
+          : undefined,
+        onChangeLineWidth: handleChangeLineWidth,
+        onToggleTypewriter: () => setTypewriterMode((v) => !v),
+        onToggleFocus: () => {
+          if (reading) void toggleReading();
+          setFocusMode((v) => !v);
+        },
+        onSaveClick: handleSaveToolbarClick,
+        onOpenTemplateInsertion: openTemplateInsertion,
+        onToggleMenu: () => setMenuOpen((o) => !o),
+        onCloseMenu: () => setMenuOpen(false),
+        onOpenRename: () => {
+          setMenuOpen(false);
+          setModalError(null);
+          setRenameTargetPath(null);
+          setRenameSyncHeading(false);
+          setShowRenameModal(true);
+        },
+        onOpenMove: () => {
+          setMenuOpen(false);
+          setModalError(null);
+          setMoveTargetPath(null);
+          void refreshIndex();
+          setShowMoveModal(true);
+        },
+        onOpenInDefaultApp:
+          IS_DESKTOP_APP && hasMainFolder && doc && !doc.isDraft && !missingOnDisk
+            ? () => {
+                setMenuOpen(false);
+                void handleOpenInDefaultApp(doc.path);
+              }
+            : undefined,
+        onRevealInFinder:
+          IS_DESKTOP_APP && hasMainFolder && doc && !doc.isDraft && !missingOnDisk
+            ? () => {
+                setMenuOpen(false);
+                void handleRevealInFinder(doc.path);
+              }
+            : undefined,
+        onTrashFile:
+          viewport === 'desktop' && doc && !doc.isDraft
+            ? () => {
+                setMenuOpen(false);
+                void handleTrashFile(doc.path);
+              }
+            : undefined,
+        onOpenTrash:
+          viewport === 'desktop'
+            ? () => {
+                if (IS_DESKTOP_APP && !hasMainFolder) return;
+                setMenuOpen(false);
+                setShowTrashModal(true);
+              }
+            : undefined,
+        onPickMainFolder: IS_DESKTOP_APP ? () => void handlePickMainFolder() : undefined,
+        onOpenDesktopSettings: IS_DESKTOP_APP ? handleOpenDesktopSettings : undefined,
+        onOpenAbout: handleOpenAbout,
+        onChangeTheme: (mode) => {
+          handleChangeTheme(mode);
+          setMenuOpen(false);
+        },
+        onLogout: () => {
+          setMenuOpen(false);
+          void handleLogout();
+        },
+      }}
+      docState={{
+        doc,
+        draftDir,
+        reading,
+        readingRef,
+        conflictActive,
+        missingOnDisk,
+        sessionExpired,
+        showReloginModal,
+        editorError,
+        compareSession,
+        compareLoading,
+        docStats,
+        setDocStats,
+        imageDimensions,
+        setImageDimensions,
+        editorFocused,
+        setEditorFocused,
+        pendingJump,
+        setPendingJump,
+        bulletThreadsEnabled,
+        effectiveSmoothCursorMode,
+        effectiveCursorStyle,
+        lineWidth,
+        typewriterMode,
+        previewRootKey,
+        files,
+        zoomedDir,
+        rootFolderLabel,
+        editorHandleRef,
+        quickOverlayOpenRef,
+        onOpenCompare: () => void handleOpenCompare(),
+        onReloadFromDisk: () => void reloadFromDisk(translate('workspace.reloadedFromDisk')),
+        onForceSave: () => void handleSave(true),
+        onRefreshCompare: () => void handleRefreshCompare(),
+        onApplyCompare: (merged) => void handleApplyCompare(merged),
+        onCancelCompare: () => setCompareSession(null),
+        onOpenImage: (src, alt) => setLightboxImage({ src, alt }),
+        onOpenMarkdownLink: handleOpenMarkdownLink,
+        onOpenWikiLink: handleOpenWikiLink,
+        onOpenInDefaultApp: (path) => void handleOpenInDefaultApp(path),
+        onEditorChange: handleEditorChange,
+        onSaveDoc: () => void handleSave(false),
+        onValidateLinkTarget: handleValidateQuickLinkTarget,
+        onImageError: (message) => showToast(message, { durationMs: 4500 }),
+        onImageUnauthorized: handleImageUploadUnauthorized,
+        onDocMutation: () => setDocMutationVersion((n) => n + 1),
+        onRequestTemplateInsert: canInsertTemplate ? openTemplateInsertion : undefined,
+        onRequestNewSketchInsert: canEditExcalidraw ? handleRequestNewSketchInsert : undefined,
+        onRequestExistingSketchInsert: canEditExcalidraw
+          ? handleRequestExistingSketchInsert
+          : undefined,
+      }}
+      docSearch={{
+        open: docSearchOpen,
+        openRef: docSearchOpenRef,
+        query: docSearchQuery,
+        setQuery: setDocSearchQuery,
+        replacement: docSearchReplacement,
+        setReplacement: setDocSearchReplacement,
+        showReplace: docSearchShowReplace,
+        setShowReplace: setDocSearchShowReplace,
+        activeIndex: docSearchActiveIndex,
+        setActiveIndex: setDocSearchActiveIndex,
+        totalMatches: docSearchTotalMatches,
+        setTotalMatches: setDocSearchTotalMatches,
+        focusTrigger: docSearchFocusTrigger,
+        setOpen: setDocSearchOpen,
+        showToast,
+      }}
+      excalidraw={{
+        canEdit: canEditExcalidraw,
+        resolvedTheme,
+        effectiveOpenMode: effectiveExcalidrawOpenMode,
+        versions: excalidrawVersions,
+        readOnlyReasons: excalidrawReadOnlyReasons,
+        setReadOnlyReasons: setExcalidrawReadOnlyReasons,
+        tabState: tabExcalidrawState,
+        setTabState: setTabExcalidrawState,
+        tabPanelRef: excalidrawTabPanelRef,
+        onToggleOpenMode: handleToggleExcalidrawOpenMode,
+        onTabExportSave: handleExcalidrawTabExportSave,
+        onConvertTabToJson: handleConvertTabSketchToJson,
+        onOpenPath: (resolvedPath) => void openExcalidrawSketch(resolvedPath),
+        showToast,
+      }}
+      views={{
+        visibleCardsPath,
+        cardsTab,
+        cardsRefreshNonce,
+        cardsSnapshotsRef,
+        tabsStateRef,
+        cardsRenamedFile,
+        onOpenCardsFile: (path) => void openFile(path),
+        onCreateCardsDocument: createCardsDocument,
+        onRenameCardsFile: (path) => {
+          setModalError(null);
+          setRenameTargetPath(path);
+          setRenameSyncHeading(true);
+          setShowRenameModal(true);
+        },
+        onMissingCardsFolder: handleMissingCardsFolder,
+        visibleTimelinePath,
+        timelineTab,
+        timelineRefreshNonce,
+        onOpenTimelineFile: (filePath) => void openFile(filePath, { updateHistory: true }),
+        onMissingTimelineFolder: () => void refreshIndex(),
+        activeBoardPath,
+        kanbanBoardRef,
+        browserOnline,
+        dirtyTabPaths,
+        boardRefreshNonce,
+        onOpenBoardFile: (filePath) =>
+          openFile(filePath, {
+            mode: IS_DESKTOP_APP ? 'new-tab' : 'active',
+            updateHistory: true,
+          }),
+        onOpenBoardConflictCompare: async (filePath, mineContentOverride) => {
+          const res = await openFile(filePath, {
+            mode: IS_DESKTOP_APP ? 'new-tab' : 'active',
+            updateHistory: true,
+            skipKanbanFlush: true,
+          });
+          if (!res.ok || mineContentOverride === undefined) return;
+          const loadedDoc = docRef.current;
+          if (!loadedDoc || !samePath(loadedDoc.path, filePath)) return;
+          const mineNormalized = extractTextFormatMeta(mineContentOverride).normalized;
+          if (mineNormalized !== loadedDoc.content) {
+            const diskContent = loadedDoc.content;
+            const diskEtag = loadedDoc.etag;
+            const diskMtime = loadedDoc.mtime;
+            const diskBirthtime = loadedDoc.birthtime;
+            setDoc((prev) =>
+              prev && samePath(prev.path, filePath)
+                ? { ...prev, content: mineNormalized, docVersion: prev.docVersion + 1 }
+                : prev,
             );
-          }}
-          onUnauthorized={handleUnauthorized}
-          onClose={() => setShowTrashModal(false)}
-        />
-      )}
-
-      {lightboxImage && (
-        <ImageLightbox
-          src={lightboxImage.src}
-          alt={lightboxImage.alt}
-          onClose={() => setLightboxImage(null)}
-        />
-      )}
-
-      {sketchPickerContext && (
-        <SketchLinkPickerModal
-          files={files}
-          sourceFilePath={sketchPickerContext.sourceFilePath}
-          zoomedDir={zoomedDir}
-          rootLabel={rootFolderLabel}
-          onSelect={(targetFilePath) => {
-            const ctx = sketchPickerContext;
-            setSketchPickerContext(null);
-            editorHandleRef.current?.insertSketchLink({
-              targetPath: targetFilePath,
-              context: ctx,
-            });
-          }}
-          onCancel={() => {
-            setSketchPickerContext(null);
-            requestAnimationFrame(() => editorHandleRef.current?.focus());
-          }}
-        />
-      )}
-
-      {excalidrawModal && (
-        <ExcalidrawModal
-          panelRef={excalidrawModalPanelRef}
-          anchorRef={paperCardMainRef}
-          filePath={excalidrawModal.filePath}
-          fileName={excalidrawModal.fileName}
-          initialContent={excalidrawModal.svg}
-          theme={resolvedTheme}
-          openMode={effectiveExcalidrawOpenMode}
-          isDesktopApp={IS_DESKTOP_APP}
-          conflictActive={Boolean(excalidrawModal.conflict)}
-          externalVersion={excalidrawModal.externalVersion}
-          saving={excalidrawModal.saving}
-          saveError={excalidrawModal.saveError}
-          onToggleOpenMode={handleToggleExcalidrawOpenMode}
-          onPopoutTab={
-            excalidrawModal.filePath
-              ? () => {
-                  const targetPath = excalidrawModal.filePath!;
-                  void (excalidrawModalPanelRef.current?.flushSave() ?? Promise.resolve(true)).then(
-                    (ok) => {
-                      if (!ok) return;
-                      handleCloseExcalidrawModal();
-                      if (IS_DESKTOP_APP) {
-                        void openFile(targetPath, { mode: 'new-tab' });
-                      } else {
-                        window.open(buildFileUrl(targetPath), `fovea-sketch:${targetPath}`, 'noopener');
-                      }
-                    },
-                  );
-                }
-              : undefined
-          }
-          onClose={handleCloseExcalidrawModal}
-          onExportSave={handleExcalidrawModalExportSave}
-          onConvertToExcalidrawJson={
-            excalidrawModal.filePath && isExcalidrawSvgFileName(excalidrawModal.filePath)
-              ? handleConvertModalSketchToJson
-              : undefined
-          }
-          onSceneParseError={(reason) => {
-            const targetPath = excalidrawModal.filePath;
-            handleCloseExcalidrawModal();
-            showToast(reason, { durationMs: 5000 });
-            if (targetPath) {
-              setExcalidrawReadOnlyReasons((prev) => ({ ...prev, [targetPath]: reason }));
-              void openFile(targetPath);
+            if (IS_DESKTOP_APP) {
+              const matchingTab = findTabByPath(tabsStateRef.current, filePath);
+              if (matchingTab) {
+                commitTabsState((prev) =>
+                  updateTab(prev, matchingTab.id, (t) => ({
+                    ...t,
+                    content: mineNormalized,
+                    hasConflict: true,
+                  })),
+                );
+              }
             }
-          }}
-          onBrokenJsonChange={(brokenJson) =>
-            setExcalidrawModal((prev) =>
-              prev && Boolean(prev.brokenJson) !== brokenJson ? { ...prev, brokenJson } : prev,
-            )
+            setConflictActive(true);
+            autosaveRef.current?.pause();
+            setCompareSession({
+              filePath,
+              diskContent,
+              diskEtag,
+              diskMtime,
+              diskBirthtime,
+              diskChangedAgain: false,
+              busy: false,
+              error: null,
+            });
           }
-          onDirtyChange={(dirty) =>
-            setExcalidrawModal((prev) => (prev && prev.dirty !== dirty ? { ...prev, dirty } : prev))
+        },
+        onBoardCardRenamed: (oldPath, newPath, newName) => {
+          if (IS_DESKTOP_APP) {
+            commitTabsState((prev) =>
+              applyFileRenamedOrMoved(prev, oldPath, { path: newPath, name: newName }),
+            );
           }
-        />
-      )}
-
-      {excalidrawModal?.conflict && excalidrawModal.filePath && (
-        <ExcalidrawConflictModal
-          fileName={excalidrawModal.fileName}
-          copyNamePreview={excalidrawModal.conflict.copyName}
-          busy={excalidrawModal.conflict.busy}
-          error={excalidrawModal.conflict.error}
-          onExportSvg={() => void excalidrawModalPanelRef.current?.exportCleanSvgFile()}
-          onConvertToJson={
-            isExcalidrawSvgFileName(excalidrawModal.filePath)
-              ? () => {
-                  const json = excalidrawModalPanelRef.current?.exportLiveJson();
-                  if (json) void handleConvertModalSketchToJson(json);
-                }
-              : undefined
-          }
-          onReloadFromDisk={() => {
-            const targetPath = excalidrawModal.filePath!;
-            setExcalidrawModal((prev) =>
-              prev && prev.conflict
-                ? { ...prev, conflict: { ...prev.conflict, busy: true, error: null } }
-                : prev,
-            );
-            void readFile(targetPath)
-              .then((fresh) => {
-                bumpExcalidrawVersion(fresh.path, fresh.etag);
-                setExcalidrawModal((prev) =>
-                  prev && prev.filePath === targetPath
-                    ? {
-                        ...prev,
-                        svg: fresh.content,
-                        etag: fresh.etag,
-                        externalVersion: prev.externalVersion + 1,
-                        dirty: false,
-                        saveError: null,
-                        conflict: null,
-                      }
-                    : prev,
-                );
-                showToast(() => translate('workspace.reloadedTheSketchFromDisk'));
-              })
-              .catch((err) => {
-                setExcalidrawModal((prev) =>
-                  prev && prev.conflict
-                    ? {
-                        ...prev,
-                        conflict: {
-                          ...prev.conflict,
-                          busy: false,
-                          error: translateError(err, translate('workspace.couldNotReload')),
-                        },
-                      }
-                    : prev,
-                );
-              });
-          }}
-          onOverwriteWithMine={() => {
-            const targetPath = excalidrawModal.filePath!;
-            void (async () => {
-              try {
-                const liveSvg =
-                  (await excalidrawModalPanelRef.current?.exportLiveContent()) ??
-                  excalidrawModal.conflict!.localSvg;
-                const saved = await saveFile(targetPath, liveSvg, '', true);
-                bumpExcalidrawVersion(targetPath, saved.etag);
-                setExcalidrawModal((prev) =>
-                  prev && prev.filePath === targetPath
-                    ? {
-                        ...prev,
-                        etag: saved.etag,
-                        svg: liveSvg,
-                        dirty: false,
-                        saveError: null,
-                        conflict: null,
-                      }
-                    : prev,
-                );
-                showToast(() => translate('workspace.overwroteTheSketchWithYourVersion'));
-              } catch (err) {
-                setExcalidrawModal((prev) =>
-                  prev && prev.conflict
-                    ? {
-                        ...prev,
-                        conflict: {
-                          ...prev.conflict,
-                          busy: false,
-                          error: translateError(err, translate('workspace.couldNotOverwrite')),
-                        },
-                      }
-                    : prev,
-                );
-              }
-            })();
-          }}
-          onSaveAsCopy={() => {
-            const targetPath = excalidrawModal.filePath!;
-            const copyBase = formatSketchCopyBaseName(targetPath);
-            setExcalidrawModal((prev) =>
-              prev && prev.conflict
-                ? { ...prev, conflict: { ...prev.conflict, busy: true, error: null } }
-                : prev,
-            );
-            void (async () => {
-              try {
-                const liveSvg =
-                  (await excalidrawModalPanelRef.current?.exportLiveContent()) ??
-                  excalidrawModal.conflict!.localSvg;
-                const copied = await createExcalidraw(getParentDir(targetPath), {
-                  baseName: copyBase,
-                  ext: getExcalidrawFileExtension(targetPath),
-                  content: liveSvg,
-                });
-                bumpExcalidrawVersion(copied.path, copied.etag);
-                void refreshIndex();
-                setExcalidrawModal((prev) =>
-                  prev
-                    ? {
-                        ...prev,
-                        filePath: copied.path,
-                        fileName: copied.name,
-                        targetDir: getParentDir(copied.path),
-                        etag: copied.etag,
-                        svg: liveSvg,
-                        dirty: false,
-                        saveError: null,
-                        conflict: null,
-                      }
-                    : prev,
-                );
-                showToast(() => translate('workspace.savedACopy', { value1: copied.name }));
-              } catch (err) {
-                setExcalidrawModal((prev) =>
-                  prev && prev.conflict
-                    ? {
-                        ...prev,
-                        conflict: {
-                          ...prev.conflict,
-                          busy: false,
-                          error: translateError(err, translate('workspace.couldNotSaveACopy')),
-                        },
-                      }
-                    : prev,
-                );
-              }
-            })();
-          }}
-        />
-      )}
-
-      {tabExcalidrawState.conflict && (
-        <ExcalidrawConflictModal
-          fileName={tabExcalidrawState.conflict.fileName}
-          copyNamePreview={tabExcalidrawState.conflict.copyName}
-          busy={tabExcalidrawState.conflict.busy}
-          error={tabExcalidrawState.conflict.error}
-          onExportSvg={() => void excalidrawTabPanelRef.current?.exportCleanSvgFile()}
-          onConvertToJson={
-            isExcalidrawSvgFileName(tabExcalidrawState.conflict.filePath)
-              ? () => {
-                  const json = excalidrawTabPanelRef.current?.exportLiveJson();
-                  if (json) void handleConvertTabSketchToJson(json);
-                }
-              : undefined
-          }
-          onReloadFromDisk={() => {
-            const c = tabExcalidrawState.conflict!;
-            setTabExcalidrawState((prev) =>
-              prev.conflict ? { ...prev, conflict: { ...prev.conflict, busy: true, error: null } } : prev,
-            );
-            void readFile(c.filePath)
-              .then((fresh) => {
-                bumpExcalidrawVersion(fresh.path, fresh.etag);
-                setDoc((prev) =>
-                  prev && prev.path === fresh.path
-                    ? {
-                        ...prev,
-                        etag: fresh.etag,
-                        mtime: fresh.mtime,
-                        content: fresh.content,
-                        savedContent: fresh.content,
-                        docVersion: prev.docVersion + 1,
-                      }
-                    : prev,
-                );
-                setTabExcalidrawState({
-                  saving: false,
-                  dirty: false,
-                  saveError: null,
-                  externalVersion: tabExcalidrawState.externalVersion + 1,
-                  conflict: null,
-                });
-                showToast(() => translate('workspace.reloadedTheSketchFromDisk'));
-              })
-              .catch((err) => {
-                setTabExcalidrawState((prev) =>
-                  prev.conflict
-                    ? {
-                        ...prev,
-                        conflict: {
-                          ...prev.conflict,
-                          busy: false,
-                          error: translateError(err, translate('workspace.couldNotReload')),
-                        },
-                      }
-                    : prev,
-                );
-              });
-          }}
-          onOverwriteWithMine={() => {
-            const c = tabExcalidrawState.conflict!;
-            setTabExcalidrawState((prev) =>
-              prev.conflict ? { ...prev, conflict: { ...prev.conflict, busy: true, error: null } } : prev,
-            );
-            void (async () => {
-              try {
-                const liveSvg = (await excalidrawTabPanelRef.current?.exportLiveContent()) ?? c.localSvg;
-                const saved = await saveFile(c.filePath, liveSvg, '', true);
-                bumpExcalidrawVersion(c.filePath, saved.etag);
-                setDoc((prev) =>
-                  prev && prev.path === c.filePath
-                    ? { ...prev, etag: saved.etag, mtime: saved.mtime, content: liveSvg, savedContent: liveSvg }
-                    : prev,
-                );
-                if (IS_DESKTOP_APP) {
-                  const matchingTab = findTabByPath(tabsStateRef.current, c.filePath);
-                  if (matchingTab) {
-                    commitTabsState((prev) =>
-                      updateTab(prev, matchingTab.id, (t) => ({
-                        ...t,
-                        etag: saved.etag,
-                        mtime: saved.mtime,
-                        content: liveSvg,
-                        savedContent: liveSvg,
-                        hasConflict: false,
-                        saveError: null,
-                      })),
-                    );
-                  }
-                }
-                setTabExcalidrawState((prev) => ({
-                  ...prev,
-                  saving: false,
-                  dirty: false,
-                  saveError: null,
-                  conflict: null,
-                }));
-                showToast(() => translate('workspace.overwroteTheSketchWithYourVersion'));
-              } catch (err) {
-                setTabExcalidrawState((prev) =>
-                  prev.conflict
-                    ? {
-                        ...prev,
-                        conflict: {
-                          ...prev.conflict,
-                          busy: false,
-                          error: translateError(err, translate('workspace.couldNotOverwrite')),
-                        },
-                      }
-                    : prev,
-                );
-              }
-            })();
-          }}
-          onSaveAsCopy={() => {
-            const c = tabExcalidrawState.conflict!;
-            const copyBase = formatSketchCopyBaseName(c.filePath);
-            setTabExcalidrawState((prev) =>
-              prev.conflict ? { ...prev, conflict: { ...prev.conflict, busy: true, error: null } } : prev,
-            );
-            void (async () => {
-              try {
-                const liveSvg = (await excalidrawTabPanelRef.current?.exportLiveContent()) ?? c.localSvg;
-                const copied = await createExcalidraw(getParentDir(c.filePath), {
-                  baseName: copyBase,
-                  ext: getExcalidrawFileExtension(c.filePath),
-                  content: liveSvg,
-                });
-                bumpExcalidrawVersion(copied.path, copied.etag);
-                void refreshIndex();
-                if (IS_DESKTOP_APP) {
-                  const matchingTab = findTabByPath(tabsStateRef.current, c.filePath);
-                  if (matchingTab) {
-                    commitTabsState((prev) =>
-                      updateTab(prev, matchingTab.id, (t) => ({ ...t, hasConflict: false, saveError: null })),
-                    );
-                  }
-                }
-                setTabExcalidrawState((prev) => ({ ...prev, saving: false, dirty: false, conflict: null }));
-                showToast(() => translate('workspace.savedACopy', { value1: copied.name }));
-                void openFile(copied.path, { mode: IS_DESKTOP_APP ? 'new-tab' : 'active' });
-              } catch (err) {
-                setTabExcalidrawState((prev) =>
-                  prev.conflict
-                    ? {
-                        ...prev,
-                        conflict: {
-                          ...prev.conflict,
-                          busy: false,
-                          error: translateError(err, translate('workspace.couldNotSaveACopy')),
-                        },
-                      }
-                    : prev,
-                );
-              }
-            })();
-          }}
-        />
-      )}
-
-      {deactivateBoardTarget && (
-        <div
-          className="modal-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label={translate('workspace.disableKanbanBoard')}
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setDeactivateBoardTarget(null);
-          }}
-        >
-          <div className="modal-card kanban-confirm-modal">
-            <div className="modal-header">
-              <h2 className="modal-title">{translate('workspace.disableKanbanBoard2')}</h2>
-            </div>
-            <div className="modal-body">
-              <p>
-                {translate('workspace.disableBoardExplanation', { board: getBaseName(deactivateBoardTarget) })}
-              </p>
-              <p style={{ marginTop: 8 }}>
-                {translate('workspace.allMarkdownFilesAndTheirFront')}
-              </p>
-            </div>
-            <div className="modal-footer">
-              <button
-                type="button"
-                className="btn"
-                onClick={() => setDeactivateBoardTarget(null)}
-              >
-                {translate('workspace.cancel')}
-              </button>
-              <button
-                type="button"
-                className="btn btn-danger"
-                onClick={() => void handleConfirmDeactivateKanban()}
-              >
-                {translate('workspace.disable')}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {dependentsConfirm && (
-        <div
-          className="modal-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label={translate('workspace.confirmActionOnReferencedCard')}
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setDependentsConfirm(null);
-          }}
-        >
-          <div className="modal-card kanban-confirm-modal">
-            <div className="modal-header">
-              <h2 className="modal-title">
-                {dependentsConfirm.action === 'trash'
-                  ? translate('workspace.moveReferencedCardToTrash')
-                  : translate('workspace.moveReferencedCard')}
-              </h2>
-            </div>
-            <div className="modal-body">
-              <p>
-                <strong>{dependentsConfirm.dependentPaths.length}</strong>{' '}
-                {dependentsConfirm.dependentPaths.length === 1
-                  ? translate('workspace.otherCardOnTheBoardReferences')
-                  : translate('workspace.otherCardsOnTheBoardReference')}{' '}
-                <strong>{getBaseName(dependentsConfirm.filePath)}</strong>.
-              </p>
-              <p style={{ marginTop: 8 }}>
-                {translate('workspace.theReferencesWillAppearAsWarnings')}
-              </p>
-            </div>
-            <div className="modal-footer">
-              <button
-                type="button"
-                className="btn"
-                onClick={() => setDependentsConfirm(null)}
-              >
-                {translate('workspace.cancel')}
-              </button>
-              <button
-                type="button"
-                className="btn btn-danger"
-                onClick={() => {
-                  const current = dependentsConfirm;
-                  setDependentsConfirm(null);
-                  if (current.action === 'trash') {
-                    void handleTrashFile(current.filePath, true);
-                  } else {
-                    void performMoveFile(current.filePath, current.targetDir ?? '');
-                  }
-                }}
-              >
-                {translate('workspace.continueAnyway')}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {showReloginModal && (
-        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label={translate('workspace.signInAgain')}>
-          <LoginForm
-            title={translate('workspace.signInAgain')}
-            subtitle={translate('workspace.yourUnsavedChangesAreStillIn')}
-            onSuccess={() => {
-              try {
-                localStorage.setItem('fovea:has-session', 'true');
-              } catch {
-                // Ignore
-              }
-              setSessionExpired(false);
-              setShowReloginModal(false);
-              autosaveRef.current?.resume();
-              showToast(() => translate('workspace.signedInAgainYouCanNow'));
-            }}
-            onCancel={() => setShowReloginModal(false)}
-          />
-        </div>
-      )}
-
-      {toastElement}
-    </div>
+          setDoc((prev) =>
+            prev && samePath(prev.path, oldPath) ? { ...prev, path: newPath, name: newName } : prev,
+          );
+          replaceScopedRecentFile(oldPath, newPath);
+        },
+        onTrashBoardCardFile: (cardPath) => handleTrashFile(cardPath, true),
+        onBoardIndexRefresh: () => void refreshIndex(),
+        onDeactivateBoard: (dirPath) => setDeactivateBoardTarget(dirPath),
+        desktopSettings,
+        desktopSettingsBusy,
+        onPickMainFolder: () => void handlePickMainFolder(),
+        onStartQuickInbox: () => void startQuickInbox(),
+        onUnauthorized: handleUnauthorized,
+      }}
+      ai={{
+        eligible: isAiBarEligible,
+        config: aiConfig,
+        openSignal: aiOpenSignal,
+        promptOpen: aiPromptOpen,
+        selection: aiSelection,
+        docMutationVersion,
+        getEditorSelection: getAiEditorSelection,
+        shouldIgnoreGlobalEscape: shouldIgnoreAiGlobalEscape,
+        onFocusEditor: handleAiFocusEditor,
+        getDocMutationCount: getAiDocMutationCount,
+        getEditorContext: getAiEditorContext,
+        onInsertAnswer: handleAiInsertAnswer,
+        onReplaceTarget: handleAiReplaceTarget,
+        onOpenChange: handleAiOpenChange,
+        onSelectionChange: handleAiSelectionChange,
+        onShowToast: handleAiShowToast,
+      }}
+    >
+      {modalsElement}
+    </DesktopWorkspaceShell>
   );
 }
