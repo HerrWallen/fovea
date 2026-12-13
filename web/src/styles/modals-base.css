@@ -1,0 +1,111 @@
+/* --- Modals (Settings, Trash, Rename & Folder Picker) --- */
+.modal-card {
+  width: 100%;
+  max-width: 440px;
+  max-height: 82vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--sm-paper);
+  border: none;
+  border-radius: 11px;
+  padding: 0;
+  overflow: hidden;
+  box-shadow: var(--sm-shadow-modal);
+}
+
+.modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--sm-border);
+  flex-shrink: 0;
+}
+
+.modal-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--sm-text);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.modal-title svg {
+  color: var(--sm-muted);
+  flex-shrink: 0;
+}
+
+.modal-count-badge {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--sm-subtle);
+  color: var(--sm-muted);
+  border: 1px solid var(--sm-border);
+}
+
+.modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px 16px;
+  background: var(--sm-subtle);
+  border-top: 1px solid var(--sm-border);
+  flex-shrink: 0;
+}
+
+.modal-footer-note {
+  padding: 10px 16px;
+  font-size: 11.5px;
+  color: var(--sm-muted);
+  background: var(--sm-subtle);
+  border-top: 1px solid var(--sm-border);
+  flex-shrink: 0;
+}
+
+.modal-body-text {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--sm-text-sec);
+}
+
+.modal-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.picker-list {
+  list-style: none;
+  margin: 0;
+  padding: 6px 0 0;
+  overflow-y: auto;
+  max-height: 320px;
+  border-top: 1px solid var(--sm-border);
+}
+
+.badge-muted {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--sm-muted);
+}
+

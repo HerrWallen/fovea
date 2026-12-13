@@ -1,0 +1,161 @@
+/* --- Mobile & Tablet PWA experience, safe areas & soft-keyboard format bar --- */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.mobile-format-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px max(8px, env(safe-area-inset-right)) 4px max(8px, env(safe-area-inset-left));
+  background: var(--sm-panel);
+  border-top: 1px solid var(--sm-border);
+  box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.08);
+  touch-action: manipulation;
+}
+
+.mobile-format-scroll {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  overflow-x: auto;
+  min-width: 0;
+}
+
+.mobile-fmt-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 40px;
+  min-height: 40px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--sm-text);
+  cursor: pointer;
+  flex-shrink: 0;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.mobile-fmt-btn:active {
+  background: var(--sm-accent-soft);
+  color: var(--sm-accent);
+}
+
+.mobile-fmt-text {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.mobile-fmt-sep {
+  width: 1px;
+  height: 20px;
+  margin: 0 3px;
+  background: var(--sm-border);
+  flex-shrink: 0;
+}
+
+.mobile-fmt-dismiss {
+  border-left: 1px solid var(--sm-border);
+  border-radius: 0 8px 8px 0;
+  color: var(--sm-muted);
+}
+
+.mobile-fmt-dismiss-icon {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  line-height: 1;
+  gap: 0;
+}
+
+/* Prevent horizontal page overflow on narrow screens for wide codeblocks */
+@media (max-width: 767px) {
+  .mobile-start {
+    padding: calc(env(safe-area-inset-top) + 24px) max(18px, env(safe-area-inset-right))
+      max(20px, env(safe-area-inset-bottom)) max(18px, env(safe-area-inset-left));
+  }
+
+  .mobile-browser-header {
+    padding-top: calc(env(safe-area-inset-top) + 10px);
+    padding-left: max(12px, env(safe-area-inset-left));
+    padding-right: max(12px, env(safe-area-inset-right));
+  }
+
+  .editor-toolbar {
+    padding: calc(env(safe-area-inset-top) + 8px) max(12px, env(safe-area-inset-right)) 8px
+      max(12px, env(safe-area-inset-left));
+  }
+
+  /* >= 16px prevents iOS Safari auto-zoom on input focus */
+  input,
+  textarea,
+  .text-input,
+  .search-input {
+    font-size: 16px;
+  }
+
+  .cm-scroller {
+    padding: 18px 16px 120px !important;
+  }
+
+  .cm-md-codeblock-line {
+    overflow-x: auto;
+    white-space: pre !important;
+  }
+}
+
+/* Extra breathing room below iOS PWA status-bar edge fade in standalone mode */
+@media (display-mode: standalone) and (max-width: 767px) {
+  .mobile-start {
+    padding-top: calc(env(safe-area-inset-top) + 28px);
+  }
+
+  .mobile-browser-header,
+  .editor-toolbar {
+    padding-top: calc(env(safe-area-inset-top) + 18px);
+  }
+}
+
+/* Touch-friendly >= 40x40px targets on touch devices (iPhone & Pixel Tablet portrait/landscape) */
+@media (pointer: coarse) {
+  .sm-icon-btn,
+  .save-dot-btn {
+    min-width: 40px;
+    min-height: 40px;
+  }
+
+  .editor-toolbar .btn {
+    min-height: 40px;
+  }
+
+  .width-seg-btn {
+    min-height: 36px;
+    padding: 6px 10px;
+  }
+}
+
+.editor-placeholder {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--sm-muted);
+  padding: 24px;
+  text-align: center;
+}
+

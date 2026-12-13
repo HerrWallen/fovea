@@ -96,7 +96,10 @@ describe('DesktopTabBar Windows vs macOS layout order', () => {
   });
 
   it('includes Windows-scoped CSS for left-pinned controls, tabstrip width reserve, and left-anchored popover', () => {
-    const css = fs.readFileSync(path.join(rootDir, 'web/src/styles.css'), 'utf8');
+    const entryCss = fs.readFileSync(path.join(rootDir, 'web/src/styles.css'), 'utf8');
+    expect(entryCss).toContain("@import './styles/desktop-chrome.css';");
+
+    const css = fs.readFileSync(path.join(rootDir, 'web/src/styles/desktop-chrome.css'), 'utf8');
 
     expect(css).toMatch(/\.desktop-titlebar-left-actions\s*\{[\s\S]*?flex-shrink:\s*0;/);
     expect(css).toMatch(
