@@ -507,6 +507,8 @@
   "cards.documentLoading": "Loading document…",
   "cards.documentError": "Could not read the document.",
   "cards.closeCard": "Close card",
+  "cards.renameFile": "Rename file",
+  "cards.renamedHeadingFailed": "Renamed file to {value1}, but the heading could not be updated.",
   "cards.limitedResults": "Cards view shows a limited selection because this folder contains many files.",
   "timeline.refresh": "Refresh timeline view",
   "timeline.loading": "Loading timeline view…",

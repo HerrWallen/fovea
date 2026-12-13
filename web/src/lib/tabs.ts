@@ -577,10 +577,23 @@ export function removeRecentlyClosed(
 export function applyFileRenamedOrMoved(
   state: TabsState,
   oldPath: string,
-  next: { path: string; name: string; etag?: string; mtime?: string; birthtime?: string },
+  next: {
+    path: string;
+    name: string;
+    etag?: string;
+    mtime?: string;
+    birthtime?: string;
+    size?: number;
+    content?: string;
+    savedContent?: string;
+    hasBom?: boolean;
+    lineEnding?: '\r\n' | '\n';
+    textFormat?: TextFormatMeta;
+  },
 ): TabsState {
   const nextTabs = state.tabs.map((tab) => {
     if ((tab.kind ?? 'doc') !== 'doc' || tab.isDraft || !samePath(tab.path, oldPath)) return tab;
+    const nextContent = next.content ?? tab.content;
     return {
       ...tab,
       path: next.path,
@@ -588,6 +601,20 @@ export function applyFileRenamedOrMoved(
       etag: next.etag ?? tab.etag,
       mtime: next.mtime ?? tab.mtime,
       birthtime: next.birthtime ?? tab.birthtime,
+      size: next.size ?? tab.size,
+      content: nextContent,
+      savedContent: next.savedContent ?? tab.savedContent,
+      hasBom: next.hasBom ?? tab.hasBom,
+      lineEnding: next.lineEnding ?? tab.lineEnding,
+      textFormat: next.textFormat ?? tab.textFormat,
+      selectionAnchor:
+        next.content !== undefined && tab.selectionAnchor !== undefined
+          ? Math.min(tab.selectionAnchor, nextContent.length)
+          : tab.selectionAnchor,
+      selectionHead:
+        next.content !== undefined && tab.selectionHead !== undefined
+          ? Math.min(tab.selectionHead, nextContent.length)
+          : tab.selectionHead,
     };
   });
 

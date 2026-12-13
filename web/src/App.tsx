@@ -62,7 +62,7 @@ import { FolderPickerModal } from './components/FolderPickerModal';
 import { ImageLightbox } from './components/ImageLightbox';
 import { ImageViewer } from './components/ImageViewer';
 import { KanbanBoardView, type KanbanBoardViewHandle } from './components/KanbanBoardView';
-import { CardsView, type CardsViewSnapshot } from './components/CardsView';
+import { CardsView, type CardsRenamedFile, type CardsViewSnapshot } from './components/CardsView';
 import { TimelineView } from './components/TimelineView';
 import { LoginForm } from './components/LoginForm';
 import {
@@ -82,6 +82,7 @@ import { TrashModal } from './components/TrashModal';
 import type { AiSelection } from './lib/ai-prompt';
 import { AutosaveController } from './lib/autosave';
 import { triggerBackgroundSave } from './lib/background-save';
+import { syncRenamedCardHeading } from './lib/card-heading';
 import {
   type BigSearchOpenSource,
   type BigSearchScopeMode,
@@ -568,6 +569,7 @@ export function App() {
   const hasMainFolder = !IS_DESKTOP_APP || desktopSettings?.mainFolderStatus === 'ok';
   const [tabsState, setTabsState] = useState<TabsState>(createEmptyTabsState);
   const [renameTargetPath, setRenameTargetPath] = useState<string | null>(null);
+  const [renameSyncHeading, setRenameSyncHeading] = useState(false);
   const [moveTargetPath, setMoveTargetPath] = useState<string | null>(null);
   const [pendingCloseGuard, setPendingCloseGuard] = useState<
     | { kind: 'tab'; tabId: string; fileNames: string[] }
@@ -624,6 +626,8 @@ export function App() {
     setCardsPath(path);
   }, []);
   const [cardsRefreshNonce, setCardsRefreshNonce] = useState(0);
+  const [cardsRenamedFile, setCardsRenamedFile] = useState<CardsRenamedFile | null>(null);
+  const cardsRenameNonceRef = useRef(0);
   const lastCardsFocusRefreshRef = useRef(-Infinity);
   const [timelineRefreshNonce, setTimelineRefreshNonce] = useState(0);
   const lastTimelineFocusRefreshRef = useRef(-Infinity);
@@ -5811,11 +5815,20 @@ export function App() {
     [handleCreateFolder],
   );
 
+  const closeRenameModal = () => {
+    setShowRenameModal(false);
+    setRenameTargetPath(null);
+    setRenameSyncHeading(false);
+  };
+
   const handleRenameSubmit = async (newName: string) => {
+    if (modalSubmitLockRef.current) return;
     const targetPath =
       renameTargetPath ?? (docRef.current && !docRef.current.isDraft ? docRef.current.path : null);
     if (!targetPath) return;
+    const shouldSyncHeading = renameSyncHeading;
 
+    modalSubmitLockRef.current = true;
     setModalBusy(true);
     setModalError(null);
     try {
@@ -5824,8 +5837,7 @@ export function App() {
         if (openTab) {
           const saveRes = await saveTabRecord(openTab.id);
           if (saveRes !== 'ok') {
-            setShowRenameModal(false);
-            setRenameTargetPath(null);
+            closeRenameModal();
             if (tabsStateRef.current.activeTabId !== openTab.id) {
               await switchToDesktopTab(openTab.id);
             }
@@ -5833,54 +5845,129 @@ export function App() {
             return;
           }
         }
-      } else if (docRef.current && docRef.current.path === targetPath) {
+      } else if (docRef.current && samePath(docRef.current.path, targetPath)) {
         const savedOk = await ensureCurrentSaved();
         if (!savedOk) {
-          setShowRenameModal(false);
-          setRenameTargetPath(null);
+          closeRenameModal();
           return;
         }
       }
       const res = await renameFile(targetPath, newName);
+      for (const [tabId, snapshot] of cardsSnapshotsRef.current.entries()) {
+        if (samePath(snapshot.expandedPath, res.oldPath)) {
+          cardsSnapshotsRef.current.set(tabId, { ...snapshot, expandedPath: res.path });
+        }
+      }
+      setCardsRenamedFile({
+        oldPath: res.oldPath,
+        newPath: res.path,
+        nonce: ++cardsRenameNonceRef.current,
+      });
+
+      const headingSync = shouldSyncHeading
+        ? await syncRenamedCardHeading({ path: res.path, name: res.name })
+        : null;
+      const syncedDoc =
+        headingSync && (headingSync.status === 'updated' || headingSync.status === 'unchanged')
+          ? headingSync
+          : null;
+      const keepExistingEtag = headingSync?.status === 'error';
+
       if (IS_DESKTOP_APP) {
         commitTabsState((prev) =>
           applyFileRenamedOrMoved(prev, res.oldPath, {
             path: res.path,
             name: res.name,
-            etag: res.etag,
+            ...(keepExistingEtag ? {} : { etag: syncedDoc?.etag ?? res.etag }),
+            mtime: syncedDoc?.mtime ?? res.mtime,
+            birthtime: syncedDoc?.birthtime ?? res.birthtime,
+            ...(syncedDoc
+              ? {
+                  size: syncedDoc.size,
+                  content: syncedDoc.content,
+                  savedContent: syncedDoc.savedContent,
+                  hasBom: syncedDoc.hasBom,
+                  lineEnding: syncedDoc.lineEnding,
+                  textFormat: syncedDoc.textFormat,
+                }
+              : {}),
           }),
         );
       }
       setDoc((prev) =>
-        prev && prev.path === res.oldPath
-          ? { ...prev, path: res.path, name: res.name, etag: res.etag }
+        prev && samePath(prev.path, res.oldPath)
+          ? {
+              ...prev,
+              path: res.path,
+              name: res.name,
+              etag: keepExistingEtag ? prev.etag : (syncedDoc?.etag ?? res.etag),
+              mtime: syncedDoc?.mtime ?? res.mtime ?? prev.mtime,
+              birthtime: syncedDoc?.birthtime ?? res.birthtime ?? prev.birthtime,
+              ...(syncedDoc
+                ? {
+                    size: syncedDoc.size ?? prev.size,
+                    content: syncedDoc.content,
+                    savedContent: syncedDoc.savedContent,
+                    hasBom: syncedDoc.hasBom,
+                    lineEnding: syncedDoc.lineEnding,
+                    textFormat: syncedDoc.textFormat,
+                    docVersion: prev.content !== syncedDoc.content ? prev.docVersion + 1 : prev.docVersion,
+                  }
+                : {}),
+            }
           : prev,
       );
       replaceScopedRecentFile(res.oldPath, res.path);
-      if (docRef.current?.path === res.oldPath || docRef.current?.path === res.path) {
+      if (samePath(docRef.current?.path, res.oldPath) || samePath(docRef.current?.path, res.path)) {
         saveLastOpenFile(res.path);
-        updateFileUrl(res.path, true);
+        if (!visibleCardsPathRef.current && !visibleTimelinePathRef.current && !activeBoardPath) {
+          updateFileUrl(res.path, true);
+        }
       }
-      setShowRenameModal(false);
-      setRenameTargetPath(null);
-      showToast(() => translate('workspace.renamedTo', { value1: res.name }));
+      closeRenameModal();
       const failedCardCount = res.kanbanRefUpdates?.failedCards.length ?? 0;
-      if (failedCardCount > 0) {
-        showToast(() => translate('workspace.kanbanCardsThatReferenceThisFile', { value1: failedCardCount }),
-          { durationMs: 6000 },
-        );
+      if (headingSync?.status === 'error') {
+        if (!IS_DESKTOP_APP && headingSync.error instanceof ApiError && headingSync.error.status === 401) {
+          setSessionExpired(true);
+        } else {
+          showToast(
+            () => {
+              const headingMsg = translate('cards.renamedHeadingFailed', { value1: res.name });
+              if (failedCardCount > 0) {
+                return `${headingMsg} ${translate('workspace.kanbanCardsThatReferenceThisFile', { value1: failedCardCount })}`;
+              }
+              return headingMsg;
+            },
+            { durationMs: 6000 },
+          );
+        }
+      } else {
+        showToast(() => translate('workspace.renamedTo', { value1: res.name }));
+        if (failedCardCount > 0) {
+          showToast(() => translate('workspace.kanbanCardsThatReferenceThisFile', { value1: failedCardCount }),
+            { durationMs: 6000 },
+          );
+        }
+      }
+      if (
+        shouldSyncHeading ||
+        (visibleCardsPathRef.current &&
+          (samePath(getParentDir(res.oldPath), visibleCardsPathRef.current) ||
+            samePath(getParentDir(res.path), visibleCardsPathRef.current)))
+      ) {
+        setCardsRefreshNonce((n) => n + 1);
       }
       setBoardRefreshNonce((n) => n + 1);
       void refreshIndex();
     } catch (err) {
       if (!IS_DESKTOP_APP && err instanceof ApiError && err.status === 401) {
-        setShowRenameModal(false);
-        setRenameTargetPath(null);
+        closeRenameModal();
         setSessionExpired(true);
         return;
       }
       setModalError(translateError(err, translate('workspace.couldNotRenameTheFile')));
     } finally {
+      modalSubmitLockRef.current = false;
       setModalBusy(false);
     }
   };
@@ -6721,6 +6808,7 @@ export function App() {
           ? (p) => {
               setModalError(null);
               setRenameTargetPath(p);
+              setRenameSyncHeading(false);
               setShowRenameModal(true);
             }
           : undefined
@@ -7118,6 +7206,7 @@ export function App() {
               setMenuOpen(false);
               setModalError(null);
               setRenameTargetPath(null);
+              setRenameSyncHeading(false);
               setShowRenameModal(true);
             }}
             onOpenMove={() => {
@@ -7661,6 +7750,13 @@ export function App() {
                   excalidrawVersions={excalidrawVersions}
                   onOpenFile={(path) => void openFile(path)}
                   onCreateDocument={createCardsDocument}
+                  onRenameFile={(path) => {
+                    setModalError(null);
+                    setRenameTargetPath(path);
+                    setRenameSyncHeading(true);
+                    setShowRenameModal(true);
+                  }}
+                  renamedFile={cardsRenamedFile}
                   onMissingFolder={handleMissingCardsFolder}
                   onUnauthorized={handleUnauthorized}
                   onOpenImage={(src, alt) => setLightboxImage({ src, alt })}
@@ -7882,10 +7978,7 @@ export function App() {
           busy={modalBusy}
           error={modalError}
           onSubmit={(newName) => void handleRenameSubmit(newName)}
-          onCancel={() => {
-            setShowRenameModal(false);
-            setRenameTargetPath(null);
-          }}
+          onCancel={closeRenameModal}
         />
       )}
 

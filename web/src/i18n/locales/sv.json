@@ -507,6 +507,8 @@
   "cards.documentLoading": "Laddar dokument…",
   "cards.documentError": "Det gick inte att läsa dokumentet.",
   "cards.closeCard": "Stäng kortet",
+  "cards.renameFile": "Byt filnamn",
+  "cards.renamedHeadingFailed": "Filen döptes om till {value1}, men rubriken kunde inte uppdateras.",
   "cards.limitedResults": "Kortvyn visar ett begränsat urval eftersom mappen innehåller många filer.",
   "timeline.refresh": "Uppdatera tidslinjevyn",
   "timeline.loading": "Laddar tidslinjevyn…",

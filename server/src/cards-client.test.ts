@@ -1,9 +1,13 @@
-import { cloneElement, createElement, Children, isValidElement, useState, type ReactElement, type ReactNode } from 'react';
+import {
+  cloneElement, createElement, Children, isValidElement, useLayoutEffect, useRef, useState,
+  type ReactElement, type ReactNode,
+} from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createInboxFile, getCards, readFile, subscribeToFileChanges, type CardFile } from '../../web/src/api';
-import { CardsView, type CardsViewSnapshot } from '../../web/src/components/CardsView';
+import { CardsView, type CardsRenamedFile, type CardsViewSnapshot } from '../../web/src/components/CardsView';
 import { CreateItemModal } from '../../web/src/components/CreateItemModal';
+import { RenameModal } from '../../web/src/components/RenameModal';
 import { readingMarkdown, type ReadingMarkdownOptions } from '../../web/src/components/ReadingMarkdown';
 import {
   canOpenCardsFolder, filterCards, loadCardsSort, saveCardsSort, sortCards,
@@ -14,7 +18,12 @@ import { buildCardsUrl, getCardsFromUrl, updateCardsUrl } from '../../web/src/li
 
 vi.mock('react', async (importOriginal) => {
   const react = await importOriginal<typeof import('react')>();
-  return { ...react, useState: vi.fn(react.useState) };
+  return {
+    ...react,
+    useState: vi.fn(react.useState),
+    useLayoutEffect: vi.fn(react.useLayoutEffect),
+    useRef: vi.fn(react.useRef),
+  };
 });
 
 afterEach(() => {
@@ -232,6 +241,219 @@ describe('Cards view', () => {
     expect(html).toContain('cards-sketch-placeholder');
     expect(html).toContain('skiss');
     expect(html).not.toMatch(/<img\b/);
+  });
+
+  it('shows the rename pencil button only in the expanded card header, invokes onRenameFile without closing, handles rename races, case-only renames, remounts, and Escape guards', async () => {
+    const onRenameFile = vi.fn();
+    const restoredView: CardsViewSnapshot = { scrollTop: 80, expandedPath: 'Notes/2026-12-13-infall.md' };
+    const sampleCard = card('Idé om kaffe', {
+      path: 'Notes/2026-12-13-infall.md',
+      name: '2026-12-13-infall.md',
+    });
+
+    // Grid cards without an expanded card have no rename button
+    const collapsedHtml = renderReady([sampleCard]);
+    expect(collapsedHtml).not.toContain('aria-label="Rename file"');
+
+    // Expanded card renders rename button next to close button in .cards-expanded-actions
+    const setLoad = vi.fn();
+    const setExpandedPath = vi.fn();
+    vi.mocked(useState)
+      .mockReturnValueOnce([{ status: 'ready', response: { folderPath: 'Notes', files: [sampleCard], truncated: false } }, setLoad])
+      .mockReturnValueOnce([0, vi.fn()])
+      .mockReturnValueOnce([{ mode: 'mtime', direction: 'desc' }, vi.fn()])
+      .mockReturnValueOnce(['', vi.fn()])
+      .mockReturnValueOnce([restoredView.expandedPath, setExpandedPath])
+      .mockReturnValueOnce([3, vi.fn()]);
+    const expandedHtml = renderToStaticMarkup(
+      cloneElement(view, { restoredView, onRenameFile }),
+    );
+    expect(expandedHtml).toContain('cards-expanded-actions');
+    expect(expandedHtml).toContain('aria-label="Rename file"');
+    expect(expandedHtml.indexOf('aria-label="Rename file"')).toBeLessThan(
+      expandedHtml.indexOf('aria-label="Close card"'),
+    );
+
+    const effects: Array<() => void | (() => void)> = [];
+    vi.mocked(useLayoutEffect).mockImplementation((cb) => {
+      effects.push(cb);
+    });
+    const listeners = new Map<string, EventListener>();
+    vi.stubGlobal('window', {
+      clearTimeout: vi.fn(),
+      addEventListener: vi.fn((type: string, fn: EventListener) => listeners.set(type, fn)),
+      removeEventListener: vi.fn(),
+    });
+    vi.stubGlobal('document', {
+      querySelector: vi.fn((selector: string) => (selector === '.modal-backdrop' ? {} : null)),
+    });
+
+    let resolveStaleCards: ((res: Response) => void) | null = null;
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((resolve) => {
+      resolveStaleCards = resolve;
+    })));
+
+    // Helper simulating a mounted CardsFolder whose refs persist across renders
+    const createMountedHarness = () => {
+      const refs: Array<{ current: unknown }> = [];
+      return (
+        files: CardFile[],
+        expandedPathValue: string | null,
+        nextRename: CardsRenamedFile | null,
+        renameCallback?: (path: string) => void,
+      ) => {
+        effects.length = 0;
+        let refIdx = 0;
+        vi.mocked(useRef).mockImplementation((initial: unknown) => {
+          const i = refIdx++;
+          if (!refs[i]) refs[i] = { current: initial };
+          return refs[i];
+        });
+        const setLoadMock = vi.fn();
+        const setExpandedMock = vi.fn();
+        vi.mocked(useState)
+          .mockReturnValueOnce([{ status: 'ready', response: { folderPath: 'Notes', files, truncated: false } }, setLoadMock])
+          .mockReturnValueOnce([0, vi.fn()])
+          .mockReturnValueOnce([{ mode: 'mtime', direction: 'desc' }, vi.fn()])
+          .mockReturnValueOnce(['', vi.fn()])
+          .mockReturnValueOnce([expandedPathValue, setExpandedMock])
+          .mockReturnValueOnce([3, vi.fn()]);
+        let renderedTree: ReactElement | null = null;
+        function Capture() {
+          const folderEl = CardsView({
+            ...view.props,
+            restoredView: { scrollTop: 80, expandedPath: expandedPathValue },
+            onRenameFile: renameCallback,
+            renamedFile: nextRename,
+          });
+          renderedTree = (folderEl.type as (props: typeof folderEl.props) => ReactElement)(folderEl.props);
+          return renderedTree;
+        }
+        renderToStaticMarkup(createElement(Capture));
+        return { renderedTree: renderedTree!, setLoadMock, setExpandedMock };
+      };
+    };
+
+    const findElement = (
+      node: ReactNode,
+      predicate: (el: ReactElement<Record<string, unknown>>) => boolean,
+    ): ReactElement<Record<string, unknown>> | null => {
+      if (!isValidElement(node)) return null;
+      const el = node as ReactElement<Record<string, unknown>>;
+      if (predicate(el)) return el;
+      for (const child of Children.toArray(el.props.children as ReactNode)) {
+        const match = findElement(child, predicate);
+        if (match) return match;
+      }
+      return null;
+    };
+
+    // 1) Mount with null renamedFile (starts an in-flight getCards request)
+    const renderMounted = createMountedHarness();
+    const initialRender = renderMounted([sampleCard], 'Notes/2026-12-13-infall.md', null, onRenameFile);
+    const renameBtn = findElement(initialRender.renderedTree, (el) => el.type === 'button' && el.props['aria-label'] === 'Rename file');
+    expect(renameBtn).not.toBeNull();
+    (renameBtn!.props.onClick as () => void)();
+    expect(onRenameFile).toHaveBeenCalledWith('Notes/2026-12-13-infall.md');
+    expect(initialRender.setExpandedMock).not.toHaveBeenCalledWith(null);
+    for (const run of effects) run();
+
+    // 2) While the earlier getCards fetch is still in-flight, a new renamedFile arrives
+    const renameRender = renderMounted(
+      [sampleCard],
+      'Notes/2026-12-13-infall.md',
+      { oldPath: 'Notes/2026-12-13-infall.md', newPath: 'Notes/Ny titel.md', nonce: 1 },
+      onRenameFile,
+    );
+    // Run only the rename sync effect (invalidating requestEpochRef) and snapshot effect
+    for (const run of effects.slice(0, 5)) run();
+    expect(renameRender.setExpandedMock).toHaveBeenCalledWith('Notes/Ny titel.md');
+
+    const loadUpdater = renameRender.setLoadMock.mock.calls.find(
+      ([arg]) => typeof arg === 'function',
+    )?.[0] as ((current: { status: string; response?: { folderPath: string; files: CardFile[]; truncated: boolean } }) => { response?: { files: CardFile[] } }) | undefined;
+    expect(loadUpdater).toBeDefined();
+    const updatedLoad = loadUpdater!({
+      status: 'ready',
+      response: { folderPath: 'Notes', files: [sampleCard], truncated: false },
+    });
+    expect(updatedLoad.response?.files[0]).toMatchObject({
+      path: 'Notes/Ny titel.md',
+      name: 'Ny titel.md',
+    });
+
+    // Now the stale getCards response (still containing the old path) resolves late:
+    // it must be ignored and must NOT close the expanded card.
+    initialRender.setExpandedMock.mockClear();
+    resolveStaleCards!(Response.json({ folderPath: 'Notes', files: [sampleCard], truncated: false }));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(initialRender.setExpandedMock).not.toHaveBeenCalledWith(null);
+
+    // 3) Escape key while RenameModal (.modal-backdrop) is open must NOT close the expanded card
+    renameRender.setExpandedMock.mockClear();
+    const escapeHandler = listeners.get('keydown');
+    expect(escapeHandler).toBeDefined();
+    escapeHandler!({ key: 'Escape', defaultPrevented: false, preventDefault: vi.fn() } as unknown as Event);
+    expect(renameRender.setExpandedMock).not.toHaveBeenCalledWith(null);
+
+    // 4) Remounting with an already-existing old renamedFile must NOT replay it onto a newly created file with the old name
+    const freshRemount = createMountedHarness();
+    const remounted = freshRemount(
+      [sampleCard],
+      'Notes/2026-12-13-infall.md',
+      { oldPath: 'Notes/2026-12-13-infall.md', newPath: 'Notes/Ny titel.md', nonce: 1 },
+    );
+    for (const run of effects.slice(0, 5)) run();
+    expect(remounted.setExpandedMock).not.toHaveBeenCalledWith('Notes/Ny titel.md');
+
+    // 5) Pure case-only rename (Notes/test.md -> Notes/Test.md) updates expandedPath
+    const caseCard = card('test', { path: 'Notes/test.md', name: 'test.md' });
+    const caseHarness = createMountedHarness();
+    caseHarness([caseCard], 'Notes/test.md', null);
+    for (const run of effects.slice(0, 5)) run();
+    const caseRenamed = caseHarness(
+      [caseCard],
+      'Notes/test.md',
+      { oldPath: 'Notes/test.md', newPath: 'Notes/Test.md', nonce: 2 },
+    );
+    for (const run of effects.slice(0, 5)) run();
+    expect(caseRenamed.setExpandedMock).toHaveBeenCalledWith('Notes/Test.md');
+  });
+
+  it('prefills RenameModal with the filename without .md, stops Escape propagation, and disables close while busy', () => {
+    const onCancel = vi.fn();
+    let modalTree: ReactElement | null = null;
+    function CaptureModal() {
+      modalTree = RenameModal({
+        currentName: '2026-12-13-infall.md',
+        busy: false,
+        error: null,
+        onSubmit: vi.fn(),
+        onCancel,
+      });
+      return modalTree;
+    }
+    const html = renderToStaticMarkup(createElement(CaptureModal));
+    expect(html).toContain('value="2026-12-13-infall"');
+    expect(html).toContain('>.md<');
+
+    const preventDefault = vi.fn();
+    const stopPropagation = vi.fn();
+    (modalTree!.props as { onKeyDown: (e: { key: string; preventDefault: () => void; stopPropagation: () => void }) => void })
+      .onKeyDown({ key: 'Escape', preventDefault, stopPropagation });
+    expect(preventDefault).toHaveBeenCalledTimes(1);
+    expect(stopPropagation).toHaveBeenCalledTimes(1);
+    expect(onCancel).toHaveBeenCalledTimes(1);
+
+    const busyHtml = renderToStaticMarkup(createElement(RenameModal, {
+      currentName: '2026-12-13-infall.md',
+      busy: true,
+      error: null,
+      onSubmit: vi.fn(),
+      onCancel,
+    }));
+    expect(busyHtml).toMatch(/aria-label="Close"[^>]*disabled|disabled[^>]*aria-label="Close"/);
   });
 });
 

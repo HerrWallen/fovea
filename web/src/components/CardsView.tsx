@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowUp, ArrowsClockwise, MagnifyingGlass, Plus, X } from '@phosphor-icons/react';
+import { ArrowDown, ArrowUp, ArrowsClockwise, MagnifyingGlass, PencilSimple, Plus, X } from '@phosphor-icons/react';
 import {
   memo, useCallback, useDeferredValue, useLayoutEffect, useMemo, useRef, useState,
   type MouseEvent,
@@ -20,6 +20,12 @@ export interface CardsViewSnapshot {
   expandedPath: string | null;
 }
 
+export interface CardsRenamedFile {
+  oldPath: string;
+  newPath: string;
+  nonce: number;
+}
+
 interface CardsViewProps {
   folderPath: string;
   refreshNonce: number;
@@ -30,6 +36,8 @@ interface CardsViewProps {
   excalidrawVersions: Record<string, string>;
   onOpenFile: (path: string) => void;
   onCreateDocument: (folderPath: string) => void;
+  onRenameFile?: (path: string) => void;
+  renamedFile?: CardsRenamedFile | null;
   onMissingFolder: (folderPath: string) => void;
   onUnauthorized: () => void;
   onOpenImage: NonNullable<ReadingMarkdownOptions['onOpenImage']>;
@@ -240,6 +248,7 @@ export function CardsView(props: CardsViewProps) {
 function CardsFolder({
   folderPath, refreshNonce, restoredView, onRememberView,
   rootKey, knownFiles, excalidrawVersions, onOpenFile, onCreateDocument,
+  onRenameFile, renamedFile,
   onMissingFolder, onUnauthorized, onOpenImage, onOpenLink, onOpenWikiLink,
 }: CardsViewProps) {
   const { t } = useI18n();
@@ -259,6 +268,7 @@ function CardsFolder({
   const openerRef = useRef<HTMLElement | null>(null);
   const dialogRef = useRef<HTMLElement>(null);
   const filterRef = useRef<HTMLInputElement>(null);
+  const lastHandledRenameNonceRef = useRef<number | null>(renamedFile?.nonce ?? null);
   const callbacks = useRef({ onMissingFolder, onUnauthorized, onOpenImage, onOpenLink, onOpenWikiLink });
 
   useLayoutEffect(() => {
@@ -295,6 +305,32 @@ function CardsFolder({
   const refresh = () => setManualRefresh((n) => n + 1);
 
   useLayoutEffect(() => {
+    if (!renamedFile || renamedFile.nonce === lastHandledRenameNonceRef.current) return;
+    lastHandledRenameNonceRef.current = renamedFile.nonce;
+    if (renamedFile.oldPath === renamedFile.newPath) return;
+    if (!samePath(snapshotRef.current.expandedPath, renamedFile.oldPath)) return;
+    requestEpochRef.current += 1;
+    snapshotRef.current.expandedPath = renamedFile.newPath;
+    setExpandedPath(renamedFile.newPath);
+    setLoad((current) => {
+      if (!current.response) return current;
+      let changed = false;
+      const files = current.response.files.map((card) => {
+        if (!samePath(card.path, renamedFile.oldPath)) return card;
+        changed = true;
+        return {
+          ...card,
+          path: renamedFile.newPath,
+          name: getBaseName(renamedFile.newPath),
+        };
+      });
+      return changed
+        ? { ...current, response: { ...current.response, files } }
+        : current;
+    });
+  }, [renamedFile]);
+
+  useLayoutEffect(() => {
     const controller = new AbortController();
     const epoch = ++requestEpochRef.current;
     const isCurrent = () => !controller.signal.aborted && requestEpochRef.current === epoch;
@@ -307,7 +343,7 @@ function CardsFolder({
         return;
       }
       setLoad({ response, status: 'ready' });
-      setExpandedPath((path) => response.files.some((card) => samePath(card.path, path)) ? path : null);
+      setExpandedPath((path) => response.files.find((card) => samePath(card.path, path))?.path ?? null);
     }, (error: unknown) => {
       if (!isCurrent()) return;
       if (error instanceof ApiError && error.status === 401) callbacks.current.onUnauthorized();
@@ -523,11 +559,26 @@ function CardsFolder({
             }}>
             <header className="cards-expanded-header">
               <strong>{expandedCard.title}</strong>
-              <button type="button" aria-label={t('cards.closeCard')} title={t('cards.closeCard')} onClick={closeCard}>
-                <X size={18} aria-hidden="true" />
-              </button>
+              <div className="cards-expanded-actions">
+                {onRenameFile && (
+                  <button
+                    type="button"
+                    aria-label={t('cards.renameFile')}
+                    title={t('cards.renameFile')}
+                    onClick={() => {
+                      cancelClick();
+                      onRenameFile(expandedCard.path);
+                    }}
+                  >
+                    <PencilSimple size={18} aria-hidden="true" />
+                  </button>
+                )}
+                <button type="button" aria-label={t('cards.closeCard')} title={t('cards.closeCard')} onClick={closeCard}>
+                  <X size={18} aria-hidden="true" />
+                </button>
+              </div>
             </header>
-            <ExpandedDocument key={expandedCard.path} path={expandedCard.path} revision={response}
+            <ExpandedDocument path={expandedCard.path} revision={response}
               options={markdownOptions(expandedCard.path)} onUnauthorized={onUnauthorized}
               onMissing={() => { closeCard(); refresh(); }} />
           </article>

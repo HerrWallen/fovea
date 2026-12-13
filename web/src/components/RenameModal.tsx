@@ -23,6 +23,19 @@ export function RenameModal({
   const [stem, setStem] = useState(initialStem);
   const [localError, setLocalError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
+      previousFocusRef.current = document.activeElement;
+    }
+    return () => {
+      const prev = previousFocusRef.current;
+      if (prev && prev.isConnected) {
+        prev.focus({ preventScroll: true });
+      }
+    };
+  }, []);
 
   useEffect(() => {
     setStem(initialStem);
@@ -35,6 +48,7 @@ export function RenameModal({
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
+    if (busy) return;
     const trimmed = stem.trim();
     if (!trimmed) {
       setLocalError(translate('workspace.enterAFilename'));
@@ -62,6 +76,13 @@ export function RenameModal({
       onClick={(e) => {
         if (e.target === e.currentTarget && !busy) onCancel();
       }}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape' && !busy) {
+          e.preventDefault();
+          e.stopPropagation();
+          onCancel();
+        }
+      }}
     >
       <div className="modal-card">
         <div className="modal-header">
@@ -69,7 +90,15 @@ export function RenameModal({
             <PencilSimple size={16} weight="regular" />
             <span>{translate('renameModal.renameFile')}</span>
           </h2>
-          <button type="button" className="icon-btn" onClick={onCancel} aria-label={translate('workspace.close')}>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => {
+              if (!busy) onCancel();
+            }}
+            disabled={busy}
+            aria-label={translate('workspace.close')}
+          >
             <X size={15} weight="regular" />
           </button>
         </div>
@@ -85,9 +114,6 @@ export function RenameModal({
                 onChange={(e) => {
                   setStem(e.target.value);
                   if (localError) setLocalError(null);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Escape' && !busy) onCancel();
                 }}
                 disabled={busy}
                 placeholder={translate('renameModal.newFilename')}

@@ -2,6 +2,11 @@
 
 User-facing highlights for each release of Fovea.
 
+## 0.1.61
+
+- Added inline file renaming from expanded cards in **Cards View**, keeping the document's first `#` heading in sync with the filename and updating open editor tabs.
+- Updated Windows desktop and NSIS installer icons with transparent rounded corners and native Windows proportions.
+
 ## 0.1.59
 
 - Made plain `.excalidraw` JSON the default format for new sketches, with client-rendered light-mode previews in Markdown and Reading Mode, automatic updates when files change on disk, one-click clean SVG export, and safe conversion and fallback decoding for legacy `.excalidraw.svg` files.

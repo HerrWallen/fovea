@@ -474,4 +474,55 @@ describe('Cards tabs', () => {
     expect(reorderTabs(two, 'missing', 't2')).toBe(two);
     expect(reorderTabs(two, 't1', 'missing')).toBe(two);
   });
+
+  it('updates tab content, etag, format metadata and clamps selection on rename with heading sync', () => {
+    let state = createEmptyTabsState();
+    state = openFileInNewTab(state, makeDoc('Notes/Gammal.md', '# En lång gammal rubrik\n\nText'), 't1').state;
+    state = updateTab(state, 't1', (t) => ({
+      ...t,
+      selectionAnchor: 28,
+      selectionHead: 28,
+    }));
+
+    state = applyFileRenamedOrMoved(state, 'Notes/Gammal.md', {
+      path: 'Notes/Ny.md',
+      name: 'Ny.md',
+      etag: 'etag-after-h1',
+      mtime: '2026-12-13T12:00:00.000Z',
+      size: 11,
+      content: '# Ny\n\nText',
+      savedContent: '# Ny\n\nText',
+      hasBom: false,
+      lineEnding: '\r\n',
+      textFormat: { hasBom: false, lineEnding: '\r\n' },
+    });
+
+    const tab = state.tabs[0];
+    expect(tab).toMatchObject({
+      path: 'Notes/Ny.md',
+      name: 'Ny.md',
+      etag: 'etag-after-h1',
+      mtime: '2026-12-13T12:00:00.000Z',
+      size: 11,
+      content: '# Ny\n\nText',
+      savedContent: '# Ny\n\nText',
+      hasBom: false,
+      lineEnding: '\r\n',
+      selectionAnchor: 10,
+      selectionHead: 10,
+    });
+    expect(isTabDirty(tab)).toBe(false);
+
+    // When heading sync fails after a rename, omitting etag keeps the old etag so tab switch detects drift
+    const afterFailedHeadingSync = applyFileRenamedOrMoved(state, 'Notes/Ny.md', {
+      path: 'Notes/Annan.md',
+      name: 'Annan.md',
+    });
+    expect(afterFailedHeadingSync.tabs[0]).toMatchObject({
+      path: 'Notes/Annan.md',
+      name: 'Annan.md',
+      etag: 'etag-after-h1',
+      content: '# Ny\n\nText',
+    });
+  });
 });
