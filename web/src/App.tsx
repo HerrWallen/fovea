@@ -1,4 +1,8 @@
 import { WebAppearanceMenu } from './components/WebAppearanceMenu';
+import { useDocumentAutosave } from './hooks/useDocumentAutosave';
+import { useFileOperations } from './hooks/useFileOperations';
+import { useGlobalShortcuts } from './hooks/useGlobalShortcuts';
+import { useWorkspaceTabs, type WorkspaceTabOpeners } from './hooks/useWorkspaceTabs';
 import { translate, translateError } from './i18n/translations';
 import { useI18n } from './i18n';
 import { FoveaLogo } from './components/FoveaLogo';
@@ -277,7 +281,7 @@ const IS_DESKTOP_APP = isTauriDesktop();
 const FINE_POINTER_QUERY = '(any-pointer: fine)';
 const FINE_HOVER_QUERY = '(hover: hover) and (pointer: fine)';
 
-type ViewportMode = 'mobile' | 'tablet' | 'desktop';
+export type ViewportMode = 'mobile' | 'tablet' | 'desktop';
 
 function getActiveTemplatesDir({ templatesDir, templatesDirStatus }: Omit<TemplateIndex, 'files'>): string {
   return templatesDirStatus === 'configured' || templatesDirStatus === 'autodetected' ? templatesDir : '';
@@ -310,7 +314,7 @@ function hasFineHover(): boolean {
   return window.matchMedia(FINE_HOVER_QUERY).matches;
 }
 
-interface OpenDocument {
+export interface OpenDocument {
   path: string;
   name: string;
   etag: string;
@@ -333,7 +337,7 @@ interface OpenDocument {
   draftQueueId?: string;
 }
 
-function toDiskPayload(
+export function toDiskPayload(
   content: string,
   target?: { textFormat?: TextFormatMeta; hasBom?: boolean; lineEnding?: '\r\n' | '\n' } | null,
 ): string {
@@ -345,7 +349,7 @@ function toDiskPayload(
 
 const LazyExcalidrawEditorPanel = lazy(() => import('./components/ExcalidrawEditorPanel'));
 
-async function loadDocumentForTab(filePath: string): Promise<NewTabDocInput> {
+export async function loadDocumentForTab(filePath: string): Promise<NewTabDocInput> {
   const category = getFileCategory(filePath) ?? 'markdown';
   if (category === 'image' || category === 'pdf') {
     try {
@@ -443,7 +447,7 @@ async function loadDocumentForTab(filePath: string): Promise<NewTabDocInput> {
   }
 }
 
-interface CompareSession {
+export interface CompareSession {
   filePath: string;
   diskContent: string;
   diskEtag: string;
@@ -1986,430 +1990,55 @@ export function App() {
     [showToast, refreshIndex, applyQueueWrite, commitTabsState, promoteDesktopDraft],
   );
 
-  const hydrateEditorFromTab = useCallback(
-    (
-      tab: TabDocState | null,
-      options: { target?: { line: number; query: string }; focus?: boolean } = {},
-    ) => {
-      autosaveRef.current?.cancel();
-      setCompareSession(null);
-      setDocSearchOpen(false);
-      setDocSearchTotalMatches(0);
-      setDocSearchActiveIndex(-1);
-      setShowSaveAs(false);
-      setMenuOpen(false);
-
-      if (!tab) {
-        setActiveBoardPath(null);
-        setDoc(null);
-        setConflictActive(false);
-        setMissingOnDisk(false);
-        setEditorError(null);
-        setPendingJump(null);
-        clearLastOpenFile();
-        updateFileUrl(null, true);
-        return;
-      }
-
-      if (tab.kind && tab.kind !== 'doc') {
-        autosaveRef.current?.pause();
-        setDoc(null);
-        setConflictActive(false);
-        setMissingOnDisk(false);
-        setEditorError(null);
-        setPendingJump(null);
-        setActiveBoardPath(tab.kind === 'board' ? tab.path : null);
-        return;
-      }
-
-      setActiveBoardPath(null);
-
-      const computedCategory = tab.isDraft
-        ? 'markdown'
-        : (getFileCategory(tab.name) ?? tab.fileCategory ?? 'markdown');
-
-      if (
-        tab.hasConflict ||
-        tab.missingOnDisk ||
-        tab.readOnly ||
-        tab.tooLargeError ||
-        tab.readError ||
-        computedCategory === 'excalidraw'
-      ) {
-        autosaveRef.current?.pause();
-      } else {
-        autosaveRef.current?.resume();
-      }
-
-      setDoc((prev) => ({
-        path: tab.path,
-        name: tab.name,
-        etag: tab.etag,
-        mtime: tab.mtime,
-        birthtime: tab.birthtime,
-        size: tab.size,
-        fileCategory: computedCategory,
-        readOnly: tab.readOnly,
-        encodingWarning: tab.encodingWarning,
-        hasBom: tab.hasBom,
-        lineEnding: tab.lineEnding,
-        textFormat: tab.textFormat,
-        tooLargeError: tab.tooLargeError,
-        readError: tab.readError,
-        savedContent: tab.savedContent,
-        content: tab.content,
-        docVersion: (prev?.docVersion ?? 0) + 1,
-        isDraft: tab.isDraft,
-        targetDir: tab.targetDir,
-      }));
-      setConflictActive(tab.hasConflict);
-      setMissingOnDisk(tab.missingOnDisk);
-      setEditorError(tab.saveError);
-      setPendingJump(
-        options.target
-          ? { line: options.target.line, query: options.target.query, key: Date.now() + Math.random() }
-          : null,
-      );
-
-      if (!tab.isDraft && tab.path) {
-        pushScopedRecentFile(tab.path);
-        saveLastOpenFile(tab.path);
-        const parent = getParentDir(tab.path);
-        if (parent) expandDir(parent);
-        updateFileUrl(tab.path, true);
-      } else {
-        updateFileUrl(null, true);
-      }
-
-      if (!options.target) {
-        const savedScroll = tab.scrollTop;
-        const savedAnchor = tab.selectionAnchor;
-        const savedHead = tab.selectionHead;
-        const shouldFocus = Boolean(options.focus);
-        requestAnimationFrame(() => {
-          if (
-            typeof savedScroll === 'number' ||
-            (typeof savedAnchor === 'number' && typeof savedHead === 'number')
-          ) {
-            editorHandleRef.current?.restoreViewState({
-              scrollTop: savedScroll,
-              anchor: savedAnchor,
-              head: savedHead,
-            });
-          }
-          if (shouldFocus) {
-            editorHandleRef.current?.focus();
-          }
-        });
-      }
-    },
-    [expandDir, pushScopedRecentFile],
-  );
-  hydrateEditorFromTabRef.current = hydrateEditorFromTab;
-
-  const snapshotActiveTabView = useCallback(() => {
-    if (!IS_DESKTOP_APP) return;
-    const activeId = tabsStateRef.current.activeTabId;
-    const currentDoc = docRef.current;
-    if (!activeId || !currentDoc) return;
-    const viewState = editorHandleRef.current?.getViewState();
-    commitTabsState((prev) =>
-      updateTab(prev, activeId, (t) => {
-        const matchesDoc =
-          (Boolean(t.isDraft) && Boolean(currentDoc.isDraft)) ||
-          (!t.isDraft && !currentDoc.isDraft && t.path === currentDoc.path);
-        if (!matchesDoc) return t;
-        return {
-          ...t,
-          content: currentDoc.content,
-          scrollTop: viewState?.scrollTop ?? t.scrollTop,
-          selectionAnchor: viewState?.anchor ?? t.selectionAnchor,
-          selectionHead: viewState?.head ?? t.selectionHead,
-        };
-      }),
-    );
-  }, [commitTabsState]);
-
-  const saveTabRecord = useCallback(
-    async (tabId: string): Promise<'ok' | 'conflict' | 'missing' | 'error'> => {
-      if (!IS_DESKTOP_APP) return 'ok';
-      const isActive = tabsStateRef.current.activeTabId === tabId;
-      if (isActive) {
-        snapshotActiveTabView();
-      }
-      const initialTab = tabsStateRef.current.tabs.find((t) => t.id === tabId);
-      if (!initialTab || (initialTab.kind && initialTab.kind !== 'doc')) return 'ok';
-      if (initialTab.isDraft && !await promoteDesktopDraft(tabId, initialTab.content)) return 'error';
-
-      const tab = tabsStateRef.current.tabs.find((t) => t.id === tabId);
-      if (!tab || tab.isDraft) return 'ok';
-
-      if (tab.missingOnDisk) return 'missing';
-      if (tab.hasConflict) return 'conflict';
-      if (tab.fileCategory === 'excalidraw') {
-        if (isActive && excalidrawTabPanelRef.current) {
-          const ok = await excalidrawTabPanelRef.current.flushSave();
-          if (!ok) {
-            const latest = tabsStateRef.current.tabs.find((t) => t.id === tabId);
-            if (latest?.hasConflict || tabExcalidrawConflictRef.current) return 'conflict';
-            return 'error';
-          }
-        }
-        return 'ok';
-      }
-      if (
-        tab.readOnly ||
-        tab.tooLargeError ||
-        tab.readError ||
-        tab.fileCategory === 'image' ||
-        tab.fileCategory === 'pdf'
-      ) {
-        return 'ok';
-      }
-      if (tab.content === tab.savedContent && !tab.saveError) return 'ok';
-
-      try {
-        const contentToSave = tab.content;
-        const diskPayload = toDiskPayload(contentToSave, tab);
-        const savedFormat = extractTextFormatMeta(diskPayload);
-        const result = await saveFile(tab.path, diskPayload, tab.etag, false);
-        commitTabsState((prev) =>
-          updateTab(prev, tabId, (t) => ({
-            ...t,
-            etag: result.etag,
-            mtime: result.mtime,
-            birthtime: result.birthtime ?? t.birthtime,
-            size: result.size ?? t.size,
-            hasBom: savedFormat.hasBom,
-            lineEnding: savedFormat.lineEnding,
-            textFormat: savedFormat,
-            savedContent: contentToSave,
-            hasConflict: false,
-            missingOnDisk: false,
-            saveError: null,
-          })),
-        );
-        if (tabsStateRef.current.activeTabId === tabId) {
-          setDoc((prev) =>
-            prev && prev.path === tab.path
-              ? {
-                  ...prev,
-                  etag: result.etag,
-                  mtime: result.mtime,
-                  birthtime: result.birthtime ?? prev.birthtime,
-                  size: result.size ?? prev.size,
-                  hasBom: savedFormat.hasBom,
-                  lineEnding: savedFormat.lineEnding,
-                  textFormat: savedFormat,
-                  savedContent: contentToSave,
-                }
-              : prev,
-          );
-          setConflictActive(false);
-          setMissingOnDisk(false);
-          setEditorError(null);
-        }
-        return 'ok';
-      } catch (err) {
-        if (err instanceof ApiError && err.status === 409) {
-          commitTabsState((prev) =>
-            updateTab(prev, tabId, (t) => ({ ...t, hasConflict: true })),
-          );
-          if (tabsStateRef.current.activeTabId === tabId) {
-            setConflictActive(true);
-            autosaveRef.current?.pause();
-            void openCompareForActiveRef.current?.(err.currentEtag);
-          }
-          return 'conflict';
-        }
-        if (err instanceof ApiError && err.status === 404) {
-          commitTabsState((prev) =>
-            updateTab(prev, tabId, (t) => ({
-              ...t,
-              missingOnDisk: true,
-              hasConflict: false,
-            })),
-          );
-          if (tabsStateRef.current.activeTabId === tabId) {
-            setMissingOnDisk(true);
-            setConflictActive(false);
-            autosaveRef.current?.pause();
-          }
-          return 'missing';
-        }
-        const msg = translateError(err, translate('workspace.couldNotSaveTheFile'));
-        commitTabsState((prev) =>
-          updateTab(prev, tabId, (t) => ({ ...t, saveError: msg })),
-        );
-        if (tabsStateRef.current.activeTabId === tabId) {
-          setEditorError(msg);
-        }
-        return 'error';
-      }
-    },
-    [snapshotActiveTabView, commitTabsState, promoteDesktopDraft],
-  );
-
-  // Auto-save current file before switching/renaming/moving; returns false if aborted (e.g. 409 conflict)
-  const ensureCurrentSaved = useCallback(async (): Promise<boolean> => {
-    const current = docRef.current;
-    if (!current) return true;
-    if (current.fileCategory === 'excalidraw' && excalidrawTabPanelRef.current) {
-      return excalidrawTabPanelRef.current.flushSave();
-    }
-    if (current.isDraft) {
-      if (current.content.length > 0) {
-        return handleSave(false);
-      }
-      return true;
-    }
-    const isQueued = Boolean(findQueuedFile(saveQueueRef.current, current.path));
-    if (current.content === current.savedContent && !isQueued) return true;
-    return handleSave(false);
-  }, [handleSave]);
-
-  const switchToDesktopTab = useCallback(
-    async (
-      targetTabId: string,
-      options: { target?: { line: number; query: string }; openCompareIfConflict?: boolean } = {},
-    ) => {
-      if (!IS_DESKTOP_APP) return;
-      const requestId = ++openRequestIdRef.current;
-      const prevActiveId = tabsStateRef.current.activeTabId;
-      if (prevActiveId === targetTabId) {
-        if (options.target) {
-          setCompareSession(null);
-          setPendingJump({
-            line: options.target.line,
-            query: options.target.query,
-            key: Date.now() + Math.random(),
-          });
-        }
-        return;
-      }
-
-      if (prevActiveId) {
-        if (kanbanBoardRef.current) {
-          const ok = await kanbanBoardRef.current.flushPendingSaves();
-          if (!ok) return;
-        }
-        snapshotActiveTabView();
-        await saveTabRecord(prevActiveId);
-        if (requestId !== openRequestIdRef.current) return;
-      }
-
-      const targetTab = tabsStateRef.current.tabs.find((t) => t.id === targetTabId);
-      if (!targetTab) return;
-
-      commitTabsState((prev) => switchTab(prev, targetTabId));
-      hydrateEditorFromTab(targetTab, { target: options.target });
-
-      if ((targetTab.kind && targetTab.kind !== 'doc') || targetTab.isDraft || !targetTab.path) return;
-
-      // Immediately verify target tab against disk on switch
-      if (targetTab.hasConflict) {
-        // Defer opening compare view until doc state updates
-        window.setTimeout(() => {
-          if (tabsStateRef.current.activeTabId === targetTabId) {
-            void openCompareForActiveRef.current?.();
-          }
-        }, 0);
-        return;
-      }
-
-      try {
-        const meta = await getFileMeta(targetTab.path);
-        if (tabsStateRef.current.activeTabId !== targetTabId) return;
-        const latestTab = tabsStateRef.current.tabs.find((t) => t.id === targetTabId);
-        if (!latestTab || latestTab.path !== targetTab.path) return;
-
-        if (meta.etag !== latestTab.etag) {
-          if (!isTabDirty(latestTab) || latestTab.readOnly || latestTab.tooLargeError) {
-            const fresh = await loadDocumentForTab(targetTab.path);
-            if (tabsStateRef.current.activeTabId !== targetTabId) return;
-            commitTabsState((prev) =>
-              updateTab(prev, targetTabId, (t) => ({
-                ...t,
-                etag: fresh.etag,
-                mtime: fresh.mtime,
-                birthtime: fresh.birthtime ?? t.birthtime,
-                size: fresh.size,
-                fileCategory: fresh.fileCategory,
-                readOnly: fresh.readOnly,
-                encodingWarning: fresh.encodingWarning,
-                hasBom: fresh.hasBom,
-                lineEnding: fresh.lineEnding,
-                textFormat: fresh.textFormat,
-                tooLargeError: fresh.tooLargeError,
-                readError: fresh.readError,
-                savedContent: fresh.savedContent,
-                content: fresh.content,
-                hasConflict: false,
-                missingOnDisk: false,
-                saveError: null,
-              })),
-            );
-            setDoc((prev) =>
-              prev && prev.path === fresh.path
-                ? {
-                    ...prev,
-                    etag: fresh.etag,
-                    mtime: fresh.mtime,
-                    birthtime: fresh.birthtime ?? prev.birthtime,
-                    size: fresh.size,
-                    fileCategory: fresh.fileCategory,
-                    readOnly: fresh.readOnly,
-                    encodingWarning: fresh.encodingWarning,
-                    hasBom: fresh.hasBom,
-                    lineEnding: fresh.lineEnding,
-                    textFormat: fresh.textFormat,
-                    tooLargeError: fresh.tooLargeError,
-                    readError: fresh.readError,
-                    savedContent: fresh.savedContent,
-                    content: fresh.content,
-                    docVersion: prev.docVersion + 1,
-                  }
-                : prev,
-            );
-            showToast(() => translate('workspace.updatedFromDisk'));
-          } else {
-            commitTabsState((prev) =>
-              updateTab(prev, targetTabId, (t) => ({ ...t, hasConflict: true })),
-            );
-            setConflictActive(true);
-            autosaveRef.current?.pause();
-            window.setTimeout(() => {
-              if (tabsStateRef.current.activeTabId === targetTabId) {
-                void openCompareForActiveRef.current?.();
-              }
-            }, 0);
-          }
-        }
-      } catch (err) {
-        if (tabsStateRef.current.activeTabId !== targetTabId) return;
-        if (err instanceof ApiError && err.status === 404) {
-          commitTabsState((prev) =>
-            updateTab(prev, targetTabId, (t) => ({
-              ...t,
-              missingOnDisk: true,
-              hasConflict: false,
-            })),
-          );
-          setMissingOnDisk(true);
-          setConflictActive(false);
-          autosaveRef.current?.pause();
-        }
-      }
-    },
-    [snapshotActiveTabView, saveTabRecord, commitTabsState, hydrateEditorFromTab, showToast],
-  );
-
-  const handleReorderDesktopTabs = useCallback(
-    (activeId: string, overId: string) => {
-      commitTabsState((prev) => reorderTabs(prev, activeId, overId));
-    },
-    [commitTabsState],
-  );
+  const tabOpenersRef = useRef<WorkspaceTabOpeners | null>(null);
+  const {
+    hydrateEditorFromTab,
+    snapshotActiveTabView,
+    saveTabRecord,
+    ensureCurrentSaved,
+    switchToDesktopTab,
+    handleReorderDesktopTabs,
+    handleCloseDesktopTab,
+    handleReopenClosedTab,
+    handleDesktopAppCloseRequested,
+  } = useWorkspaceTabs({
+    isDesktopApp: IS_DESKTOP_APP,
+    tabsStateRef,
+    docRef,
+    saveQueueRef,
+    hasMainFolderRef,
+    openRequestIdRef,
+    autosaveRef,
+    editorHandleRef,
+    kanbanBoardRef,
+    excalidrawTabPanelRef,
+    excalidrawModalPanelRef,
+    excalidrawModalRef,
+    tabExcalidrawConflictRef,
+    desktopDraftCreatesRef,
+    openCompareForActiveRef,
+    hydrateEditorFromTabRef,
+    tabOpenersRef,
+    setDoc,
+    setActiveBoardPath,
+    setCompareSession,
+    setDocSearchOpen,
+    setDocSearchTotalMatches,
+    setDocSearchActiveIndex,
+    setShowSaveAs,
+    setMenuOpen,
+    setConflictActive,
+    setMissingOnDisk,
+    setEditorError,
+    setPendingJump,
+    setPendingCloseGuard,
+    commitTabsState,
+    promoteDesktopDraft,
+    handleSave,
+    expandDir,
+    pushScopedRecentFile,
+    showToast,
+  });
 
   const clearWebDocument = useCallback(() => {
     autosaveRef.current?.pause();
@@ -2515,6 +2144,7 @@ export function App() {
 
   const openTimelineView = useCallback((path: string) => openFolderView('timeline', path), [openFolderView]);
   const openCardsView = useCallback((path: string) => openFolderView('cards', path), [openFolderView]);
+  tabOpenersRef.current = { openKanbanBoard, openTimelineView, openCardsView };
 
   const handleMissingCardsFolder = useCallback((path: string) => {
     if (IS_DESKTOP_APP) {
@@ -2967,141 +2597,6 @@ export function App() {
     if (IS_DESKTOP_APP) void startQuickInbox(path);
     else openCreateModal({ mode: 'file', contextDir: path, lockFolder: true });
   };
-
-  const handleCloseDesktopTab = useCallback(
-    async (tabId: string, forceDiscard = false) => {
-      if (!IS_DESKTOP_APP) return;
-      const tab = tabsStateRef.current.tabs.find((t) => t.id === tabId);
-      if (!tab) return;
-
-      if (!forceDiscard) {
-        if (tabsStateRef.current.activeTabId === tabId) {
-          snapshotActiveTabView();
-        }
-        const latest = tabsStateRef.current.tabs.find((t) => t.id === tabId);
-        if (latest && (!latest.isDraft || latest.content.length > 0 || desktopDraftCreatesRef.current.has(tabId))) {
-          const res = await saveTabRecord(tabId);
-          if (res !== 'ok') {
-            if (tabsStateRef.current.activeTabId !== tabId) {
-              await switchToDesktopTab(tabId);
-            }
-            setPendingCloseGuard({
-              kind: 'tab',
-              tabId,
-              fileNames: [getTabTitle(latest)],
-            });
-            return;
-          }
-        }
-      }
-
-      const wasActive = tabsStateRef.current.activeTabId === tabId;
-      commitTabsState((prev) => closeTab(prev, tabId));
-      if (wasActive) {
-        const nextActive = getActiveTab(tabsStateRef.current);
-        hydrateEditorFromTab(nextActive);
-      }
-    },
-    [snapshotActiveTabView, saveTabRecord, switchToDesktopTab, commitTabsState, hydrateEditorFromTab],
-  );
-
-  const handleReopenClosedTab = useCallback(
-    async (filePath?: string, kind?: TabKind) => {
-      if (!IS_DESKTOP_APP || !hasMainFolderRef.current) return;
-      const fallbackItem = tabsStateRef.current.recentlyClosed[0];
-      const targetPath = filePath ?? fallbackItem?.path;
-      const targetKind = kind ?? (filePath === undefined ? fallbackItem?.kind : undefined) ?? 'doc';
-      if (!targetPath) return;
-
-      if (targetKind === 'cards') {
-        await openCardsView(targetPath);
-        return;
-      }
-
-      if (targetKind === 'timeline') {
-        await openTimelineView(targetPath);
-        return;
-      }
-
-      if (targetKind === 'board') {
-        await openKanbanBoard(targetPath);
-        return;
-      }
-
-      const existing = findTabByPath(tabsStateRef.current, targetPath);
-      if (existing) {
-        await switchToDesktopTab(existing.id);
-        return;
-      }
-
-      const activeId = tabsStateRef.current.activeTabId;
-      if (activeId) {
-        snapshotActiveTabView();
-        await saveTabRecord(activeId);
-      }
-
-      try {
-        const docInput = await loadDocumentForTab(targetPath);
-        const nextId = generateTabId();
-        let openedTabId = nextId;
-        commitTabsState((prev) => {
-          const res = openFileInNewTab(prev, docInput, nextId);
-          openedTabId = res.tabId;
-          return res.state;
-        });
-        const openedTab = tabsStateRef.current.tabs.find((t) => t.id === openedTabId) ?? null;
-        hydrateEditorFromTab(openedTab);
-      } catch (err) {
-        if (err instanceof ApiError && err.status === 404) {
-          commitTabsState((prev) => removeRecentlyClosed(prev, targetPath));
-          showToast(() => translate('workspace.theFileIsNoLongerOn2'));
-          return;
-        }
-        showToast(() => translateError(err, translate('workspace.couldNotReopenTheTab')));
-      }
-    },
-    [
-      openKanbanBoard,
-      openTimelineView,
-      openCardsView,
-      snapshotActiveTabView,
-      saveTabRecord,
-      switchToDesktopTab,
-      commitTabsState,
-      hydrateEditorFromTab,
-      showToast,
-    ],
-  );
-
-  const handleDesktopAppCloseRequested = useCallback(async () => {
-    if (!IS_DESKTOP_APP) return;
-    if (excalidrawModalRef.current && excalidrawModalPanelRef.current) {
-      const modalSaved = await excalidrawModalPanelRef.current.flushSave();
-      if (!modalSaved) return;
-    }
-    snapshotActiveTabView();
-
-    const tabIds = tabsStateRef.current.tabs.map((t) => t.id);
-    for (const id of tabIds) {
-      await saveTabRecord(id);
-    }
-
-    const blockedTabs = tabsStateRef.current.tabs.filter((t) => isTabAttentionNeeded(t));
-    if (blockedTabs.length === 0) {
-      await confirmDesktopClose();
-      return;
-    }
-
-    const firstBlocked = blockedTabs[0];
-    if (tabsStateRef.current.activeTabId !== firstBlocked.id) {
-      commitTabsState((prev) => switchTab(prev, firstBlocked.id));
-      hydrateEditorFromTab(firstBlocked);
-    }
-    setPendingCloseGuard({
-      kind: 'app',
-      fileNames: blockedTabs.map((t) => getTabTitle(t)),
-    });
-  }, [snapshotActiveTabView, saveTabRecord, commitTabsState, hydrateEditorFromTab]);
 
   // Verify session on initial load (or initialize local Tauri backend & settings in desktop mode)
   useEffect(() => {
@@ -3666,794 +3161,58 @@ export function App() {
     return () => window.removeEventListener('beforeunload', handleBeforeUnload);
   }, []);
 
-  const reloadFromDisk = useCallback(
-    async (silentNotice?: string, options: { preserveView?: boolean } = {}) => {
-      const current = docRef.current;
-      if (!current || current.isDraft) return;
-      try {
-        const fresh = await loadDocumentForTab(current.path);
-        if (docRef.current?.path !== current.path) return;
-        if (
-          options.preserveView &&
-          !current.readOnly &&
-          !current.tooLargeError &&
-          docRef.current &&
-          docRef.current.content !== docRef.current.savedContent
-        ) {
-          setConflictActive(true);
-          if (IS_DESKTOP_APP) {
-            const matchingTab = findTabByPath(tabsStateRef.current, current.path);
-            if (matchingTab) {
-              commitTabsState((prev) =>
-                updateTab(prev, matchingTab.id, (t) => ({ ...t, hasConflict: true })),
-              );
-            }
-          }
-          return;
-        }
-        const canPreserveView = Boolean(
-          options.preserveView &&
-            editorHandleRef.current &&
-            !fresh.tooLargeError &&
-            !fresh.readError &&
-            fresh.readOnly === current.readOnly &&
-            (fresh.fileCategory === 'markdown' ||
-              fresh.fileCategory === 'text' ||
-              fresh.fileCategory === 'log'),
-        );
-        if (canPreserveView) {
-          editorHandleRef.current!.replaceContentPreserveView(fresh.content, {
-            addToHistory: false,
-            emitChange: false,
-          });
-        }
-        setDoc((prev) =>
-          prev && prev.path === fresh.path
-            ? {
-                ...prev,
-                etag: fresh.etag,
-                mtime: fresh.mtime,
-                birthtime: fresh.birthtime ?? prev.birthtime,
-                size: fresh.size,
-                fileCategory: fresh.fileCategory,
-                readOnly: fresh.readOnly,
-                encodingWarning: fresh.encodingWarning,
-                hasBom: fresh.hasBom,
-                lineEnding: fresh.lineEnding,
-                textFormat: fresh.textFormat,
-                tooLargeError: fresh.tooLargeError,
-                readError: fresh.readError,
-                savedContent: fresh.savedContent,
-                content: fresh.content,
-                docVersion: canPreserveView ? prev.docVersion : prev.docVersion + 1,
-              }
-            : prev,
-        );
-        if (fresh.fileCategory === 'excalidraw' && fresh.etag) {
-          setExcalidrawVersions((prev) =>
-            prev[fresh.path] === fresh.etag ? prev : { ...prev, [fresh.path]: fresh.etag },
-          );
-        }
-        if (IS_DESKTOP_APP) {
-          const matchingTab = findTabByPath(tabsStateRef.current, fresh.path);
-          if (matchingTab) {
-            commitTabsState((prev) =>
-              updateTab(prev, matchingTab.id, (t) => ({
-                ...t,
-                etag: fresh.etag,
-                mtime: fresh.mtime,
-                birthtime: fresh.birthtime ?? t.birthtime,
-                size: fresh.size,
-                fileCategory: fresh.fileCategory,
-                readOnly: fresh.readOnly,
-                encodingWarning: fresh.encodingWarning,
-                hasBom: fresh.hasBom,
-                lineEnding: fresh.lineEnding,
-                textFormat: fresh.textFormat,
-                tooLargeError: fresh.tooLargeError,
-                readError: fresh.readError,
-                savedContent: fresh.savedContent,
-                content: fresh.content,
-                hasConflict: false,
-                missingOnDisk: false,
-                saveError: null,
-              })),
-            );
-          }
-        }
-        if (fresh.readOnly || fresh.tooLargeError || fresh.readError) {
-          autosaveRef.current?.pause();
-        } else {
-          autosaveRef.current?.resume();
-        }
-        if (!IS_DESKTOP_APP) {
-          applyQueueWrite(removeQueuedFile(current.path));
-        }
-        setConflictActive(false);
-        setCompareSession(null);
-        setMissingOnDisk(false);
-        setShowSaveAs(false);
-        setEditorError(null);
-        if (silentNotice) {
-          showToast(silentNotice);
-        }
-      } catch (err) {
-        if (!IS_DESKTOP_APP && err instanceof ApiError && err.status === 401) {
-          handleUnauthorized();
-        } else if (err instanceof ApiError && err.status === 404) {
-          setMissingOnDisk(true);
-          setConflictActive(false);
-          setCompareSession(null);
-          if (IS_DESKTOP_APP) {
-            const matchingTab = findTabByPath(tabsStateRef.current, current.path);
-            if (matchingTab) {
-              commitTabsState((prev) =>
-                updateTab(prev, matchingTab.id, (t) => ({
-                  ...t,
-                  missingOnDisk: true,
-                  hasConflict: false,
-                })),
-              );
-            }
-          }
-        } else {
-          setEditorError(translateError(err, translate('workspace.couldNotReloadTheFile')));
-        }
-      }
-    },
-    [showToast, handleUnauthorized, applyQueueWrite, commitTabsState],
-  );
-
-  // Poll for external changes while tab is visible and a saved file is open
-  const checkExternalChanges = useCallback(async () => {
-    const current = docRef.current;
-    if (!current || current.isDraft || savingRef.current || sessionExpired) return;
-    if (document.visibilityState !== 'visible') return;
-
-    try {
-      const meta = await getFileMeta(current.path);
-      if (docRef.current?.path !== current.path) return;
-
-      const currentCompare = compareSessionRef.current;
-      if (currentCompare && currentCompare.filePath === current.path) {
-        if (meta.etag !== currentCompare.diskEtag) {
-          setCompareSession((prev) =>
-            prev && prev.filePath === current.path && prev.diskEtag === currentCompare.diskEtag
-              ? { ...prev, diskChangedAgain: true }
-              : prev,
-          );
-        }
-        return;
-      }
-
-      if (meta.etag !== current.etag) {
-        if (current.fileCategory === 'excalidraw') {
-          if (!tabExcalidrawDirtyRef.current || current.readOnly || current.tooLargeError) {
-            await reloadFromDisk(translate('workspace.updatedFromDisk'), { preserveView: true });
-          } else {
-            void excalidrawTabPanelRef.current?.saveNow();
-          }
-          return;
-        }
-        if (!isDirtyRef.current || current.readOnly || current.tooLargeError) {
-          await reloadFromDisk(translate('workspace.updatedFromDisk'), { preserveView: true });
-        } else {
-          setConflictActive(true);
-          if (IS_DESKTOP_APP) {
-            const matchingTab = findTabByPath(tabsStateRef.current, current.path);
-            if (matchingTab) {
-              commitTabsState((prev) =>
-                updateTab(prev, matchingTab.id, (t) => ({ ...t, hasConflict: true })),
-              );
-            }
-          }
-        }
-      }
-    } catch (err) {
-      if (!IS_DESKTOP_APP && err instanceof ApiError && err.status === 401) {
-        handleUnauthorized();
-      } else if (err instanceof ApiError && err.status === 404) {
-        if (docRef.current?.path === current.path) {
-          setMissingOnDisk(true);
-          setConflictActive(false);
-          setCompareSession(null);
-          if (IS_DESKTOP_APP) {
-            const matchingTab = findTabByPath(tabsStateRef.current, current.path);
-            if (matchingTab) {
-              commitTabsState((prev) =>
-                updateTab(prev, matchingTab.id, (t) => ({
-                  ...t,
-                  missingOnDisk: true,
-                  hasConflict: false,
-                })),
-              );
-            }
-          }
-        }
-      }
-    }
-  }, [reloadFromDisk, handleUnauthorized, sessionExpired, commitTabsState]);
-
-  const handleOpenCompare = useCallback(async (currentEtag?: string) => {
-    const current = docRef.current;
-    if (!current || current.isDraft || current.readOnly || compareLoading) return;
-    setCompareLoading(true);
-    setEditorError(null);
-    try {
-      const file = await readFile(current.path);
-      if (docRef.current?.path !== current.path) return;
-      const diskMeta = extractTextFormatMeta(file.content);
-      if (diskMeta.normalized === docRef.current.content) {
-        setDoc((prev) =>
-          prev && prev.path === file.path
-            ? {
-                ...prev,
-                etag: file.etag,
-                mtime: file.mtime,
-                birthtime: file.birthtime ?? prev.birthtime,
-                size: file.size ?? prev.size,
-                hasBom: diskMeta.hasBom,
-                lineEnding: diskMeta.lineEnding,
-                textFormat: diskMeta,
-                savedContent: diskMeta.normalized,
-              }
-            : prev,
-        );
-        if (IS_DESKTOP_APP) {
-          const matchingTab = findTabByPath(tabsStateRef.current, file.path);
-          if (matchingTab) {
-            commitTabsState((prev) =>
-              updateTab(prev, matchingTab.id, (t) => ({
-                ...t,
-                etag: file.etag,
-                mtime: file.mtime,
-                birthtime: file.birthtime ?? t.birthtime,
-                size: file.size ?? t.size,
-                hasBom: diskMeta.hasBom,
-                lineEnding: diskMeta.lineEnding,
-                textFormat: diskMeta,
-                savedContent: diskMeta.normalized,
-                content: diskMeta.normalized,
-                hasConflict: false,
-                missingOnDisk: false,
-                saveError: null,
-              })),
-            );
-          }
-        }
-        setConflictActive(false);
-        setMissingOnDisk(false);
-        setCompareSession(null);
-        autosaveRef.current?.resume();
-        showToast(() => translate('workspace.theTextMatchesTheFileOn'));
-        return;
-      }
-      setFocusMode(false);
-      setCompareSession({
-        filePath: file.path,
-        diskContent: diskMeta.normalized,
-        // The read can be newer than the conflicting write response.
-        diskEtag: file.etag || currentEtag || current.etag,
-        diskMtime: file.mtime,
-        diskBirthtime: file.birthtime,
-        diskChangedAgain: false,
-        busy: false,
-        error: null,
-      });
-    } catch (err) {
-      if (!IS_DESKTOP_APP && err instanceof ApiError && err.status === 401) {
-        setSessionExpired(true);
-        autosaveRef.current?.pause();
-      } else if (err instanceof ApiError && err.status === 404) {
-        setMissingOnDisk(true);
-        setConflictActive(false);
-        setCompareSession(null);
-        if (IS_DESKTOP_APP) {
-          const matchingTab = findTabByPath(tabsStateRef.current, current.path);
-          if (matchingTab) {
-            commitTabsState((prev) =>
-              updateTab(prev, matchingTab.id, (t) => ({
-                ...t,
-                missingOnDisk: true,
-                hasConflict: false,
-              })),
-            );
-          }
-        }
-      } else {
-        setEditorError(translateError(err, translate('workspace.couldNotLoadTheVersionOn')));
-      }
-    } finally {
-      setCompareLoading(false);
-    }
-  }, [compareLoading, showToast, commitTabsState]);
-  openCompareForActiveRef.current = handleOpenCompare;
-
-  const handleRefreshCompare = useCallback(async () => {
-    const current = docRef.current;
-    const session = compareSessionRef.current;
-    if (!current || !session || current.path !== session.filePath) return;
-    setCompareSession((prev) => (prev ? { ...prev, busy: true, error: null } : prev));
-    try {
-      const file = await readFile(current.path);
-      if (docRef.current?.path !== current.path) return;
-      const diskMeta = extractTextFormatMeta(file.content);
-      if (diskMeta.normalized === docRef.current.content) {
-        setDoc((prev) =>
-          prev && prev.path === file.path
-            ? {
-                ...prev,
-                etag: file.etag,
-                mtime: file.mtime,
-                birthtime: file.birthtime ?? prev.birthtime,
-                size: file.size ?? prev.size,
-                hasBom: diskMeta.hasBom,
-                lineEnding: diskMeta.lineEnding,
-                textFormat: diskMeta,
-                savedContent: diskMeta.normalized,
-              }
-            : prev,
-        );
-        if (IS_DESKTOP_APP) {
-          const matchingTab = findTabByPath(tabsStateRef.current, file.path);
-          if (matchingTab) {
-            commitTabsState((prev) =>
-              updateTab(prev, matchingTab.id, (t) => ({
-                ...t,
-                etag: file.etag,
-                mtime: file.mtime,
-                birthtime: file.birthtime ?? t.birthtime,
-                size: file.size ?? t.size,
-                hasBom: diskMeta.hasBom,
-                lineEnding: diskMeta.lineEnding,
-                textFormat: diskMeta,
-                savedContent: diskMeta.normalized,
-                content: diskMeta.normalized,
-                hasConflict: false,
-                missingOnDisk: false,
-                saveError: null,
-              })),
-            );
-          }
-        }
-        setConflictActive(false);
-        setMissingOnDisk(false);
-        setCompareSession(null);
-        autosaveRef.current?.resume();
-        showToast(() => translate('workspace.theTextMatchesTheFileOn'));
-        return;
-      }
-      setCompareSession({
-        filePath: file.path,
-        diskContent: diskMeta.normalized,
-        diskEtag: file.etag,
-        diskMtime: file.mtime,
-        diskBirthtime: file.birthtime,
-        diskChangedAgain: false,
-        busy: false,
-        error: null,
-      });
-    } catch (err) {
-      if (!IS_DESKTOP_APP && err instanceof ApiError && err.status === 401) {
-        setSessionExpired(true);
-        autosaveRef.current?.pause();
-        setCompareSession((prev) => (prev ? { ...prev, busy: false } : prev));
-      } else if (err instanceof ApiError && err.status === 404) {
-        setMissingOnDisk(true);
-        setConflictActive(false);
-        setCompareSession(null);
-        if (IS_DESKTOP_APP) {
-          const matchingTab = findTabByPath(tabsStateRef.current, current.path);
-          if (matchingTab) {
-            commitTabsState((prev) =>
-              updateTab(prev, matchingTab.id, (t) => ({
-                ...t,
-                missingOnDisk: true,
-                hasConflict: false,
-              })),
-            );
-          }
-        }
-      } else {
-        setCompareSession((prev) =>
-          prev
-            ? {
-                ...prev,
-                busy: false,
-                error: () => translateError(err, translate('workspace.couldNotRefreshTheComparison')),
-              }
-            : prev,
-        );
-      }
-    }
-  }, [showToast, commitTabsState]);
-
-  const handleApplyCompare = useCallback(
-    async (mergedContent: string) => {
-      const current = docRef.current;
-      const session = compareSessionRef.current;
-      if (!current || !session || current.path !== session.filePath) return;
-
-      setCompareSession((prev) => (prev ? { ...prev, busy: true, error: null } : prev));
-      autosaveRef.current?.cancel();
-      try {
-        const diskPayload = toDiskPayload(mergedContent, current);
-        const savedFormat = extractTextFormatMeta(diskPayload);
-        const result = await saveFile(current.path, diskPayload, session.diskEtag, false);
-        if (docRef.current?.path !== current.path) return;
-        editorHandleRef.current?.replaceContentPreserveView(mergedContent, {
-          addToHistory: true,
-          emitChange: false,
-        });
-        setDoc((prev) =>
-          prev && prev.path === current.path
-            ? {
-                ...prev,
-                etag: result.etag,
-                mtime: result.mtime,
-                birthtime: result.birthtime ?? prev.birthtime,
-                size: result.size ?? prev.size,
-                hasBom: savedFormat.hasBom,
-                lineEnding: savedFormat.lineEnding,
-                textFormat: savedFormat,
-                savedContent: mergedContent,
-                content: mergedContent,
-              }
-            : prev,
-        );
-        if (IS_DESKTOP_APP) {
-          const matchingTab = findTabByPath(tabsStateRef.current, current.path);
-          if (matchingTab) {
-            commitTabsState((prev) =>
-              updateTab(prev, matchingTab.id, (t) => ({
-                ...t,
-                etag: result.etag,
-                mtime: result.mtime,
-                birthtime: result.birthtime ?? t.birthtime,
-                size: result.size ?? t.size,
-                hasBom: savedFormat.hasBom,
-                lineEnding: savedFormat.lineEnding,
-                textFormat: savedFormat,
-                savedContent: mergedContent,
-                content: mergedContent,
-                hasConflict: false,
-                missingOnDisk: false,
-                saveError: null,
-              })),
-            );
-          }
-        }
-        setCompareSession(null);
-        setConflictActive(false);
-        setMissingOnDisk(false);
-        setSessionExpired(false);
-        if (!IS_DESKTOP_APP) {
-          applyQueueWrite(
-            removeQueuedFileIfUnchanged(current.path, diskPayload, result.etag),
-          );
-        }
-        autosaveRef.current?.resume();
-        showToast(() => translate('workspace.conflictResolvedAndSaved'));
-      } catch (err) {
-        if (!IS_DESKTOP_APP && err instanceof ApiError && err.status === 401) {
-          setSessionExpired(true);
-          autosaveRef.current?.pause();
-          setCompareSession((prev) => (prev ? { ...prev, busy: false } : prev));
-        } else if (err instanceof ApiError && err.status === 409) {
-          try {
-            const latest = await readFile(current.path);
-            if (docRef.current?.path !== current.path) return;
-            if (latest.content === docRef.current.content) {
-              setDoc((prev) =>
-                prev && prev.path === latest.path
-                  ? {
-                      ...prev,
-                      etag: latest.etag,
-                      mtime: latest.mtime,
-                      birthtime: latest.birthtime ?? prev.birthtime,
-                      savedContent: latest.content,
-                    }
-                  : prev,
-              );
-              if (IS_DESKTOP_APP) {
-                const matchingTab = findTabByPath(tabsStateRef.current, latest.path);
-                if (matchingTab) {
-                  commitTabsState((prev) =>
-                    updateTab(prev, matchingTab.id, (t) => ({
-                      ...t,
-                      etag: latest.etag,
-                      mtime: latest.mtime,
-                      birthtime: latest.birthtime ?? t.birthtime,
-                      savedContent: latest.content,
-                      content: latest.content,
-                      hasConflict: false,
-                      missingOnDisk: false,
-                      saveError: null,
-                    })),
-                  );
-                }
-              }
-              setCompareSession(null);
-              setConflictActive(false);
-              autosaveRef.current?.resume();
-              showToast(() => translate('workspace.theTextMatchesTheFileOn'));
-              return;
-            }
-            setCompareSession({
-              filePath: latest.path,
-              diskContent: latest.content,
-              diskEtag: latest.etag,
-              diskMtime: latest.mtime,
-              diskBirthtime: latest.birthtime,
-              diskChangedAgain: false,
-              busy: false,
-              error: () => translate('workspace.theFileChangedOnDiskAgain'),
-            });
-          } catch (reloadErr) {
-            if (reloadErr instanceof ApiError && reloadErr.status === 404) {
-              setMissingOnDisk(true);
-              setConflictActive(false);
-              setCompareSession(null);
-              if (IS_DESKTOP_APP) {
-                const matchingTab = findTabByPath(tabsStateRef.current, current.path);
-                if (matchingTab) {
-                  commitTabsState((prev) =>
-                    updateTab(prev, matchingTab.id, (t) => ({
-                      ...t,
-                      missingOnDisk: true,
-                      hasConflict: false,
-                    })),
-                  );
-                }
-              }
-            } else {
-              setCompareSession((prev) =>
-                prev
-                  ? {
-                      ...prev,
-                      busy: false,
-                      error: () => translate('workspace.theFileChangedOnDiskAgain2'),
-                    }
-                  : prev,
-              );
-            }
-          }
-        } else if (err instanceof ApiError && err.status === 404) {
-          setMissingOnDisk(true);
-          setConflictActive(false);
-          setCompareSession(null);
-          if (IS_DESKTOP_APP) {
-            const matchingTab = findTabByPath(tabsStateRef.current, current.path);
-            if (matchingTab) {
-              commitTabsState((prev) =>
-                updateTab(prev, matchingTab.id, (t) => ({
-                  ...t,
-                  missingOnDisk: true,
-                  hasConflict: false,
-                })),
-              );
-            }
-          }
-        } else {
-          setCompareSession((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  busy: false,
-                  error: () => translateError(err, translate('workspace.couldNotSaveTheConflictResolution')),
-                }
-              : prev,
-          );
-        }
-      }
-    },
-    [showToast, applyQueueWrite, commitTabsState],
-  );
-
-  const flushSaveQueueRunner = useCallback(
-    async (options: { showEmptyNotice?: boolean } = {}) => {
-      if (IS_DESKTOP_APP) return;
-      if (authState !== 'authenticated' || sessionExpired) return;
-      if (flushingQueueRef.current) return;
-      const pending = getPendingQueueItems(loadSaveQueue());
-      if (pending.length === 0) return;
-
-      flushingQueueRef.current = true;
-      try {
-        const summary = await flushSaveQueue({
-          saveFile: (path, content, baseEtag) => saveFile(path, content, baseEtag, false),
-          readFile: (path) => readFile(path),
-          createInboxFile: (content) => createInboxFile(content),
-          onQueueUpdated: (items) => {
-            setSaveQueue(items);
-            setQueueStorageWarning(null);
-          },
-          onStorageError: (message) => setQueueStorageWarning(message),
-          onFileSynced: (item, result, contentSynced) => {
-            const current = docRef.current;
-            if (current && !current.isDraft && current.path === item.path) {
-              setDoc((prev) =>
-                prev && prev.path === item.path
-                  ? {
-                      ...prev,
-                      etag: result.etag,
-                      mtime: result.mtime,
-                      birthtime: result.birthtime ?? prev.birthtime,
-                      savedContent: contentSynced,
-                    }
-                  : prev,
-              );
-              setConflictActive(false);
-              setMissingOnDisk(false);
-              setEditorError(null);
-              autosaveRef.current?.resume();
-            }
-          },
-          onInboxSynced: (item, created) => {
-            const current = docRef.current;
-            if (current?.isDraft && current.draftQueueId === item.id) {
-              setDoc((prev) =>
-                prev && prev.isDraft && prev.draftQueueId === item.id
-                  ? {
-                      ...prev,
-                      path: created.path,
-                      name: created.name,
-                      etag: created.etag,
-                      mtime: created.mtime,
-                      birthtime: created.birthtime,
-                      savedContent: item.content,
-                      isDraft: false,
-                      draftQueueId: undefined,
-                    }
-                  : prev,
-              );
-              updateFileUrl(created.path, true);
-              pushScopedRecentFile(created.path);
-              saveLastOpenFile(created.path);
-              if (docRef.current && docRef.current.content !== item.content) {
-                autosaveRef.current?.schedule();
-              }
-            } else {
-              pushScopedRecentFile(created.path);
-            }
-            void refreshIndex();
-          },
-          onFileBlocked: (item, reason) => {
-            const current = docRef.current;
-            if (current && !current.isDraft && current.path === item.path) {
-              if (reason === 'conflict') {
-                setConflictActive(true);
-              } else {
-                setMissingOnDisk(true);
-                setConflictActive(false);
-              }
-              autosaveRef.current?.pause();
-            }
-          },
-          onUnauthorized: () => {
-            handleUnauthorized();
-            autosaveRef.current?.pause();
-          },
-        });
-
-        if (summary.syncedCount > 0) {
-          retryStepRef.current = 0;
-          showToast(() => translate('workspace.queuedChangesSaved'));
-        } else if (options.showEmptyNotice && summary.stoppedByNetwork) {
-          showToast(() => translate('workspace.stillOfflineTheChangeRemainsQueued'));
-        }
-      } finally {
-        flushingQueueRef.current = false;
-      }
-    },
-    [authState, sessionExpired, handleUnauthorized, refreshIndex, showToast],
-  );
-
-  // Flush queued saves on app start (once authenticated) and after relogin
-  useEffect(() => {
-    if (IS_DESKTOP_APP) return;
-    if (authState !== 'authenticated' || sessionExpired) return;
-    void flushSaveQueueRunner();
-  }, [authState, sessionExpired, flushSaveQueueRunner]);
-
-  // Flush queued saves on online, focus, and visibilitychange
-  useEffect(() => {
-    if (IS_DESKTOP_APP) return;
-    if (authState !== 'authenticated') return;
-
-    const onOnline = () => {
-      setBrowserOnline(true);
-      retryStepRef.current = 0;
-      void refreshIndex();
-      void flushSaveQueueRunner();
-    };
-    const onOffline = () => {
-      setBrowserOnline(false);
-    };
-
-    const onFocusOrVisible = () => {
-      if (document.visibilityState === 'visible' && !sessionExpired) {
-        void flushSaveQueueRunner();
-      }
-    };
-
-    window.addEventListener('online', onOnline);
-    window.addEventListener('offline', onOffline);
-    window.addEventListener('focus', onFocusOrVisible);
-    document.addEventListener('visibilitychange', onFocusOrVisible);
-
-    return () => {
-      window.removeEventListener('online', onOnline);
-      window.removeEventListener('offline', onOffline);
-      window.removeEventListener('focus', onFocusOrVisible);
-      document.removeEventListener('visibilitychange', onFocusOrVisible);
-    };
-  }, [authState, sessionExpired, flushSaveQueueRunner, refreshIndex]);
-
-  // Mild backoff timer (5s -> 15s -> 30s) while tab is visible and non-blocked items await sync
-  useEffect(() => {
-    if (IS_DESKTOP_APP) return;
-    if (retryTimerRef.current !== null) {
-      window.clearTimeout(retryTimerRef.current);
-      retryTimerRef.current = null;
-    }
-    if (
-      authState !== 'authenticated' ||
-      sessionExpired ||
-      pendingQueueItems.length === 0
-    ) {
-      retryStepRef.current = 0;
-      return;
-    }
-
-    const scheduleNext = () => {
-      const delay = RETRY_DELAYS_MS[Math.min(retryStepRef.current, RETRY_DELAYS_MS.length - 1)];
-      retryTimerRef.current = window.setTimeout(() => {
-        retryTimerRef.current = null;
-        if (document.visibilityState === 'visible') {
-          retryStepRef.current = Math.min(retryStepRef.current + 1, RETRY_DELAYS_MS.length - 1);
-          void flushSaveQueueRunner().then(() => {
-            if (getPendingQueueItems(saveQueueRef.current).length > 0 && !sessionExpired) {
-              scheduleNext();
-            }
-          });
-        } else {
-          scheduleNext();
-        }
-      }, delay);
-    };
-
-    scheduleNext();
-    return () => {
-      if (retryTimerRef.current !== null) {
-        window.clearTimeout(retryTimerRef.current);
-        retryTimerRef.current = null;
-      }
-    };
-  }, [authState, sessionExpired, pendingQueueItems.length, flushSaveQueueRunner]);
-
-  useEffect(() => {
-    if (!doc || doc.isDraft || authState !== 'authenticated') return;
-
-    const timer = window.setInterval(() => {
-      void checkExternalChanges();
-    }, POLL_INTERVAL_MS);
-
-    const onFocusOrVisible = () => {
-      if (document.visibilityState === 'visible') {
-        void checkExternalChanges();
-      }
-    };
-
-    window.addEventListener('focus', onFocusOrVisible);
-    document.addEventListener('visibilitychange', onFocusOrVisible);
-
-    return () => {
-      window.clearInterval(timer);
-      window.removeEventListener('focus', onFocusOrVisible);
-      document.removeEventListener('visibilitychange', onFocusOrVisible);
-    };
-  }, [doc?.path, doc?.isDraft, authState, checkExternalChanges]);
+  const {
+    reloadFromDisk,
+    checkExternalChanges,
+    handleOpenCompare,
+    handleRefreshCompare,
+    handleApplyCompare,
+    flushSaveQueueRunner,
+  } = useDocumentAutosave({
+    isDesktopApp: IS_DESKTOP_APP,
+    pollIntervalMs: POLL_INTERVAL_MS,
+    autosaveDelayMs: AUTOSAVE_DELAY_MS,
+    authState,
+    sessionExpired,
+    doc,
+    compareLoading,
+    pendingQueueLength: pendingQueueItems.length,
+    docRef,
+    isDirtyRef,
+    savingRef,
+    readingRef,
+    compareSessionRef,
+    saveQueueRef,
+    tabsStateRef,
+    tabExcalidrawDirtyRef,
+    editorHandleRef,
+    excalidrawTabPanelRef,
+    autosaveRef,
+    flushingQueueRef,
+    retryStepRef,
+    retryTimerRef,
+    openCompareForActiveRef,
+    setDoc,
+    setExcalidrawVersions,
+    setConflictActive,
+    setCompareSession,
+    setCompareLoading,
+    setMissingOnDisk,
+    setShowSaveAs,
+    setEditorError,
+    setSessionExpired,
+    setFocusMode,
+    setSaveQueue,
+    setQueueStorageWarning,
+    setBrowserOnline,
+    handleSave,
+    handleUnauthorized,
+    applyQueueWrite,
+    commitTabsState,
+    showToast,
+    pushScopedRecentFile,
+    refreshIndex,
+  });
 
   const readingTransitionRef = useRef(false);
   const toggleReading = useCallback(async () => {
@@ -4502,307 +3261,48 @@ export function App() {
 
   // Global keyboard shortcuts: Cmd/Ctrl+S, Cmd/Ctrl+B (toggle panel), Cmd/Ctrl+K (quick search),
   // Cmd/Ctrl+E (Läsläge), Cmd/Ctrl+F & Cmd+Alt+F/Ctrl+H (document search), and desktop-only tab shortcuts
-  useEffect(() => {
-    if (authState !== 'authenticated') return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      // Block disruptive built-in WebView2 browser shortcuts on Windows desktop
-      if (IS_DESKTOP_APP && IS_WINDOWS) {
-        const lowerKey = e.key.toLowerCase();
-        if (
-          e.key === 'F5' ||
-          (e.ctrlKey && !e.metaKey && !e.altKey && ['r', 'p', 'u', 'j'].includes(lowerKey))
-        ) {
-          e.preventDefault();
-          return;
-        }
-      }
-
-      // While Storsök is open, block all global shortcuts except Cmd/Ctrl+Shift+F (re-focus input)
-      if (bigSearchOpenRef.current) {
-        const mod = e.metaKey || e.ctrlKey;
-        const lower = e.key.toLowerCase();
-        if (mod && e.shiftKey && !e.altKey && lower === 'f') {
-          e.preventDefault();
-          openBigSearch('shortcut');
-          return;
-        }
-        if (
-          (mod && ['f', 'k', 'b', 's', 'h'].includes(lower)) ||
-          (IS_DESKTOP_APP &&
-            isPrimaryModifier(e) &&
-            !e.altKey &&
-            (['n', 't', 'w'].includes(lower) || (lower >= '1' && lower <= '9'))) ||
-          (IS_DESKTOP_APP && e.ctrlKey && !e.metaKey && !e.altKey && e.key === 'Tab')
-        ) {
-          e.preventDefault();
-        }
-        return;
-      }
-
-      // Desktop-only tab navigation & management shortcuts (suppressed while blocking modals or Excalidraw modal are open)
-      if (
-        IS_DESKTOP_APP &&
-        hasMainFolderRef.current &&
-        !hasBlockingModalRef.current &&
-        !excalidrawModalRef.current
-      ) {
-        if (e.ctrlKey && !e.metaKey && !e.altKey && e.key === 'Tab') {
-          e.preventDefault();
-          const targetId = getAdjacentTabId(tabsStateRef.current, e.shiftKey ? -1 : 1);
-          if (targetId) {
-            void switchToDesktopTab(targetId);
-          }
-          return;
-        }
-        if (isPrimaryModifier(e) && !e.altKey) {
-          const lower = e.key.toLowerCase();
-          if (!e.shiftKey && lower === 'n') {
-            e.preventDefault();
-            openCreateModal({ mode: 'file', contextDir: null });
-            return;
-          }
-          if (!e.shiftKey && lower === 't') {
-            e.preventDefault();
-            void startQuickInbox();
-            return;
-          }
-          if (e.shiftKey && lower === 't') {
-            e.preventDefault();
-            void handleReopenClosedTab();
-            return;
-          }
-          if (!e.shiftKey && lower === 'w') {
-            e.preventDefault();
-            const activeId = tabsStateRef.current.activeTabId;
-            if (activeId) {
-              void handleCloseDesktopTab(activeId);
-            }
-            return;
-          }
-          if (!e.shiftKey && lower >= '1' && lower <= '9') {
-            e.preventDefault();
-            const targetId = getTabIdForShortcut(tabsStateRef.current, Number(lower));
-            if (targetId) {
-              void switchToDesktopTab(targetId);
-            }
-            return;
-          }
-        }
-      }
-
-      const mod = e.metaKey || e.ctrlKey;
-      if (!mod) return;
-      const key = e.key.toLowerCase();
-
-      if (
-        key === 'e' && !e.shiftKey && !e.altKey && !e.defaultPrevented && canRead &&
-        !hasBlockingModalRef.current && !quickOverlayOpenRef.current
-      ) {
-        e.preventDefault();
-        if (!e.repeat) void toggleReading();
-      } else if (key === 's') {
-        e.preventDefault();
-        if (reading) return;
-        if (docRef.current && !missingOnDisk && !showReloginModal && !compareSessionRef.current) {
-          void handleSave(false);
-        }
-      } else if (key === 'b' && viewport !== 'mobile') {
-        e.preventDefault();
-        toggleSidebar();
-      } else if (key === 'k' && viewport !== 'mobile') {
-        if (IS_DESKTOP_APP && !hasMainFolderRef.current) return;
-        e.preventDefault();
-        if (viewport === 'tablet') {
-          setTabletDrawerOpen(true);
-        } else {
-          setSidebarOpen(true);
-          saveSidebarOpen(true);
-        }
-        void refreshIndex();
-        window.setTimeout(() => {
-          searchInputRef.current?.focus();
-          searchInputRef.current?.select();
-        }, 30);
-      } else if (mod && e.shiftKey && !e.altKey && key === 'f' && viewport === 'desktop') {
-        if (IS_DESKTOP_APP && !hasMainFolderRef.current) return;
-        if (!bigSearchOpenRef.current && hasBlockingModalRef.current) return;
-        e.preventDefault();
-        openBigSearch('shortcut');
-      } else if (mod && !e.altKey && !e.shiftKey && e.key === '.' && viewport === 'desktop') {
-        if (isAiBarEligibleRef.current && !hasBlockingModalRef.current) {
-          e.preventDefault();
-          if (!e.repeat) setAiOpenSignal((n) => n + 1);
-        }
-      } else if (
-        !reading &&
-        viewport === 'desktop' &&
-        finePointer &&
-        docRef.current &&
-        !docRef.current.tooLargeError &&
-        (docRef.current.fileCategory === undefined ||
-          docRef.current.fileCategory === 'markdown' ||
-          docRef.current.fileCategory === 'text' ||
-          docRef.current.fileCategory === 'log') &&
-        !compareSessionRef.current
-      ) {
-        const isOpenReplaceCombo =
-          !docRef.current.readOnly &&
-          ((e.metaKey && e.altKey && key === 'f') ||
-            (e.ctrlKey && !e.metaKey && !e.altKey && key === 'h'));
-        const isOpenFindCombo = mod && !e.altKey && !e.shiftKey && key === 'f';
-
-        if (isOpenFindCombo || isOpenReplaceCombo) {
-          e.preventDefault();
-          const selectedText = editorHandleRef.current?.getSelectedSingleLineText() ?? null;
-          const nextQuery = selectedText ?? docSearchQueryRef.current;
-          setDocSearchOpen(true);
-          if (isOpenReplaceCombo) {
-            setDocSearchShowReplace(true);
-          } else if (docRef.current.readOnly) {
-            setDocSearchShowReplace(false);
-          }
-          if (selectedText !== null) {
-            setDocSearchQuery(selectedText);
-          }
-          setDocSearchFocusTrigger((n) => n + 1);
-          if (nextQuery) {
-            const res = editorHandleRef.current?.setDocSearch(nextQuery, 0, true);
-            if (res) {
-              setDocSearchTotalMatches(res.total);
-              setDocSearchActiveIndex(res.activeIndex);
-            }
-          }
-        }
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [
+  useGlobalShortcuts({
+    isDesktopApp: IS_DESKTOP_APP,
     authState,
-    handleSave,
-    missingOnDisk,
-    showReloginModal,
     viewport,
     finePointer,
-    toggleSidebar,
-    refreshIndex,
-    openCreateModal,
+    canRead,
+    reading,
+    missingOnDisk,
+    showReloginModal,
+    bigSearchOpenRef,
+    hasMainFolderRef,
+    hasBlockingModalRef,
+    quickOverlayOpenRef,
+    excalidrawModalRef,
+    tabsStateRef,
+    docRef,
+    compareSessionRef,
+    isAiBarEligibleRef,
+    docSearchQueryRef,
+    searchInputRef,
+    editorHandleRef,
     openBigSearch,
+    openCreateModal,
     switchToDesktopTab,
     startQuickInbox,
     handleCloseDesktopTab,
     handleReopenClosedTab,
     handleOpenAbout,
-    canRead,
-    reading,
     toggleReading,
-  ]);
-
-  // Debounced autosave controller + flush on tab switch / window blur
-  useEffect(() => {
-    const controller = new AutosaveController({
-      delayMs: AUTOSAVE_DELAY_MS,
-      onSave: async () => {
-        const current = docRef.current;
-        if (readingRef.current || !current || current.isDraft || savingRef.current) return 'noop';
-        if (current.content === current.savedContent) return 'noop';
-        const ok = await handleSave(false);
-        return ok ? 'saved' : 'pause';
-      },
-    });
-    autosaveRef.current = controller;
-
-    const persistPendingToLocalQueue = () => {
-      if (IS_DESKTOP_APP || readingRef.current) return;
-      const current = docRef.current;
-      if (!current) return;
-      if (current.isDraft) {
-        if (current.content.length > 0) {
-          const res = enqueueInboxSave({
-            id: current.draftQueueId,
-            content: current.content,
-          });
-          applyQueueWrite(res);
-          setDoc((prev) =>
-            prev && prev.isDraft ? { ...prev, draftQueueId: res.id } : prev,
-          );
-        }
-        return;
-      }
-      if (current.readOnly || current.tooLargeError || current.readError) {
-        return;
-      }
-      if (current.content !== current.savedContent && !controller.isPaused) {
-        const diskPayload = toDiskPayload(current.content, current);
-        applyQueueWrite(
-          enqueueFileSave({
-            path: current.path,
-            content: diskPayload,
-            baseEtag: current.etag,
-          }),
-        );
-      }
-    };
-
-    const sendBackgroundKeepalive = () => {
-      if (readingRef.current) return;
-      const current = docRef.current;
-      if (!current || current.readOnly || current.tooLargeError || current.readError) return;
-      persistPendingToLocalQueue();
-      const diskPayload = toDiskPayload(current.content, current);
-      triggerBackgroundSave(
-        {
-          path: current.path,
-          content: diskPayload,
-          savedContent: toDiskPayload(current.savedContent, current),
-          etag: current.etag,
-          isDraft: current.isDraft,
-          blocked: controller.isPaused,
-        },
-        (path, content, etag) =>
-          saveFileKeepalive(path, content, etag).then((res) => {
-            if (res.ok) {
-              applyQueueWrite(removeQueuedFileIfUnchanged(path, content));
-            }
-            return res;
-          }),
-      );
-    };
-
-    const onVisibilityChange = () => {
-      if (
-        document.visibilityState === 'hidden' &&
-        (isDirtyRef.current || (docRef.current?.isDraft && docRef.current.content.length > 0))
-      ) {
-        sendBackgroundKeepalive();
-        void controller.flush();
-      }
-    };
-    const onPageHide = () => {
-      if (
-        isDirtyRef.current ||
-        (docRef.current?.isDraft && docRef.current.content.length > 0)
-      ) {
-        sendBackgroundKeepalive();
-      }
-    };
-    const onBlur = () => {
-      if (isDirtyRef.current) {
-        void controller.flush();
-      }
-    };
-
-    document.addEventListener('visibilitychange', onVisibilityChange);
-    window.addEventListener('pagehide', onPageHide);
-    window.addEventListener('blur', onBlur);
-    return () => {
-      document.removeEventListener('visibilitychange', onVisibilityChange);
-      window.removeEventListener('pagehide', onPageHide);
-      window.removeEventListener('blur', onBlur);
-      controller.cancel();
-      autosaveRef.current = null;
-    };
-  }, [handleSave, applyQueueWrite]);
+    handleSave,
+    toggleSidebar,
+    refreshIndex,
+    setTabletDrawerOpen,
+    setSidebarOpen,
+    setAiOpenSignal,
+    setDocSearchOpen,
+    setDocSearchShowReplace,
+    setDocSearchQuery,
+    setDocSearchFocusTrigger,
+    setDocSearchTotalMatches,
+    setDocSearchActiveIndex,
+  });
 
   const openExcalidrawSketchRef = useRef<
     ((filePath: string, opts?: { forceModal?: boolean }) => Promise<void>) | null
@@ -5641,508 +4141,94 @@ export function App() {
     [refreshIndex, applyQueueWrite, commitTabsState, promoteDesktopDraft],
   );
 
-  const handleCreateFile = useCallback(
-    async (dir: string, name: string, content: string) => {
-      if (IS_DESKTOP_APP) {
-        const activeId = tabsStateRef.current.activeTabId;
-        if (activeId) {
-          snapshotActiveTabView();
-          await saveTabRecord(activeId);
-        }
-        const created = await createFile(dir, name, content);
-        const format = extractTextFormatMeta(created.content);
-        await refreshIndex();
-        if (dir) expandDir(dir);
-        const nextId = generateTabId();
-        let openedTabId = nextId;
-        commitTabsState((prev) => {
-          const res = openFileInNewTab(
-            prev,
-            {
-              path: created.path,
-              name: created.name,
-              etag: created.etag,
-              mtime: created.mtime,
-              birthtime: created.birthtime,
-              hasBom: format.hasBom,
-              lineEnding: format.lineEnding,
-              textFormat: format,
-              savedContent: format.normalized,
-              content: format.normalized,
-            },
-            nextId,
-          );
-          openedTabId = res.tabId;
-          return res.state;
-        });
-        const openedTab = tabsStateRef.current.tabs.find((t) => t.id === openedTabId) ?? null;
-        hydrateEditorFromTab(openedTab, { focus: true });
-        return;
-      }
-
-      const savedOk = await ensureCurrentSaved();
-      if (!savedOk) {
-        throw new Error(translate('workspace.resolveTheSaveConflictInThe'));
-      }
-      const created = await createFile(dir, name, content);
-      const format = extractTextFormatMeta(created.content);
-      await refreshIndex();
-      if (dir) expandDir(dir);
-      setConflictActive(false);
-      setCompareSession(null);
-      setMissingOnDisk(false);
-      setShowSaveAs(false);
-      setEditorError(null);
-      setActiveBoardPath(null);
-      setActiveTimelinePath(null);
-      setActiveCardsPath(null);
-      setDoc((prev) => ({
-        path: created.path,
-        name: created.name,
-        etag: created.etag,
-        mtime: created.mtime,
-        birthtime: created.birthtime,
-        hasBom: format.hasBom,
-        lineEnding: format.lineEnding,
-        textFormat: format,
-        savedContent: format.normalized,
-        content: format.normalized,
-        docVersion: (prev?.docVersion ?? 0) + 1,
-        isDraft: false,
-      }));
-      autosaveRef.current?.resume();
-      pushScopedRecentFile(created.path);
-      updateFileUrl(created.path, false);
-      setTabletDrawerOpen(false);
-      setMobileScreen('editor');
-    },
-    [
-      ensureCurrentSaved,
-      setActiveTimelinePath,
-      setActiveCardsPath,
-      refreshIndex,
-      expandDir,
-      snapshotActiveTabView,
-      saveTabRecord,
-      commitTabsState,
-      hydrateEditorFromTab,
-    ],
-  );
-
-  const handleCreateFolder = useCallback(
-    async (dir: string, name: string) => {
-      const created = await createFolder(dir, name);
-      await refreshIndex();
-      if (dir) expandDir(dir);
-      return created.path;
-    },
-    [refreshIndex, expandDir],
-  );
-
-  const handleCreateKanbanBoard = useCallback(
-    async (dir: string, name: string) => {
-      const trimmed = name.trim();
-      const targetBoardPath = dir ? `${dir}/${trimmed}` : trimmed;
-      const created = await createOrConvertKanbanBoard(targetBoardPath, true);
-      await refreshIndex();
-      if (dir) expandDir(dir);
-      await openKanbanBoard(created.folderPath);
-      return created.folderPath;
-    },
-    [refreshIndex, expandDir, openKanbanBoard],
-  );
-
-  const handleCreateItemSubmit = useCallback(
-    async (mode: CreateItemMode, targetDir: string, name: string, templatePath: string) => {
-      if (modalSubmitLockRef.current) return;
-      modalSubmitLockRef.current = true;
-      setModalBusy(true);
-      setModalError(null);
-      try {
-        if (mode === 'file') {
-          let content = '';
-          if (templatePath) {
-            const folderAtStart = mainFolderRef.current;
-            try {
-              const template = await readFile(templatePath);
-              if (template.encodingWarning || mainFolderRef.current !== folderAtStart) {
-                throw new Error(translate('templates.readError'));
-              }
-              content = renderTemplate(template.content, name);
-            } catch (error) {
-              if (error instanceof ApiError && error.status === 401) throw error;
-              void refreshIndex();
-              setModalError(translate('templates.readError'));
-              return;
-            }
-          }
-          await handleCreateFile(targetDir, name, content);
-        } else if (mode === 'kanban') {
-          await handleCreateKanbanBoard(targetDir, name);
-        } else if (mode === 'sketch') {
-          await createStandaloneSketch(targetDir, name);
-        } else {
-          await handleCreateFolder(targetDir, name);
-        }
-        setCreateModalState(null);
-      } catch (err) {
-        if (!IS_DESKTOP_APP && err instanceof ApiError && err.status === 401) {
-          setCreateModalState(null);
-          setSessionExpired(true);
-          return;
-        }
-        setModalError(translateError(err, translate('workspace.couldNotCreateTheItem')));
-      } finally {
-        modalSubmitLockRef.current = false;
-        setModalBusy(false);
-      }
-    },
-    [handleCreateFile, handleCreateKanbanBoard, createStandaloneSketch, handleCreateFolder, refreshIndex],
-  );
-
-  const handleCreateSubfolder = useCallback(
-    async (parentDir: string, folderName: string): Promise<string> => {
-      try {
-        return await handleCreateFolder(parentDir, folderName);
-      } catch (err) {
-        if (!IS_DESKTOP_APP && err instanceof ApiError && err.status === 401) {
-          setSessionExpired(true);
-          throw new Error(translate('workspace.yourSessionHasExpiredSignIn2'));
-        }
-        throw err;
-      }
-    },
-    [handleCreateFolder],
-  );
-
-  const closeRenameModal = () => {
-    setShowRenameModal(false);
-    setRenameTargetPath(null);
-    setRenameSyncHeading(false);
-  };
-
-  const handleRenameSubmit = async (newName: string) => {
-    if (modalSubmitLockRef.current) return;
-    const targetPath =
-      renameTargetPath ?? (docRef.current && !docRef.current.isDraft ? docRef.current.path : null);
-    if (!targetPath) return;
-    const shouldSyncHeading = renameSyncHeading;
-
-    modalSubmitLockRef.current = true;
-    setModalBusy(true);
-    setModalError(null);
-    try {
-      if (IS_DESKTOP_APP) {
-        const openTab = findTabByPath(tabsStateRef.current, targetPath);
-        if (openTab) {
-          const saveRes = await saveTabRecord(openTab.id);
-          if (saveRes !== 'ok') {
-            closeRenameModal();
-            if (tabsStateRef.current.activeTabId !== openTab.id) {
-              await switchToDesktopTab(openTab.id);
-            }
-            showToast(() => translate('workspace.resolveTheFileSSaveConflict'));
-            return;
-          }
-        }
-      } else if (docRef.current && samePath(docRef.current.path, targetPath)) {
-        const savedOk = await ensureCurrentSaved();
-        if (!savedOk) {
-          closeRenameModal();
-          return;
-        }
-      }
-      const res = await renameFile(targetPath, newName);
-      for (const [tabId, snapshot] of cardsSnapshotsRef.current.entries()) {
-        if (samePath(snapshot.expandedPath, res.oldPath)) {
-          cardsSnapshotsRef.current.set(tabId, { ...snapshot, expandedPath: res.path });
-        }
-      }
-      setCardsRenamedFile({
-        oldPath: res.oldPath,
-        newPath: res.path,
-        nonce: ++cardsRenameNonceRef.current,
-      });
-
-      const headingSync = shouldSyncHeading
-        ? await syncRenamedCardHeading({ path: res.path, name: res.name })
-        : null;
-      const syncedDoc =
-        headingSync && (headingSync.status === 'updated' || headingSync.status === 'unchanged')
-          ? headingSync
-          : null;
-      const keepExistingEtag = headingSync?.status === 'error';
-
-      if (IS_DESKTOP_APP) {
-        commitTabsState((prev) =>
-          applyFileRenamedOrMoved(prev, res.oldPath, {
-            path: res.path,
-            name: res.name,
-            ...(keepExistingEtag ? {} : { etag: syncedDoc?.etag ?? res.etag }),
-            mtime: syncedDoc?.mtime ?? res.mtime,
-            birthtime: syncedDoc?.birthtime ?? res.birthtime,
-            ...(syncedDoc
-              ? {
-                  size: syncedDoc.size,
-                  content: syncedDoc.content,
-                  savedContent: syncedDoc.savedContent,
-                  hasBom: syncedDoc.hasBom,
-                  lineEnding: syncedDoc.lineEnding,
-                  textFormat: syncedDoc.textFormat,
-                }
-              : {}),
-          }),
-        );
-      }
-      setDoc((prev) =>
-        prev && samePath(prev.path, res.oldPath)
-          ? {
-              ...prev,
-              path: res.path,
-              name: res.name,
-              etag: keepExistingEtag ? prev.etag : (syncedDoc?.etag ?? res.etag),
-              mtime: syncedDoc?.mtime ?? res.mtime ?? prev.mtime,
-              birthtime: syncedDoc?.birthtime ?? res.birthtime ?? prev.birthtime,
-              ...(syncedDoc
-                ? {
-                    size: syncedDoc.size ?? prev.size,
-                    content: syncedDoc.content,
-                    savedContent: syncedDoc.savedContent,
-                    hasBom: syncedDoc.hasBom,
-                    lineEnding: syncedDoc.lineEnding,
-                    textFormat: syncedDoc.textFormat,
-                    docVersion: prev.content !== syncedDoc.content ? prev.docVersion + 1 : prev.docVersion,
-                  }
-                : {}),
-            }
-          : prev,
-      );
-      replaceScopedRecentFile(res.oldPath, res.path);
-      if (samePath(docRef.current?.path, res.oldPath) || samePath(docRef.current?.path, res.path)) {
-        saveLastOpenFile(res.path);
-        if (!visibleCardsPathRef.current && !visibleTimelinePathRef.current && !activeBoardPath) {
-          updateFileUrl(res.path, true);
-        }
-      }
-      closeRenameModal();
-      const failedCardCount = res.kanbanRefUpdates?.failedCards.length ?? 0;
-      if (headingSync?.status === 'error') {
-        if (!IS_DESKTOP_APP && headingSync.error instanceof ApiError && headingSync.error.status === 401) {
-          setSessionExpired(true);
-        } else {
-          showToast(
-            () => {
-              const headingMsg = translate('cards.renamedHeadingFailed', { value1: res.name });
-              if (failedCardCount > 0) {
-                return `${headingMsg} ${translate('workspace.kanbanCardsThatReferenceThisFile', { value1: failedCardCount })}`;
-              }
-              return headingMsg;
-            },
-            { durationMs: 6000 },
-          );
-        }
-      } else {
-        showToast(() => translate('workspace.renamedTo', { value1: res.name }));
-        if (failedCardCount > 0) {
-          showToast(() => translate('workspace.kanbanCardsThatReferenceThisFile', { value1: failedCardCount }),
-            { durationMs: 6000 },
-          );
-        }
-      }
-      if (
-        shouldSyncHeading ||
-        (visibleCardsPathRef.current &&
-          (samePath(getParentDir(res.oldPath), visibleCardsPathRef.current) ||
-            samePath(getParentDir(res.path), visibleCardsPathRef.current)))
-      ) {
-        setCardsRefreshNonce((n) => n + 1);
-      }
-      setBoardRefreshNonce((n) => n + 1);
-      void refreshIndex();
-    } catch (err) {
-      if (!IS_DESKTOP_APP && err instanceof ApiError && err.status === 401) {
-        closeRenameModal();
-        setSessionExpired(true);
-        return;
-      }
-      setModalError(translateError(err, translate('workspace.couldNotRenameTheFile')));
-    } finally {
-      modalSubmitLockRef.current = false;
-      setModalBusy(false);
-    }
-  };
-
-  const performMoveFile = async (targetPath: string, targetDir: string) => {
-    if (modalSubmitLockRef.current) return;
-    modalSubmitLockRef.current = true;
-    setModalBusy(true);
-    setModalError(null);
-    try {
-      if (IS_DESKTOP_APP) {
-        const openTab = findTabByPath(tabsStateRef.current, targetPath);
-        if (openTab) {
-          const saveRes = await saveTabRecord(openTab.id);
-          if (saveRes !== 'ok') {
-            setShowMoveModal(false);
-            setMoveTargetPath(null);
-            if (tabsStateRef.current.activeTabId !== openTab.id) {
-              await switchToDesktopTab(openTab.id);
-            }
-            showToast(() => translate('workspace.resolveTheFileSSaveConflict2'));
-            return;
-          }
-        }
-      } else if (docRef.current && docRef.current.path === targetPath) {
-        const savedOk = await ensureCurrentSaved();
-        if (!savedOk) {
-          setModalError(translate('workspace.resolveTheSaveConflictInThe'));
-          return;
-        }
-      }
-      const res = await moveFile(targetPath, targetDir);
-      if (IS_DESKTOP_APP) {
-        commitTabsState((prev) =>
-          applyFileRenamedOrMoved(prev, res.oldPath, {
-            path: res.path,
-            name: res.name,
-            etag: res.etag,
-          }),
-        );
-      }
-      setDoc((prev) =>
-        prev && prev.path === res.oldPath
-          ? { ...prev, path: res.path, name: res.name, etag: res.etag }
-          : prev,
-      );
-      replaceScopedRecentFile(res.oldPath, res.path);
-      if (targetDir) expandDir(targetDir);
-      if (docRef.current?.path === res.oldPath || docRef.current?.path === res.path) {
-        saveLastOpenFile(res.path);
-        updateFileUrl(res.path, true);
-      }
-      setShowMoveModal(false);
-      setMoveTargetPath(null);
-      const destination = targetDir || (IS_DESKTOP_APP && mainFolderRef.current
-        ? getBaseName(mainFolderRef.current.replace(/[/\\]+$/, ''))
-        : null);
-      showToast(() => translate('workspace.movedTo', { value1: destination ?? translate('workspace.mainFolder') }));
-      setBoardRefreshNonce((n) => n + 1);
-      void refreshIndex();
-    } catch (err) {
-      if (!IS_DESKTOP_APP && err instanceof ApiError && err.status === 401) {
-        setShowMoveModal(false);
-        setMoveTargetPath(null);
-        setSessionExpired(true);
-        return;
-      }
-      setModalError(translateError(err, translate('workspace.couldNotMoveTheFile')));
-    } finally {
-      modalSubmitLockRef.current = false;
-      setModalBusy(false);
-    }
-  };
-
-  const handleMoveSelect = async (targetDir: string) => {
-    if (modalSubmitLockRef.current) return;
-    const targetPath =
-      moveTargetPath ?? (docRef.current && !docRef.current.isDraft ? docRef.current.path : null);
-    if (!targetPath) return;
-
-    const currentParent = getParentDir(targetPath);
-    if (currentParent !== targetDir && kanbanDirSet.has(currentParent)) {
-      try {
-        const deps = await getKanbanCardDependents(targetPath);
-        if (deps.dependentPaths.length > 0) {
-          setShowMoveModal(false);
-          setDependentsConfirm({
-            action: 'move',
-            filePath: targetPath,
-            targetDir,
-            dependentPaths: deps.dependentPaths,
-          });
-          return;
-        }
-      } catch {
-        // Proceed if dependent lookup fails
-      }
-    }
-
-    await performMoveFile(targetPath, targetDir);
-  };
-
-  const openSaveAs = () => {
-    if (!doc) return;
-    setSaveAsDir(getParentDir(doc.path));
-    setSaveAsName(doc.name);
-    setSaveAsError(null);
-    setShowSaveAs(true);
-  };
-
-  const handleSaveAsSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!doc) return;
-    if (!saveAsName.trim()) {
-      setSaveAsError(translate('workspace.enterAFilename'));
-      return;
-    }
-
-    const previousPath = doc.path;
-    setSaving(true);
-    setSaveAsError(null);
-    try {
-      const created = await createFile(saveAsDir.trim(), saveAsName.trim(), doc.content);
-      setDoc((prev) => ({
-        path: created.path,
-        name: created.name,
-        etag: created.etag,
-        mtime: created.mtime,
-        birthtime: created.birthtime,
-        savedContent: created.content,
-        content: created.content,
-        docVersion: (prev?.docVersion ?? 0) + 1,
-        isDraft: false,
-      }));
-      if (IS_DESKTOP_APP && tabsStateRef.current.activeTabId) {
-        const activeId = tabsStateRef.current.activeTabId;
-        commitTabsState((prev) =>
-          updateTab(prev, activeId, (t) => ({
-            ...t,
-            path: created.path,
-            name: created.name,
-            etag: created.etag,
-            mtime: created.mtime,
-            birthtime: created.birthtime,
-            savedContent: created.content,
-            content: created.content,
-            isDraft: false,
-            missingOnDisk: false,
-            hasConflict: false,
-            saveError: null,
-          })),
-        );
-      }
-      autosaveRef.current?.resume();
-      if (!IS_DESKTOP_APP && previousPath) {
-        applyQueueWrite(removeQueuedFile(previousPath));
-      }
-      pushScopedRecentFile(created.path);
-      saveLastOpenFile(created.path);
-      updateFileUrl(created.path, true);
-      setMissingOnDisk(false);
-      setConflictActive(false);
-      setShowSaveAs(false);
-      showToast(() => translate('workspace.savedAs', { value1: created.path }));
-      await refreshIndex();
-    } catch (err) {
-      if (!IS_DESKTOP_APP && err instanceof ApiError && err.status === 401) {
-        setSessionExpired(true);
-        return;
-      }
-      setSaveAsError(translateError(err, translate('workspace.couldNotSaveAsANew')));
-    } finally {
-      setSaving(false);
-    }
-  };
+  const {
+    handleCreateFile,
+    handleCreateFolder,
+    handleCreateKanbanBoard,
+    handleCreateItemSubmit,
+    handleCreateSubfolder,
+    closeRenameModal,
+    handleRenameSubmit,
+    performMoveFile,
+    handleMoveSelect,
+    openSaveAs,
+    handleSaveAsSubmit,
+    handleTrashFile,
+    handleOpenInDefaultApp,
+    handleRevealInFinder,
+    handleDeleteEmptyFolder,
+    handleConvertToKanban,
+    handleConfirmDeactivateKanban,
+  } = useFileOperations({
+    isDesktopApp: IS_DESKTOP_APP,
+    viewport,
+    doc,
+    renameTargetPath,
+    renameSyncHeading,
+    moveTargetPath,
+    saveAsDir,
+    saveAsName,
+    kanbanDirSet,
+    activeBoardPath,
+    deactivateBoardTarget,
+    tabsStateRef,
+    docRef,
+    mainFolderRef,
+    hasMainFolderRef,
+    modalSubmitLockRef,
+    autosaveRef,
+    openCompareForActiveRef,
+    cardsSnapshotsRef,
+    cardsRenameNonceRef,
+    visibleCardsPathRef,
+    visibleTimelinePathRef,
+    setDoc,
+    setSaving,
+    setConflictActive,
+    setCompareSession,
+    setMissingOnDisk,
+    setShowSaveAs,
+    setSaveAsDir,
+    setSaveAsName,
+    setSaveAsError,
+    setEditorError,
+    setActiveBoardPath,
+    setActiveTimelinePath,
+    setActiveCardsPath,
+    setTabletDrawerOpen,
+    setMobileScreen,
+    setModalBusy,
+    setModalError,
+    setCreateModalState,
+    setSessionExpired,
+    setShowRenameModal,
+    setRenameTargetPath,
+    setRenameSyncHeading,
+    setShowMoveModal,
+    setMoveTargetPath,
+    setDependentsConfirm,
+    setCardsRenamedFile,
+    setCardsRefreshNonce,
+    setBoardRefreshNonce,
+    setDeactivateBoardTarget,
+    refreshIndex,
+    expandDir,
+    snapshotActiveTabView,
+    saveTabRecord,
+    switchToDesktopTab,
+    commitTabsState,
+    hydrateEditorFromTab,
+    ensureCurrentSaved,
+    openKanbanBoard,
+    createStandaloneSketch,
+    openFile,
+    pushScopedRecentFile,
+    replaceScopedRecentFile,
+    removeScopedRecentFile,
+    applyQueueWrite,
+    handleUnauthorized,
+    showToast,
+  });
 
   const handleCloseMissingDoc = () => {
     if (IS_DESKTOP_APP && tabsStateRef.current.activeTabId) {
@@ -6436,298 +4522,6 @@ export function App() {
     },
     [handleCloseDesktopSettings, refreshIndex, showToast],
   );
-
-  const handleTrashFile = useCallback(
-    async (filePath: string, skipDependentsCheck = false): Promise<boolean> => {
-      if (viewport !== 'desktop') return false;
-      if (!skipDependentsCheck && isPathInSet(kanbanDirSet, getParentDir(filePath))) {
-        try {
-          const deps = await getKanbanCardDependents(filePath);
-          if (deps.dependentPaths.length > 0) {
-            setDependentsConfirm({
-              action: 'trash',
-              filePath,
-              dependentPaths: deps.dependentPaths,
-            });
-            return false;
-          }
-        } catch {
-          // Proceed if dependent lookup fails
-        }
-      }
-      const current = docRef.current;
-      const isActive = Boolean(current && !current.isDraft && samePath(current.path, filePath));
-      const openDesktopTab = IS_DESKTOP_APP
-        ? findTabByPath(tabsStateRef.current, filePath)
-        : undefined;
-
-      if (IS_DESKTOP_APP && openDesktopTab) {
-        const saveRes = await saveTabRecord(openDesktopTab.id);
-        if (saveRes !== 'ok') {
-          if (tabsStateRef.current.activeTabId !== openDesktopTab.id) {
-            await switchToDesktopTab(openDesktopTab.id);
-          }
-          showToast(() => translate('workspace.resolveTheFileSSaveConflict3'));
-          return false;
-        }
-      } else if (isActive && current && !current.readOnly && !current.tooLargeError) {
-        if (current.content !== current.savedContent) {
-          if (!IS_DESKTOP_APP && typeof navigator !== 'undefined' && navigator.onLine === false) {
-            setEditorError(translate('workspace.reconnectToSaveTheFileAnd'));
-            return false;
-          }
-          setSaving(true);
-          setEditorError(null);
-          autosaveRef.current?.cancel();
-          try {
-            const diskPayload = toDiskPayload(current.content, current);
-            const saved = await saveFile(current.path, diskPayload, current.etag, false);
-            applyQueueWrite(removeQueuedFileIfUnchanged(current.path, diskPayload, saved.etag));
-            setDoc((prev) =>
-              prev && prev.path === current.path
-                ? {
-                    ...prev,
-                    etag: saved.etag,
-                    mtime: saved.mtime,
-                    birthtime: saved.birthtime ?? prev.birthtime,
-                    size: saved.size ?? prev.size,
-                    savedContent: current.content,
-                  }
-                : prev,
-            );
-          } catch (err) {
-            if (err instanceof ApiError && err.status === 401) {
-              setSessionExpired(true);
-              autosaveRef.current?.pause();
-            } else if (err instanceof ApiError && err.status === 409) {
-              setConflictActive(true);
-              autosaveRef.current?.pause();
-              void openCompareForActiveRef.current?.(err.currentEtag);
-            } else if (err instanceof ApiError && err.status === 404) {
-              setMissingOnDisk(true);
-              setConflictActive(false);
-              autosaveRef.current?.pause();
-            } else {
-              setEditorError(translateError(err, translate('workspace.couldNotSaveTheFile')));
-            }
-            return false;
-          } finally {
-            setSaving(false);
-          }
-        }
-      }
-
-      try {
-        const res = await trashFile(filePath);
-        if (IS_DESKTOP_APP) {
-          const wasActiveTab = Boolean(
-            openDesktopTab && tabsStateRef.current.activeTabId === openDesktopTab.id,
-          );
-          commitTabsState((prev) => applyFileTrashed(prev, filePath));
-          if (wasActiveTab) {
-            const nextActive = getActiveTab(tabsStateRef.current);
-            hydrateEditorFromTab(nextActive);
-          }
-        } else if (isActive) {
-          autosaveRef.current?.cancel();
-          setDoc(null);
-          setConflictActive(false);
-          setCompareSession(null);
-          setMissingOnDisk(false);
-          setShowSaveAs(false);
-          setEditorError(null);
-          clearLastOpenFile();
-          updateFileUrl(null, true);
-        }
-        if (!IS_DESKTOP_APP) {
-          applyQueueWrite(removeQueuedFile(filePath));
-        }
-        removeScopedRecentFile(filePath);
-        await refreshIndex();
-
-        showToast(() => translate('workspace.movedToTrash', { value1: getBaseName(filePath) }), {
-          durationMs: 8000,
-          actionLabel: () => translate('workspace.undo'),
-          onAction: async () => {
-            try {
-              const restored = await restoreTrashFile(res.trashedPath);
-              await refreshIndex();
-              if (isActive || openDesktopTab) {
-                await openFile(restored.restoredPath, {
-                  mode: IS_DESKTOP_APP ? 'new-tab' : 'active',
-                });
-              }
-              if (restored.renamed) {
-                showToast(() => translate('workspace.restoredAs', { value1: restored.name }));
-              } else {
-                showToast(() => translate('workspace.restored', { value1: restored.name }));
-              }
-            } catch (restoreErr) {
-              if (!IS_DESKTOP_APP && restoreErr instanceof ApiError && restoreErr.status === 401) {
-                handleUnauthorized();
-                return;
-              }
-              showToast(() => translateError(restoreErr, translate('workspace.couldNotUndoTheDeletion')),
-              );
-            }
-          },
-        });
-        return true;
-      } catch (err) {
-        if (!IS_DESKTOP_APP && err instanceof ApiError && err.status === 401) {
-          handleUnauthorized();
-          return false;
-        }
-        showToast(() => translateError(err, translate('workspace.couldNotMoveTheFileTo')));
-        return false;
-      }
-    },
-    [
-      viewport,
-      applyQueueWrite,
-      refreshIndex,
-      showToast,
-      openFile,
-      handleUnauthorized,
-      saveTabRecord,
-      switchToDesktopTab,
-      commitTabsState,
-      hydrateEditorFromTab,
-      kanbanDirSet,
-    ],
-  );
-
-  const handleOpenInDefaultApp = useCallback(
-    async (filePath: string) => {
-      if (!IS_DESKTOP_APP || !hasMainFolderRef.current) return;
-      try {
-        await openInDefaultApp(filePath);
-      } catch (err) {
-        showToast(
-          typeof err === 'string'
-            ? err
-            : translateError(err, translate('workspace.couldNotOpenTheFileIn')),
-        );
-      }
-    },
-    [showToast],
-  );
-
-  const handleRevealInFinder = useCallback(
-    async (filePath: string) => {
-      if (!IS_DESKTOP_APP || !hasMainFolderRef.current) return;
-      try {
-        await revealInFinder(filePath);
-      } catch (err) {
-        showToast(
-          typeof err === 'string'
-            ? err
-            : translateError(
-                err,
-                translate(
-                  IS_WINDOWS
-                    ? 'workspace.couldNotRevealTheFileInExplorer'
-                    : 'workspace.couldNotRevealTheFileIn',
-                ),
-              ),
-        );
-      }
-    },
-    [showToast],
-  );
-
-  const handleDeleteEmptyFolder = useCallback(
-    async (dirPath: string) => {
-      if (viewport !== 'desktop') return;
-      try {
-        await deleteEmptyFolder(dirPath);
-        await refreshIndex();
-        showToast(() => translate('workspace.removedEmptyFolder', { value1: getBaseName(dirPath) }), {
-          durationMs: 8000,
-          actionLabel: () => translate('workspace.undo'),
-          onAction: async () => {
-            try {
-              await createFolder(getParentDir(dirPath), getBaseName(dirPath));
-              await refreshIndex();
-              showToast(() => translate('workspace.restoredTheFolder', { value1: getBaseName(dirPath) }));
-            } catch (restoreErr) {
-              if (restoreErr instanceof ApiError && restoreErr.status === 401) {
-                handleUnauthorized();
-                return;
-              }
-              showToast(() => translateError(restoreErr, translate('workspace.couldNotRecreateTheFolder')),
-              );
-            }
-          },
-        });
-      } catch (err) {
-        if (err instanceof ApiError && err.status === 401) {
-          handleUnauthorized();
-          return;
-        }
-        showToast(() => translateError(err, translate('workspace.couldNotDeleteTheFolder')));
-      }
-    },
-    [viewport, refreshIndex, showToast, handleUnauthorized],
-  );
-
-  const handleConvertToKanban = useCallback(
-    async (dirPath: string) => {
-      if (viewport !== 'desktop') return;
-      try {
-        await createOrConvertKanbanBoard(dirPath, false);
-        await refreshIndex();
-        await openKanbanBoard(dirPath);
-        showToast(() => translate('workspace.kanbanBoardEnabled', { value1: getBaseName(dirPath) }));
-      } catch (err) {
-        if (!IS_DESKTOP_APP && err instanceof ApiError && err.status === 401) {
-          handleUnauthorized();
-          return;
-        }
-        showToast(() => translateError(err, translate('workspace.couldNotConvertTheFolderTo')),
-        );
-      }
-    },
-    [viewport, refreshIndex, openKanbanBoard, showToast, handleUnauthorized],
-  );
-
-  const handleConfirmDeactivateKanban = useCallback(async () => {
-    const dirPath = deactivateBoardTarget;
-    if (!dirPath) return;
-    setDeactivateBoardTarget(null);
-    try {
-      await deactivateKanbanBoard(dirPath);
-      if (IS_DESKTOP_APP) {
-        const activeTab = getActiveTab(tabsStateRef.current);
-        const wasActiveBoard = activeTab?.kind === 'board' && activeTab.path === dirPath;
-        commitTabsState((prev) => applyBoardDeactivated(prev, dirPath));
-        if (wasActiveBoard) {
-          const nextActive = getActiveTab(tabsStateRef.current);
-          hydrateEditorFromTab(nextActive);
-        }
-      } else if (activeBoardPath === dirPath) {
-        setActiveBoardPath(null);
-        updateBoardUrl(null, true);
-      }
-      await refreshIndex();
-      showToast(() => translate('workspace.kanbanBoardDisabled', { value1: getBaseName(dirPath) }));
-    } catch (err) {
-      if (!IS_DESKTOP_APP && err instanceof ApiError && err.status === 401) {
-        handleUnauthorized();
-        return;
-      }
-      showToast(() => translateError(err, translate('workspace.couldNotDisableTheKanbanBoard')),
-      );
-    }
-  }, [
-    deactivateBoardTarget,
-    commitTabsState,
-    hydrateEditorFromTab,
-    activeBoardPath,
-    refreshIndex,
-    showToast,
-    handleUnauthorized,
-  ]);
 
   if (authState === 'checking') {
     return (
