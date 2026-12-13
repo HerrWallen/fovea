@@ -12,6 +12,26 @@ function placeholders(message: string): string[] {
   return Array.from(message.matchAll(/\{([a-zA-Z_][a-zA-Z0-9_]*)\}/g), ([, name]) => name).sort();
 }
 
+function collectSourceFiles(directory: URL, extension: string): URL[] {
+  const results: URL[] = [];
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    if (entry.isDirectory()) {
+      results.push(...collectSourceFiles(new URL(`${entry.name}/`, directory), extension));
+      continue;
+    }
+    const name = entry.name;
+    if (
+      name.endsWith(extension) &&
+      !name.endsWith('.test.ts') &&
+      !name.endsWith('_tests.rs') &&
+      name !== 'tests.rs'
+    ) {
+      results.push(new URL(name, directory));
+    }
+  }
+  return results;
+}
+
 const english = readCatalog('en.json');
 const catalogFiles = readdirSync(locales).filter((file) => file.endsWith('.json'));
 
@@ -39,11 +59,9 @@ describe('translation catalogs', () => {
     ];
     for (const { directory, extension } of backends) {
       const codes = new Set<string>();
-      const files = readdirSync(directory).filter(
-        (file) => file.endsWith(extension) && !file.endsWith('.test.ts') && !file.endsWith('_tests.rs'),
-      );
+      const files = collectSourceFiles(directory, extension);
       for (const file of files) {
-        const source = readFileSync(new URL(file, directory), 'utf8');
+        const source = readFileSync(file, 'utf8');
         // Explicit service errors, wire errors and framework status-to-code mappings.
         for (const [, constructorCode, responseCode] of source.matchAll(
           /(?:new HttpError|ApiError::(?:new|with_details))\(\s*\d+,\s*['"]([a-z0-9_]+)['"]|(?:errorCode|error_code)["']?\s*:\s*['"]([a-z0-9_]+)['"]/g,
